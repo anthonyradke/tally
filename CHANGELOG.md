@@ -8,6 +8,23 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.6.0 (2026-11-30)
+Added
+- The check-in asks about bank rows it can't file safely instead of adding them: Venmo, Zelle, Cash App and PayPal
+  payments, checks, ATM withdrawals and plain "Payment" or "Online Transfer" lines (unless they're the two sides of
+  a move between your own accounts), names that are still the bank's text (run-together words, web addresses,
+  "ACH PMT", store numbers, a town stuck on the end), a new merchant that would land in Other, and rows the bank
+  itself isn't sure of. Each shows its question ("Venmo · $12.00 — what was it for?") and why, with a name field
+  filled with a cleaned-up name where one can be worked out ("Www.goldencanyon.com" becomes "Golden Canyon"; a Zelle
+  payment becomes "Zelle to" the person), the category, a note, and when the merchant has been seen before, a switch
+  to fix its past entries the same way. Add All leaves these rows for an answer.
+- Editing an entry's name or category offers the same change for every entry from that merchant ("Same for All 7
+  from Pebble Store"), in one go with one Undo. This is what makes a rename stick: older entries no longer outvote it.
+- Settings › Cleanup lists what's worth tidying across the whole ledger: one merchant filed under several names
+  (including differences of case, punctuation or a suffix like LLC or GmbH), names that came in as the bank's text,
+  and merchants whose entries are split across categories. Each shows the bank's own text and a fix that one tap
+  applies, with Undo; a suggestion can be dismissed for good.
+
 ## 4.5.0 (2026-11-26)
 Added
 - Accounts has a ticker under net worth, like a stock ticker: net worth and each account slide by on one line with
