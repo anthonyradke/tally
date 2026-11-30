@@ -31,10 +31,15 @@ The repo has two halves:
 - First-time setup connects banks in one Plaid Link session, proposes an account for each bank account, and builds
   the ledger from up to two years of history with a starter set of categories.
 - The check-in opens on its own the first time each day, or when new rows arrive. It lists what Tally wasn't sure
-  of; a swipe right adds a row as guessed, a swipe left skips it, and a category menu changes it. New bank accounts
-  are placed in one tap, and the week's automatic additions can be swiped away.
+  of; a swipe right adds a row as guessed, a swipe left skips it, and a category menu changes it. Rows that can't be
+  filed safely (Venmo or Zelle payments, names that are still the bank's raw text, a new merchant under a catch-all
+  category) are never added on their own: they ask a question, with a cleaned-up name, a note and the option to fix
+  the merchant's past entries too. New bank accounts are placed in one tap, and the week's automatic additions can
+  be swiped away.
 - Guesses come from history: the name and category of the same merchant's earlier entries, card payments paired
-  across both accounts, then Plaid's own category mapped onto the ledger's.
+  across both accounts, then Plaid's own category mapped onto the ledger's. Renaming or recategorizing an entry can
+  apply to every entry from the same merchant, and Settings › Cleanup lists merchants filed under several names,
+  names copied from bank text and merchants split across categories, each fixed in one tap with Undo.
 - Summary shows the month's spending with two rings, spending against the budget (or last month) and how much of
   the month has gone, plus the week day by day and the latest entries.
 - Insights shows spending or income over a month, six months, a year or everything, swiped back through time,
@@ -138,6 +143,8 @@ On a phone with Expo Go and Tailscale on, open `exp://<server's Tailscale IP>:80
 | `app/statement.py` | Reading bank statement CSVs and pairing their lines with entries |
 | `app/importer.py` | Spreadsheet import |
 | `app/bank.py`, `app/plaid.py`, `app/api_bank.py` | Bank sync: Plaid client, webhook, guesses, automatic adds |
+| `app/bank_names.py`, `app/bank_unclear.py` | Merchant names from bank text, and the rows the check-in asks about |
+| `app/names.py`, `app/cleanup.py`, `app/api_names.py` | Renaming a merchant everywhere, and the Cleanup suggestions |
 | `app/api_setup.py` | First-time setup from connected banks |
 | `app/logos.py`, `app/api_logos.py` | Logos, brand colors and card faces |
 | `app/main.py` | App setup and CSV export |

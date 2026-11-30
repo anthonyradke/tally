@@ -1,5 +1,5 @@
-// Settings: which accounts show, the banks, entries waiting on the phone, the app icon and the connection to the
-// server. Face ID unlocks Tally (FaceIdRow).
+// Settings: which accounts show, the banks, names to clean up, entries waiting on the phone, the app icon and the
+// connection to the server. Face ID unlocks Tally (FaceIdRow).
 import { ScrollView } from 'react-native'
 import { router } from 'expo-router'
 import Constants from 'expo-constants'
@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
 import { canChangeIcon, iconLabel, useAppIcon } from '@/lib/appIcon'
 import { useBank } from '@/lib/bank'
-import { useBootstrap } from '@/lib/data'
+import { useBootstrap, useCleanup } from '@/lib/data'
 import { useOutbox } from '@/lib/outbox'
 import { useServer } from '@/lib/server'
 import { space, usePalette } from '@/design/theme'
@@ -34,6 +34,7 @@ export default function Settings() {
   const icon = useAppIcon((s) => s.name)
   const accounts = useBootstrap().data?.accounts ?? []
   const hidden = accounts.filter((a) => !a.active).length
+  const cleanup = useCleanup(accounts.length > 0) // 404 on a server before 4.6.0: no row
   return (
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: p.bg }} contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 60 }}>
       {setup.data && (
@@ -51,6 +52,10 @@ export default function Settings() {
           {(bank.data || bank.isError) && (
             <Row leading={<Tile symbol="building.columns.fill" color={p.tint} size={30} />} title="Banks" value={bank.data ? String(bank.data.items.length) : undefined} chevron
               onPress={() => router.push('/settings/banks')} />
+          )}
+          {cleanup.data && (
+            <Row leading={<Tile symbol="wand.and.stars" color={p.purple} size={30} />} title="Cleanup" value={cleanup.data.length ? String(cleanup.data.length) : undefined} chevron
+              onPress={() => router.push('/settings/cleanup')} />
           )}
         </Section>
       )}

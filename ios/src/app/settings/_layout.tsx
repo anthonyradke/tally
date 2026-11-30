@@ -42,6 +42,7 @@ export default function SettingsStack() {
       <Stack.Screen name="accounts" options={{ title: 'Accounts' }} />
       <Stack.Screen name="banks" options={{ title: 'Banks' }} />
       <Stack.Screen name="bank-account/[id]" options={{ title: '', headerLargeTitle: false }} />
+      <Stack.Screen name="cleanup" options={{ title: 'Cleanup' }} />
       <Stack.Screen name="icon" options={{ title: 'App Icon' }} />
       <Stack.Screen name="outbox" options={{ title: 'Waiting to Send' }} />
       <Stack.Screen name="server" options={{ title: 'Server' }} />

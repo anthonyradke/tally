@@ -31,6 +31,7 @@ from typing import Optional
 
 from . import plaid
 from .bank_moves import PAIR_DAYS, SURE_PFC, looks_like_move, pairs
+from .bank_names import _generic, _title, clean, keys, name_for  # noqa: F401 - bank.clean, bank.keys, ... for callers
 from .engine import Txn, balances
 
 log = logging.getLogger(__name__)
@@ -587,58 +588,6 @@ def link(bcon, st) -> int:
 
 # ---------- guessing ----------
 
-_PREFIX = re.compile(
-    r"^(SQ ?\*|TST\* ?|SP \*?|PAYPAL \*|PP\*|POS (DEBIT|PURCHASE) |DEBIT CARD PURCHASE |CHECKCARD \d+ |"
-    r"(RECURRING )?PURCHASE AUTHORIZED ON \d\d/\d\d |ACH (DEBIT|CREDIT) |DBT CRD \d+ |IN \*)+")
-_STATES = set("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC "
-              "ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC".split())
-
-
-def clean(raw: str) -> str:
-    """A bank's line reduced to the words that name the merchant: no card-network prefixes, store numbers, dates,
-    phone numbers or trailing state."""
-    s = re.sub(r"\s+", " ", (raw or "").upper()).strip()
-    s = _PREFIX.sub("", s)
-    words = [w for w in re.split(r"[^A-Z0-9&']+", s) if w and not re.search(r"\d", w)]
-    while len(words) > 1 and words[-1] in _STATES:
-        words.pop()
-    return " ".join(words[:4])
-
-
-# Words that name how money moved, not who it went to: a line made only of these (CHECK 1041 and CHECK 1042 both
-# clean to CHECK; VENMO, ATM WITHDRAWAL, ONLINE TRANSFER) says nothing about what the next one is for.
-_GENERIC = set("CHECK CHECKS VENMO ZELLE ATM ONLINE TRANSFER TRANSFERS XFER XFR DEPOSIT DEPOSITS WITHDRAWAL WITHDRAW "
-               "MOBILE FROM TO CASH APP DEBIT CREDIT ACH EXTERNAL INTERNAL SAV SAVINGS CHK CHECKING POS CASHOUT "
-               "INSTANT WEB PPD CCD TRANSACTION BANKING BANK REF PAYPAL SQUARE PAY PAYMENT AUTOPAY BRANCH TELLER FUNDS "
-               "E ID INST ELECTRONIC EDEPOSIT REMOTE IMAGE SHARE DRAFT".split())
-
-
-def _generic(text: str) -> bool:
-    return bool(text) and all(w in _GENERIC for w in text.split())
-
-
-def keys(r) -> list[str]:
-    """Ways to recognise the same merchant, most specific first. A generic line or merchant (a check, Venmo, an ATM)
-    is no merchant at all: nothing is learned from it, so one check filed as rent doesn't make every check rent."""
-    out = []
-    merchant = clean(r["merchant"]) if r["merchant"] else ""
-    if r["entity"] and not _generic(merchant):
-        out.append("e:" + r["entity"])
-    if r["merchant"] and not _generic(merchant):
-        out.append("m:" + merchant)
-    if (c := clean(r["raw"])) and not _generic(c):
-        out.append("d:" + c)
-    return out
-
-
-def _title(s: str) -> str:
-    return " ".join(w if any(ch.isdigit() for ch in w) else w.capitalize() for w in s.split())
-
-
-def name_for(r) -> str:
-    return r["merchant"] or r["counterparty"] or _title(clean(r["raw"])) or r["raw"][:60] or "Bank entry"
-
-
 @dataclass
 class Guess:
     what: str
@@ -650,6 +599,9 @@ class Guess:
     source: str  # history, transfer, plaid, none
     why: str
     pair_id: Optional[int] = None  # the other side of a transfer, still waiting: one entry stands for both
+    # Set when Tally should ask instead of filing it by itself (bank_unclear.mark): {kind, reason, question}.
+    unclear: Optional[dict] = None
+    suggest: Optional[str] = None  # a cleaner name than `what`, when one can be worked out
 
 
 # Plaid's categories (https://plaid.com/documents/pfc-taxonomy-all.csv) to words likely in a category's name,
@@ -709,7 +661,7 @@ def auto_ok(g: "Guess", r) -> bool:
     """Whether a guess is safe to add without asking: filed the same way every time before, both sides of a move
     between your own accounts that the bank (or your history) says are a move, or a named merchant Plaid is sure of
     (by its category, or as you filed it last). Anything else waits for an answer."""
-    if g.category_id is None:
+    if g.category_id is None or g.unclear:
         return False
     if g.source == "transfer":
         return g.confidence in ("sure", "likely")  # a "guess" is two rows that only happen to match
@@ -786,7 +738,15 @@ def _move(st, r, pair, mapped, learned=None) -> Optional[Guess]:
     return Guess(what, cat, f, t, amt, "likely" if sure else "guess", "transfer", why, pair["id"])
 
 
-def guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None) -> Guess:
+def guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, ctx=None) -> Guess:
+    """The entry a waiting row most likely is, marked unclear where Tally should ask (bank_unclear). `ctx`: the
+    inbox's bank_unclear.Context, for towns learned from the bank's lines and the entries each merchant has."""
+    from . import bank_unclear
+    g = _guess(bcon, st, r, seen, pfc, mapped, paired)
+    return bank_unclear.mark(g, r, st, ctx)
+
+
+def _guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None) -> Guess:
     if seen is None:
         seen, pfc = history(bcon, st)
     mapped = mapped if mapped is not None else _mapped(bcon, st)
@@ -859,8 +819,10 @@ def _transfer_category(st, a: int, b: int) -> Optional[int]:
 def inbox(bcon, st) -> list[dict]:
     """Posted rows on connected accounts that no entry stands for yet, each with its guess; pending ones follow
     without a guess (the bank can still change them)."""
+    from . import bank_unclear
     seen, pfc = history(bcon, st)
     mapped = _mapped(bcon, st)
+    ctx = bank_unclear.context(bcon, st, mapped)
     names = {r["id"]: r for r in bcon.execute("SELECT id, name, mask, tally_account_id, since FROM accounts")}
     rows = bcon.execute("SELECT * FROM txns WHERE status='new' ORDER BY pending, date DESC, id DESC").fetchall()
     paired = pairs([r for r in rows if not r["pending"]], mapped, {a.id: a.kind for a in st.accounts})
@@ -871,10 +833,11 @@ def inbox(bcon, st) -> list[dict]:
         item = {"id": r["id"], "date": r["date"], "authorized_date": r["authorized_date"], "raw": r["raw"],
                 "merchant": r["merchant"], "logo": r["logo"], "amount": r["amount"], "pending": bool(r["pending"]),
                 "account_id": mapped[r["account_id"]], "bank_account": names[r["account_id"]]["name"],
-                "guess": None}
+                "guess": None, "same": None}
         if not r["pending"]:
-            g = guess(bcon, st, r, seen, pfc, mapped, paired)
+            g = guess(bcon, st, r, seen, pfc, mapped, paired, ctx)
             item["guess"] = g.__dict__
+            item["same"] = bank_unclear.same(ctx, r, g)
         out.append(item)
     return out
 

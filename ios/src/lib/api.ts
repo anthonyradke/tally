@@ -64,10 +64,23 @@ export interface BankAsk { id: number; name: string; mask: string | null; instit
 /** `waiting`: posted bank rows on connected accounts that no entry stands for yet. */
 export interface BankStatus { env: 'sandbox' | 'production'; items: BankItem[]; waiting: number; ask: BankAsk[]; auto?: boolean }
 export type Confidence = 'sure' | 'likely' | 'guess' | 'unknown'
-/** Tally's best guess at the entry a bank row stands for, shaped like an entry (`amount` signed as the entry). */
-export interface BankGuess { what: string; category_id: number | null; from_id: number | null; to_id: number | null; amount: number; confidence: Confidence; source: 'history' | 'transfer' | 'plaid' | 'none'; why: string; pair_id: number | null }
+/** Why Tally asks about a bank row instead of filing it by itself (app/bank_unclear.py): a payment rail like Venmo
+ *  (`rail`), a name that reads like the bank's text (`name`), a catch-all category for a new merchant (`category`),
+ *  or a row the bank isn't sure of (`unsure`). `question` is what the check-in asks; `reason` says why. */
+export interface BankUnclear { kind: 'rail' | 'name' | 'category' | 'unsure'; reason: string; question: string }
+/** Tally's best guess at the entry a bank row stands for, shaped like an entry (`amount` signed as the entry).
+ *  `unclear`/`suggest` are missing from servers before 4.6.0; `suggest` is a cleaner name than `what`. */
+export interface BankGuess { what: string; category_id: number | null; from_id: number | null; to_id: number | null; amount: number; confidence: Confidence; source: 'history' | 'transfer' | 'plaid' | 'none' | 'default'; why: string; pair_id: number | null; unclear?: BankUnclear | null; suggest?: string | null }
+/** Entries already in Tally from the same merchant (filed the way the guess is): for "Same for all past ones". */
+export interface SameEntries { ids: number[]; count: number; label: string }
 /** `account_id`: the Tally account it's on. Pending rows come without a guess: the bank can still change them. */
-export interface BankRow { id: number; date: string; authorized_date: string | null; raw: string; merchant: string | null; logo: string | null; amount: number; pending: boolean; account_id: number; bank_account: string; guess: BankGuess | null }
+export interface BankRow { id: number; date: string; authorized_date: string | null; raw: string; merchant: string | null; logo: string | null; amount: number; pending: boolean; account_id: number; bank_account: string; guess: BankGuess | null; same?: SameEntries | null }
+/** Each entry's name and category before /names/apply changed them, for Undo. */
+export interface NameBefore { id: number; what: string; category_id: number }
+/** A Settings › Cleanup suggestion (app/cleanup.py): one merchant under several names, a name that reads like the
+ *  bank's text, or a merchant split across categories. `ids`: the entries the fix changes; `raw`: an example of
+ *  the bank's text; `fix.what` is null when no better name could be worked out (type one). */
+export interface CleanupItem { id: string; kind: 'names' | 'weak' | 'split'; title: string; detail: string; count: number; ids: number[]; raw: string | null; fix: { what?: string | null; category_id?: number }; names?: { what: string; count: number }[] }
 /** A pending bank row (GET /bank/pending), shaped like the entry it would most likely become. `amount`: cents signed
  *  as an entry of `type` carries it (spending positive and a refund negative, money in positive, a move positive),
  *  so `amountLook(type, amount)` and `signFrom` read it like any entry. `from_id`/`to_id`: that entry's accounts;
@@ -237,6 +250,16 @@ export const api = {
   deleteArt: (id: number) => call<void>('DELETE', `/accounts/${id}/art`),
   hideLogo: (name: string) => call<void>('DELETE', `/logo?name=${encodeURIComponent(name)}`),
   showLogo: (name: string) => call<void>('POST', `/logo/show?name=${encodeURIComponent(name)}`),
+  names: {
+    /** The other entries from the same merchant as this one, as it is now (ask before editing it). */
+    same: (txnId: number) => call<SameEntries>('GET', `/names/same/${txnId}`),
+    /** Every entry in `ids` gets the name and/or category, checked against the category's From/To rules. */
+    apply: (body: { ids: number[]; what?: string; category_id?: number }) => call<{ ok: true; count: number; before: NameBefore[] }>('POST', '/names/apply', body, 30_000),
+    revert: (rows: NameBefore[]) => call<{ ok: true; count: number }>('POST', '/names/apply', { action: 'revert', rows }, 30_000),
+    cleanup: () => call<CleanupItem[]>('GET', '/names/cleanup', undefined, 30_000),
+    /** `back`: bring a dismissed suggestion back (its Undo). */
+    dismiss: (id: string, back = false) => call<{ ok: true }>('POST', '/names/cleanup/dismiss', back ? { id, back } : { id }),
+  },
   bank: {
     /** 404 when the server has no Plaid keys (the real Tally, for now): bank sync is off there. */
     status: () => call<BankStatus>('GET', '/bank'),

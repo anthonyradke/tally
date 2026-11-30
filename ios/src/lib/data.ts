@@ -99,6 +99,10 @@ const refreshAll = () => Promise.all([
   queryClient.invalidateQueries({ queryKey: ['bank'] }),
 ])
 
+/** Settings › Cleanup's suggestions. Under `transactions`, so any change to entries refetches it. */
+export const CLEANUP_KEY = ['transactions', 'cleanup']
+export const useCleanup = (enabled = true) => useQuery({ queryKey: CLEANUP_KEY, queryFn: api.names.cleanup, enabled, staleTime: 60_000, retry: false })
+
 export interface Lookups { acct: Map<number, Account>; cat: Map<number, Category> }
 
 export function useLookups(b: Bootstrap | undefined): Lookups {

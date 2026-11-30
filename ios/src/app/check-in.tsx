@@ -1,19 +1,19 @@
-// From Your Bank: what the banks brought that Tally wasn't sure of (pick a category, it's added), bank accounts it
-// doesn't know yet, and what it added by itself this week, to look over or take back. Like Mail, a row swipes right
-// to add it as shown and left to skip it.
-import { useCallback, useEffect, useRef, useState } from 'react'
+// From Your Bank: what the banks brought that Tally wasn't sure of (pick a category, it's added; a row it can't
+// file asks its question, components/CheckInRow), bank accounts it doesn't know yet, and what it added by itself
+// this week, to look over or take back. Like Mail, a row swipes right to add it as shown and left to skip it.
+import { useCallback, useEffect, useState } from 'react'
 import { ActivityIndicator, RefreshControl, ScrollView, View } from 'react-native'
 import Animated, { FadeOut } from 'react-native-reanimated'
-import ReanimatedSwipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable'
+import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable'
 import { useQuery } from '@tanstack/react-query'
-import { api, ApiError, type BankAsk, type BankRecent, type BankRow, type CatType, type Txn } from '@/lib/api'
+import { api, ApiError, type BankAsk, type BankRecent, type Txn } from '@/lib/api'
+import { Waiting } from '@/components/CheckInRow'
 import { newestId, refreshBank, useBank, useBankInbox } from '@/lib/bank'
 import { dayLabel, todayISO } from '@/lib/dates'
 import { useServer } from '@/lib/server'
 import { useBusy } from '@/design/busy'
-import { addAllPlan, already, rowPlan, saveSeenFor, why, type RowPick } from '@/design/checkin'
-import { accountChoices, categoryChoices, fromKinds, offered, toKinds } from '@/design/compose'
-import { failure, success, thump, warning } from '@/design/haptics'
+import { addAllPlan, already, saveSeenFor, why, type RowPick } from '@/design/checkin'
+import { failure, success, warning } from '@/design/haptics'
 import { useLedger } from '@/design/ledger'
 import { SETTLE } from '@/design/motion'
 import { amountLook, categoryLook, KIND_LOOK, wantsLogo } from '@/design/look'
@@ -25,107 +25,12 @@ import { Money } from '@/design/ui/Money'
 import { Choice } from '@/design/ui/native/Choice'
 import { notify } from '@/design/ui/Notice'
 import { Press } from '@/design/ui/Press'
-import { SF } from '@/design/ui/SF'
 import { SheetHeader } from '@/design/ui/SheetHeader'
 import { Txt } from '@/design/ui/Txt'
 
 const LEAVE = SETTLE
 const NOT_TRACKED = -1
 const oops = { symbol: 'exclamationmark.triangle.fill', hue: 'orange' } as const
-
-function Waiting({ r, pick, onPick }: { r: BankRow; pick: RowPick | undefined; onPick: (p: RowPick) => void }) {
-  const p = usePalette()
-  const L = useLedger()
-  const plan = rowPlan(r, pick, (id) => L.cat.get(id))
-  const { cat, other, out, moving, ready } = plan
-  const busy = useBusy()
-  const c = cat !== null ? L.cat.get(cat) : undefined
-  const look = categoryLook(c)
-  // Money out: spending first, then moves; money in: income, moves, then refunds. A hidden category Tally guessed
-  // stays in the list, so the picker shows where it would go.
-  const types: CatType[] = out ? ['Spending', 'Transfer', 'Loan', 'Saving'] : ['Money in', 'Transfer', 'Spending']
-  const options = categoryChoices(L.b?.categories ?? [], types, cat).sort((a, b) => types.indexOf(a.type) - types.indexOf(b.type))
-  // The other side of a move: where money out went (by the category, like the composer), or where money in came from.
-  const sideKinds = (cc = c) => (out ? toKinds('move', cc) : fromKinds('move'))
-  const accounts = accountChoices(L.b?.accounts ?? [], sideKinds(), other, r.account_id)
-  const name = r.guess?.what || r.merchant || r.raw
-  const sw = useRef<SwipeableMethods>(null)
-  const setCat = (id: number) => {
-    const keep = other !== null && offered(accountChoices(L.b?.accounts ?? [], sideKinds(L.cat.get(id)), null, r.account_id), other)
-    onPick({ cat: id, other: keep ? other : null })
-  }
-  const skip = () => busy.run(async () => {
-    try {
-      await api.bank.ignore(r.id)
-      success()
-      await refreshBank()
-      notify({ text: `Skipped ${name}`, symbol: 'eye.slash.fill', hue: 'gray', action: { label: 'Undo', run: async () => { await api.bank.reset(r.id); await refreshBank() } } })
-    } catch (e) {
-      sw.current?.close()
-      if (already(e)) { await refreshBank(); return }
-      failure()
-      notify({ text: why(e, "Couldn't skip it"), ...oops })
-    }
-  })
-  const add = () => busy.run(async () => {
-    if (!ready) { warning(); sw.current?.close(); return }
-    try {
-      const e = await api.bank.accept(r.id, plan.body)
-      success()
-      await refreshBank()
-      notify({ text: `Added ${e.what}`, symbol: 'checkmark.circle.fill', action: { label: 'Undo', run: async () => { await api.deleteTxn(e.id); await api.bank.reset(r.id); await refreshBank() } } })
-    } catch (err) {
-      sw.current?.close()
-      if (already(err)) { await refreshBank(); return } // a second tap, or the other side of a transfer got there first
-      failure()
-      notify({ text: why(err, "Couldn't add it"), ...oops })
-    }
-  })
-  const amt = amountLook(out ? 'Spending' : 'Money in', out ? r.amount : -r.amount)
-  return (
-    <Animated.View exiting={FadeOut.duration(180)} layout={LEAVE}>
-      {/* gesture-handler reports the direction the row moved: dragged right shows the Add panel on the left. */}
-      <ReanimatedSwipeable ref={sw} friction={1.4} leftThreshold={90} rightThreshold={90} overshootLeft={false} overshootRight={false}
-        onSwipeableWillOpen={() => thump()}
-        onSwipeableOpen={(d) => { if (d === 'right') add(); else skip() }}
-        renderLeftActions={() => <SwipeAction label="Add" symbol="checkmark" color={ready ? p.green : p.gray} align="flex-start" />}
-        renderRightActions={() => <SwipeAction label="Skip" symbol="eye.slash.fill" color={p.gray} align="flex-end" />}>
-      <View style={{ paddingHorizontal: space.l, paddingVertical: space.m, gap: space.m, backgroundColor: p.card }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
-        <Logo name={wantsLogo(c?.type ?? 'Spending') ? (r.merchant || name) : undefined} symbol={look.symbol} color={c ? p[look.hue] : p.gray} size={42} />
-        <View style={{ flex: 1, gap: 2 }}>
-          <Txt v="body" numberOfLines={1}>{name}</Txt>
-          <Txt v="subhead" tone="label2" numberOfLines={1}>{dayLabel(r.authorized_date ?? r.date, L.today)} · {L.acct.get(r.account_id)?.name ?? r.bank_account}</Txt>
-        </View>
-        <Money cents={amt.cents} plus={amt.plus} tone={amt.tone} />
-      </View>
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 54, gap: space.s }}>
-        <View style={{ flex: 1, gap: space.xs, alignItems: 'flex-start' }}>
-          <Choice options={options.map((x) => [x.id, x.name])} value={cat} onChange={setCat} none="Choose Category" />
-          {moving && <Choice options={accounts.map((x) => [x.id, x.name])} value={other} onChange={(v) => onPick({ cat, other: v })} none="Choose Account" />}
-        </View>
-        <Press onPress={add} disabled={!ready || busy.on} accessibilityLabel={`Add ${name}`}
-          style={{ height: 32, minWidth: 58, paddingHorizontal: 14, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: ready ? p.tint : p.fill3 }}>
-          {busy.on ? <ActivityIndicator color={ready ? '#FFFFFF' : p.label3} size="small" /> : <Txt v="subhead" weight="600" color={ready ? '#FFFFFF' : p.label3}>Add</Txt>}
-        </Press>
-      </View>
-      </View>
-      </ReanimatedSwipeable>
-    </Animated.View>
-  )
-}
-
-/** What shows under a row as it's swiped: the action's color with its symbol and name at the edge. */
-function SwipeAction({ label, symbol, color, align }: { label: string; symbol: 'checkmark' | 'eye.slash.fill'; color: string; align: 'flex-start' | 'flex-end' }) {
-  return (
-    <View style={{ flex: 1, backgroundColor: color, justifyContent: 'center', alignItems: align, paddingHorizontal: 28 }}>
-      <View style={{ alignItems: 'center', gap: 2 }}>
-        <SF name={symbol} size={20} color="#FFFFFF" weight="semibold" />
-        <Txt v="footnote" weight="600" color="#FFFFFF">{label}</Txt>
-      </View>
-    </View>
-  )
-}
 
 function Ask({ a }: { a: BankAsk }) {
   const p = usePalette()

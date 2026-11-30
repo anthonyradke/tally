@@ -1,12 +1,13 @@
 // Add or edit a transaction. The amount is typed on the pad and grows on screen digit by digit; a name brings its
 // usual category and account with it; the date sits under the amount. One button saves; offline, it waits on the
-// phone and goes to Tally later.
+// phone and goes to Tally later. Editing a name or category offers the same change for the merchant's other entries.
 import { useMemo, useRef, useState } from 'react'
-import { ActivityIndicator, ScrollView, TextInput, useWindowDimensions, View } from 'react-native'
+import { ActivityIndicator, ScrollView, Switch, TextInput, useWindowDimensions, View } from 'react-native'
 import { useLocalSearchParams } from 'expo-router'
+import { useQuery } from '@tanstack/react-query'
 import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSequence, withTiming } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { api, ApiError, type Txn, type TxnInput } from '@/lib/api'
+import { api, ApiError, type NameBefore, type Txn, type TxnInput } from '@/lib/api'
 import { refreshBank } from '@/lib/bank'
 import { useTransactions, useTxn } from '@/lib/data'
 import { newClientId, queuedText, QUEUED_TOKEN, sendOrQueue } from '@/lib/outbox'
@@ -16,6 +17,7 @@ import { accountChoices, addedText, categoryChoices, entryOf, fromKinds, loadedA
 import { failure, success, tick, warning } from '@/design/haptics'
 import { accountOf, useLedger } from '@/design/ledger'
 import { categoryLook, KIND_LOOK, wantsLogo } from '@/design/look'
+import { sameLabel, spreadOf } from '@/design/names'
 import { radius, space, usePalette } from '@/design/theme'
 import { Button } from '@/design/ui/Button'
 import { Keypad, typedCents, typedText, typeKey } from '@/design/ui/Keypad'
@@ -95,6 +97,9 @@ function Composer({ t }: { t?: Txn }) {
   const [toPick, setTo] = useState<number | null>(t ? t.to_id : null)
   const [date, setDate] = useState(t?.date ?? L.today)
   const [naming, setNaming] = useState(false)
+  // The merchant's other entries, as they are before this edit: the name or category can go to all of them at once.
+  const same = useQuery({ queryKey: ['transactions', 'same', t?.id], queryFn: () => api.names.same(t!.id), enabled: !!t, staleTime: 30_000, retry: false })
+  const [everywhere, setEverywhere] = useState(false)
   const saving = useBusy()
   const closeHere = useCloseHere()
   const cid = useRef(newClientId()) // one per composer: a retried save after a lost answer can't add it twice
@@ -153,6 +158,7 @@ function Composer({ t }: { t?: Txn }) {
 
   const cents = typedCents(amount)
   const ok = isReady({ mode, cents, cat, type, from, to })
+  const spread = t && same.data?.count ? spreadOf(t, { what, category_id: cat }) : null
   const save = () => saving.run(async () => {
     if (done.current) return
     if (!ok) { warning(); return }
@@ -162,9 +168,16 @@ function Composer({ t }: { t?: Txn }) {
       if (t) {
         await api.updateTxn(t.id, input)
         done.current = true
-        success(); closeHere()
+        let others: NameBefore[] = []
+        let missed = false
+        if (spread && everywhere && same.data) {
+          try { others = (await api.names.apply({ ids: same.data.ids, ...spread })).before } catch { missed = true }
+        }
+        if (missed) warning(); else success()
+        closeHere()
         const before = undoInput(t)
-        notify({ text: 'Saved', symbol: 'checkmark.circle.fill', action: { label: 'Undo', run: async () => { await api.updateTxn(t.id, before); await refreshBank() } } })
+        notify({ text: missed ? 'Saved · Others Not Changed' : others.length ? `Saved · ${others.length} More` : 'Saved', symbol: 'checkmark.circle.fill',
+          action: { label: 'Undo', run: async () => { if (others.length) await api.names.revert(others); await api.updateTxn(t.id, before); await refreshBank() } } })
       } else {
         const made = await sendOrQueue([input], name, cid.current)
         done.current = true
@@ -261,6 +274,12 @@ function Composer({ t }: { t?: Txn }) {
             </>
           )}
         </Card>
+
+        {spread && same.data && (
+          <Card>
+            <Row title={sameLabel(same.data)} trailing={<Switch value={everywhere} onValueChange={(v) => { tick(); setEverywhere(v) }} accessibilityLabel={sameLabel(same.data)} />} />
+          </Card>
+        )}
       </ScrollView>
 
       {!naming && (

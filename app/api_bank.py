@@ -572,7 +572,8 @@ def _accept_rows(b, con, ids: list[int]) -> list:
 
 @router.post("/inbox/accept-sure")
 def accept_sure(b: Bank, con: Con):
-    """Add every posted row whose guess is "sure", each as its own entry. Returns the new entries."""
+    """Add every posted row whose guess is "sure" and clear (bank_unclear), each as its own entry. Returns the new
+    entries."""
     with bank.settling:
         return _accept_sure(b, con)
 
@@ -581,7 +582,7 @@ def _accept_sure(b, con) -> list:
     """The same loop as Add all: a row that can't make a whole entry waits, and the rest are added and settled."""
     st = _link(b, con)
     return _accept_rows(b, con, [x["id"] for x in bank.inbox(b, st)
-                                 if x["guess"] and x["guess"]["confidence"] == "sure"])
+                                 if x["guess"] and x["guess"]["confidence"] == "sure" and not x["guess"]["unclear"]])
 
 
 @router.post("/inbox/{bid}/pair")

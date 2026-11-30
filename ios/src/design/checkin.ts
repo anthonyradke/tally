@@ -28,11 +28,13 @@ export function rowPlan(r: Pick<BankRow, 'account_id' | 'amount' | 'guess'>, pic
 }
 
 /** Add All: rows left as guessed go in one request by id; rows with picks of their own go one by one with them
- *  (the bulk route only takes ids). Rows that aren't ready are left. */
+ *  (the bulk route only takes ids). Rows that aren't ready are left, and so are rows Tally asks about (`unclear`):
+ *  they need an answer, not a guess. */
 export function addAllPlan(rows: (Pick<BankRow, 'id' | 'account_id' | 'amount' | 'guess'>)[], picks: Record<number, RowPick>, catOf: (id: number) => Pick<Category, 'type'> | undefined) {
   const ids: number[] = []
   const each: { id: number; body: BankAccept }[] = []
   for (const r of rows) {
+    if (r.guess?.unclear) continue
     const plan = rowPlan(r, picks[r.id], catOf)
     if (!plan.ready) continue
     if (plan.same) ids.push(r.id)
