@@ -4,8 +4,10 @@ config folder, below); Tally never reads or handles that sign-in itself. The mod
 tools are the read-only ledger tools of assistant_mcp.py. Changes it suggests come back as proposals the app shows
 as cards (assistant_store.py).
 
-The app can't read a streamed body, so a question is a job: POST starts it, GET polls the text so far. One job runs
-at a time. A job stops when it runs past TIMEOUT or when nobody has polled it for IDLE seconds (the app was closed).
+The app can't read a streamed body, so a question is a job: POST starts it, GET polls the text so far and the work
+log of what it's doing (assistant_events.py, read from the stream by assistant_stream.py), only what changed since
+the last poll. One job runs at a time. A job stops when it runs past TIMEOUT or when nobody has polled it for IDLE
+seconds (the app was closed).
 
 Settings (environment): TALLY_ASSISTANT_BIN (the CLI, default ~/.local/bin/claude), TALLY_ASSISTANT_MODEL,
 TALLY_ASSISTANT_TIMEOUT (seconds)."""
@@ -23,9 +25,11 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Callable, Optional
 
+from .assistant_events import Work
 from .assistant_mcp import NAME, TOOLS
+from .assistant_stream import SIGNED_OUT, feed
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPT = Path(__file__).with_name("assistant_prompt.md")
@@ -34,12 +38,8 @@ ALLOWED = [f"mcp__{NAME}__{t['name']}" for t in TOOLS]
 # --tools "" already leaves none of these; denying them by name too means a CLI that ignored it still has none.
 DENIED = ["Bash", "Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "WebFetch", "WebSearch",
           "Task", "Agent", "TodoWrite", "KillShell", "BashOutput", "SlashCommand", "Skill", "ExitPlanMode"]
-LABEL = {"search_entries": "Searching entries", "month_summary": "Reading the month", "list_categories": "Reading categories",
-         "list_accounts": "Reading accounts", "merchant_history": "Looking up a merchant",
-         "propose_change": "Checking a change"}
 KEEP_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
             "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR")
-SIGNED_OUT = ("invalid api key", "/login", "authentication_error", "oauth token", "not logged in", "401")
 
 
 def binary() -> str:
@@ -118,7 +118,6 @@ class Job:
     status: str = "running"  # running | done | error | stopped
     parts: list[str] = field(default_factory=list)
     partial: str = ""
-    tool: Optional[str] = None
     proposals: list[dict] = field(default_factory=list)
     session: Optional[str] = None
     error: Optional[str] = None
@@ -128,6 +127,7 @@ class Job:
     started: float = field(default_factory=time.monotonic)
     stop: bool = False
     timed_out: bool = False
+    work: Work = field(default_factory=Work)
     _calls: dict[str, str] = field(default_factory=dict)  # tool_use id -> tool name
     _texts: set = field(default_factory=set)  # (message id, text) already taken, so a repeated block isn't doubled
     _result: str = ""
@@ -135,60 +135,15 @@ class Job:
     def text(self) -> str:
         return "\n\n".join(p for p in [*self.parts, self.partial] if p.strip()).strip()
 
-    def view(self) -> dict:
+    def __post_init__(self) -> None:
+        self.work.t0 = self.started
+        self.work.status("running")
+
+    def view(self, after: int = 0) -> dict:
+        """The answer so far. `events` holds only those changed after `after` (the app's last `seq`)."""
         return {"id": self.id, "conversation_id": self.conversation_id, "status": self.status, "text": self.text(),
-                "tool": self.tool, "proposals": self.proposals, "error": self.error, "message_id": self.message_id}
-
-
-def _tool(name: str) -> str:
-    return name.split("__")[-1]
-
-
-def _blocks(content: Any) -> list[dict]:
-    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
-
-
-def feed(job: Job, ev: dict) -> None:
-    """Takes one stream-json event from the CLI into the job: text as it's written, which tool is running, and the
-    proposals propose_change returned."""
-    kind = ev.get("type")
-    if ev.get("session_id"):
-        job.session = ev["session_id"]
-    if kind == "stream_event":
-        e = ev.get("event") or {}
-        if e.get("type") == "content_block_delta" and (e.get("delta") or {}).get("type") == "text_delta":
-            job.partial += e["delta"].get("text", "")
-            job.tool = None
-        elif e.get("type") == "content_block_start" and (e.get("content_block") or {}).get("type") == "tool_use":
-            job.tool = LABEL.get(_tool(e["content_block"].get("name", "")), "Working")
-    elif kind == "assistant":
-        msg = ev.get("message") or {}
-        for b in _blocks(msg.get("content")):
-            if b.get("type") == "text" and b.get("text", "").strip() and (msg.get("id"), b["text"]) not in job._texts:
-                job._texts.add((msg.get("id"), b["text"]))
-                job.parts.append(b["text"].strip())
-                job.partial = ""
-            elif b.get("type") == "tool_use":
-                job._calls[b.get("id", "")] = _tool(b.get("name", ""))
-                job.tool = LABEL.get(_tool(b.get("name", "")), "Working")
-    elif kind == "user":
-        for b in _blocks((ev.get("message") or {}).get("content")):
-            if b.get("type") == "tool_result" and job._calls.get(b.get("tool_use_id", "")) == "propose_change" \
-                    and not b.get("is_error"):
-                c = b.get("content")
-                raw = c if isinstance(c, str) else "".join(x.get("text", "") for x in _blocks(c))
-                try:
-                    p = json.loads(raw)
-                except ValueError:
-                    continue
-                if isinstance(p, dict) and p.get("kind") in ("names", "add"):
-                    job.proposals.append({**p, "id": uuid.uuid4().hex[:12], "state": "proposed"})
-        job.tool = None
-    elif kind == "result":
-        job._result = ev.get("result") or ""
-        if ev.get("is_error") or (ev.get("subtype") not in (None, "success")):
-            job.error = job._result or str(ev.get("subtype") or "error")
-            job.signed_out = any(s in job.error.lower() for s in SIGNED_OUT)
+                "tool": self.work.running(), "proposals": self.proposals, "error": self.error, "message_id": self.message_id,
+                "events": self.work.since(after), "seq": self.work.seq, "elapsed_ms": self.work.ms()}
 
 
 # ---------- running ----------
@@ -299,7 +254,7 @@ def _run(job: Job, prompt: str, session: Optional[str], fallback: str) -> None:
     finally:
         if final != "stopped":
             job.partial = ""
-        job.tool = None
+        job.work.finish(final)
         try:
             finish(job, final)
         finally:

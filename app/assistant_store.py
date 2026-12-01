@@ -34,10 +34,11 @@ def find(con, cid: str, deleted: bool = False):
     return row
 
 
-def add(con, cid: str, role: str, text: str, error: Optional[str] = None) -> int:
+def add(con, cid: str, role: str, text: str, error: Optional[str] = None, work: Optional[dict] = None) -> int:
+    """A message; an answer keeps its work log (`work`: its tool calls and how long it took)."""
     t = now()
-    mid = con.execute("INSERT INTO assistant_messages(conversation_id, role, text, error, created_at) VALUES(?,?,?,?,?)",
-                      (cid, role, text, error, t)).lastrowid
+    mid = con.execute("INSERT INTO assistant_messages(conversation_id, role, text, error, created_at, work) "
+                      "VALUES(?,?,?,?,?,?)", (cid, role, text, error, t, json.dumps(work) if work else None)).lastrowid
     con.execute("UPDATE assistant_conversations SET updated_at=? WHERE id=?", (t, cid))
     return mid
 
@@ -58,7 +59,7 @@ def messages(con, cid: str) -> list[dict]:
     for r in con.execute("SELECT * FROM assistant_proposals WHERE conversation_id=? ORDER BY rowid", (cid,)):
         cards.setdefault(r["message_id"], []).append(_card(r))
     return [{"id": r["id"], "role": r["role"], "text": r["text"], "error": r["error"], "created_at": r["created_at"],
-             "proposals": cards.get(r["id"], [])}
+             "proposals": cards.get(r["id"], []), "work": json.loads(r["work"]) if r["work"] else None}
             for r in con.execute("SELECT * FROM assistant_messages WHERE conversation_id=? ORDER BY id", (cid,))]
 
 

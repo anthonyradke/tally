@@ -8,7 +8,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from . import assistant, assistant_store as store, db
 from .api import Body, Con
-from .inputs import bad, text
+from .inputs import bad, text, whole
 
 router = APIRouter(prefix="/api/assistant")
 MAX_MESSAGE = 4000
@@ -20,7 +20,7 @@ def _finish(job: assistant.Job, final: str) -> None:
     try:
         words = job.text()
         error = job.error if final == "error" else job.error or ("Stopped." if final == "stopped" and not words else None)
-        mid = store.add(con, job.conversation_id, "assistant", words, error)
+        mid = store.add(con, job.conversation_id, "assistant", words, error, job.work.record())
         store.propose(con, job.conversation_id, mid, job.proposals)
         if job.session:
             con.execute("UPDATE assistant_conversations SET session=? WHERE id=?", (job.session, job.conversation_id))
@@ -68,18 +68,21 @@ def chat(b: Body, con: Con):
     if job is None:  # another one started in between
         raise HTTPException(409, {"errors": ["Ask is still answering. Wait for it, or stop it."]})
     return {"job": job.view(), "conversation_id": cid,
-            "message": {"id": mid, "role": "user", "text": message, "error": None, "proposals": [],
+            "message": {"id": mid, "role": "user", "text": message, "error": None, "proposals": [], "work": None,
                         "created_at": store.now()}}
 
 
 @router.get("/jobs/{job_id}")
-def job(job_id: str):
+def job(job_id: str, after: str = "0"):
     """The answer so far: {"status": running | done | error | stopped, "text", "tool", "proposals", "error",
-    "message_id"}. Polling keeps it going; one nobody polls for 30 s is stopped."""
+    "message_id", "events", "seq", "elapsed_ms"}. `events` is the work log (assistant_events.py); with `?after=<seq>`
+    only the events that changed since that seq, so a poll every quarter second stays small. Polling keeps it
+    going; one nobody polls for 30 s is stopped."""
+    since = whole(after, "after")
     j = assistant.get(job_id)
     if j is None:
         raise HTTPException(404, {"errors": ["That answer is gone."]})
-    return j.view()
+    return j.view(max(0, since))
 
 
 @router.post("/jobs/{job_id}/stop")
