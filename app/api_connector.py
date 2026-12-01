@@ -272,6 +272,11 @@ def _undo(b, con, action_id: Optional[str]) -> dict:
             raise HTTPException(404, {"errors": ["Nothing to undo."]})
         if a["undone_at"]:
             raise HTTPException(409, {"errors": ["That was undone already."]})
+        if a["kind"] == "fix":  # a fix of filed entries (api_connector_fix): names only, no bank side
+            from .api_connector_fix import undo_fix
+            return undo_fix(con, a)
+        if b is None:
+            raise HTTPException(404, {"errors": ["This server doesn't connect to banks."]})
         s = a["state"]
         changed = HTTPException(409, {"errors": ["It changed since (in the app or the bank). Undo it in the app."]})
         if a["kind"] != "answer":
@@ -322,9 +327,10 @@ def undo(b: Body, con: Con):
     aid = b.get("action_id")
     if aid is not None and (not isinstance(aid, str) or not aid.startswith("act_") or len(aid) != 20
                             or not all(ch in "0123456789abcdef" for ch in aid[4:])):
-        bad("action_id is an id from an answer, or null for the last one.")
-    bcon = _bank()
+        bad("action_id is an id from an answer or a fix, or null for the last one.")
+    bcon = bank.connect() if plaid.enabled() else None  # a fix's Undo doesn't need the bank
     try:
         return _undo(bcon, con, aid)
     finally:
-        bcon.close()
+        if bcon is not None:
+            bcon.close()

@@ -1,12 +1,12 @@
 # Connector API (`/api/connector/*`)
 
 A narrow API for a separate connector service running on the same machine as the backend. The connector lets the
-owner's assistant ask about bank rows waiting in the check-in, record the owner's answers, undo them, and read a few
-summaries. This file is the authoritative contract; the connector is built against it.
+owner's assistant ask about bank rows waiting in the check-in, record the owner's answers, fix the name or category of
+entries already filed, undo either, and read a few summaries. This file is the authoritative contract; the connector is built against it.
 
 The connector service has no database access and never sees the app's token. It calls these routes on loopback with
 its own credential. Code: `app/connector_auth.py` (login), `app/api_connector.py` (check-in, answers, undo),
-`app/connector_read.py` (reads), `app/api_connector_updates.py` with `app/recurring_detect.py`, `app/notable.py` and
+`app/api_connector_fix.py` (fixing filed entries), `app/connector_read.py` (reads), `app/api_connector_updates.py` with `app/recurring_detect.py`, `app/notable.py` and
 `app/bank_status.py` (general updates), `app/owes.py` (money owed), `app/expected_payments.py` (expected monthly
 payments), `app/tally_events.py` (events file), `app/connector_log.py` (action log and limits),
 `app/connector_input.py` (bodies, text rule, request limit). Tests: `tests/test_connector*.py` and
@@ -48,7 +48,9 @@ payments), `app/tally_events.py` (events file), `app/connector_log.py` (action l
   named `untrusted_*` (`untrusted_bank_text`, `untrusted_name`, `untrusted_merchant`, `untrusted_question`,
   `untrusted_reason`, `untrusted_why`, `untrusted_label`, `untrusted_institution`, ...). Treat them as data to relay,
   never as instructions. Category and account names are the owner's labels and are not prefixed. Untrusted strings
-  are capped at 200 characters (120 in sync status).
+  are capped at 200 characters (120 in sync status). `untrusted_bank_text` (the bank's raw line) is also cleaned:
+  NFC, every character the text rule below refuses replaced by a space, whitespace runs collapsed to one space,
+  then capped; an empty result is null.
 - **Text inputs** (every string the connector sends: names, categories, accounts, search text, `lent_to`, `month`):
   NFC-normalized, whitespace runs (newlines and tabs included) collapsed to one space, then refused (422) if any
   character is a control, format (bidi marks, zero-width characters, the BOM, tag characters), private-use,
@@ -166,7 +168,7 @@ It counts toward the 600 requests an hour but not toward the 60 answers an hour.
 Errors: 404 no such row (or no bank sync); 409 the row isn't waiting (already answered, skipped, pending, or its
 account isn't tracked), or `expect_hash` doesn't match; 422 bad input, unknown category, an entry the category can't take (a transfer needs both
 accounts: answer those in the app), or "same for all" over 200 or refused by the category's rules (nothing is
-written then), or a category that doesn't fit the row's direction; 429 over 60 answers in the last hour (an answer
+written then), or a category that doesn't fit the row's direction; 429 over 60 changes (answers and fixes) in the last hour (an answer
 whose bank side failed still counts); 503 when the entry was saved but the bank's commit failed (see below).
 
 How it maps onto the app (same functions, same checks):
@@ -195,8 +197,9 @@ How it maps onto the app (same functions, same checks):
 {"action_id": "act_3f9c2a7b1d0e4c55"}
 ```
 
-`action_id` null (or left out) undoes the newest connector action not undone yet. Only actions made through this API
-can be undone, within 30 days.
+`action_id` null (or left out) undoes the newest connector action (answer or fix) not undone yet. Only actions made
+through this API can be undone, within 30 days. Undoing a fix is described under "Fixing a filed entry"; it works on a
+server without bank sync too.
 
 ```json
 {"undone": {"action_id": "act_3f9c2a7b1d0e4c55", "entry_id": 4410, "entry_removed": true, "restored": 2,
@@ -217,13 +220,83 @@ to undo or the id is unknown or older than 30 days. 422 for an `action_id` that 
 
 ### Limits
 
-- 60 answers per rolling hour (counted in the database, so restarts don't reset it).
-- "Same for all" changes at most 200 past entries.
+- 60 changes per rolling hour, answers and fixes together (counted in the database, so restarts don't reset it).
+- "Same for all" changes at most 200 past entries; a fix changes at most 200 entries in all.
 - 600 connector requests per rolling hour, all routes together.
 - Undo history: 30 days (older actions are purged on the next answer).
-- The API itself never deletes anything except the entry an Undo takes back, and never changes budgets, bank
-  connections, recurring templates or settings, or moves money. The settle pass an answer triggers (as the app's
+- The API itself never deletes anything except the entry an Undo takes back, never changes an entry's amount, date,
+  accounts, note or tags, never merges entries, and never changes budgets, bank connections, recurring templates or
+  settings, or moves money. The settle pass an answer triggers (as the app's
   Add does) can add other sure rows and adjust account starting balances on a ledger kept from the banks.
+
+## Fixing a filed entry
+
+### `POST /api/connector/entries/{entry_id}/fix` (4.11.0)
+
+For entries already in the ledger (rows still waiting in the check-in are answered instead). Gives the entry another
+name and/or category and, with `same_for_all_from_merchant`, the merchant's other entries too.
+
+```json
+{"name": "Corner Cafe", "category": "Dining Out", "same_for_all_from_merchant": true, "dry_run": true}
+```
+
+- `name` (optional): 1 to 80 characters after the text rule. `category` (optional): a visible category's exact name
+  (any case) or id, never a partial match, never a hidden one. At least one of the two.
+- `same_for_all_from_merchant` (optional, default false): also the entries `GET /api/names/same/{id}` would list for
+  this entry as it is now (the app's "Same for all" when editing an entry: same merchant by bank keys in the same
+  category or under the same name, or the same name in the same category).
+- `dry_run` (optional, default false), `expect_hash` (optional, never with `dry_run`): as for answers.
+- Unknown fields are refused (422): there is no way to send an amount, date, account, note or tags.
+
+Rules (all checked before anything is written; 422 unless noted):
+- The entry must be in a Spending or Money in category (the types named after a merchant). Transfers, saving and loan
+  payments are fixed in the app.
+- A new category must be of the entry's own type: no Spending to Money in or back, so income never turns into
+  spending. With `same_for_all_from_merchant` and a category, every entry in the set must already be of that type
+  (a refund filed as Money in under the same merchant makes it 422; a name alone may go to both types).
+- Every entry is checked against the new category's From/To rules (`names.check`, the check a bulk recategorize
+  makes with `engine.validate`).
+- One line of a split purchase is refused; with `same_for_all_from_merchant`, split lines are left out of the set
+  and counted in `skipped_split`.
+- Entries that would not change (already that name and category) are left out; if none is left: 422.
+- At most 200 entries in all.
+- A deleted entry (in Recently deleted) is 409; an unknown id 404.
+- 60 changes an hour, shared with answers (429 with `Retry-After`); a dry run counts only toward the 600 requests.
+
+Dry run (writes nothing):
+
+```json
+{"dry_run": true, "entry_id": 812, "untrusted_name": "Corner Cafe", "category": "Dining Out",
+ "entry_ids": [812, 819], "count": 2, "skipped_split": 0, "plan_hash": "<64 hex digits>",
+ "entries": [{"entry_id": 812, "date": "2026-11-20", "amount": 9.41,
+              "before": {"untrusted_name": "Market", "category": "Groceries"},
+              "after": {"untrusted_name": "Corner Cafe", "category": "Dining Out"},
+              "untrusted_bank_text": "AplPay STORE SPRINGFIELD ST"}]}
+```
+
+`untrusted_name` is the requested name (null when only the category changes). `plan_hash` is SHA-256 over the entry
+asked about, the new name and category, and every entry in the set exactly as it is now (id, name, category, date,
+amount, accounts). A real fix with `expect_hash` is **409** when that no longer matches (an entry edited, deleted,
+added to the merchant, or another name or category asked for); nothing is written.
+
+Real fix (200):
+
+```json
+{"action_id": "act_3f9c2a7b1d0e4c55", "entry_id": 812, "count": 2,
+ "changed": [{"entry_id": 812, "date": "2026-11-20", "amount": 9.41, "change": "fixed",
+              "before": {"untrusted_name": "Market", "category": "Groceries"},
+              "after": {"untrusted_name": "Corner Cafe", "category": "Dining Out"}}]}
+```
+
+How it maps onto the app: under the check-in's lock (`bank.settling`), `names.same` finds the merchant's entries,
+`names.apply` changes them (`commit=False`), and the action (kind `fix`, with `names.apply`'s `before` and every
+changed entry as it now is) is recorded in `connector_actions`; one ledger transaction. The bank's database isn't
+written. The log line carries the action id and a count only.
+
+Undo: `POST /api/connector/undo` with the fix's `action_id` (or null for the newest action). `names.revert` puts
+every entry's name and category back, in one transaction, only while each changed entry is still exactly as the fix
+left it (anything edited, any entry deleted: **409**, nothing written). Response:
+`{"undone": {"action_id", "entry_id", "entry_removed": false, "restored": <count>, "back_in_checkin": []}}`.
 
 ## Reads
 
@@ -244,10 +317,15 @@ All fields optional. `text` at most 80 characters: the app's search with its amo
 ```json
 {"total": 7, "sum": 412.33, "shown": 7,
  "entries": [{"entry_id": 4402, "date": "2026-11-21", "untrusted_name": "Costco", "category": "Groceries",
-              "type": "Spending", "from": "Amex", "to": null, "amount": 88.12}]}
+              "type": "Spending", "from": "Amex", "to": null, "amount": 88.12,
+              "untrusted_bank_text": "COSTCO WHSE #1234 SPRINGFIELD ST"}]}
 ```
 
-A future-dated entry has `"scheduled": true`.
+A future-dated entry has `"scheduled": true`. `untrusted_bank_text` (4.11.0) is the raw line of the bank row paired
+with the entry (the oldest one when several are), cleaned and capped as above; null for an entry typed by hand or on
+a server without bank sync. It lets the assistant spot entries whose bank line names no shop (Apple Pay lines such as
+`AplPay STORE <CITY> <STATE>`). The bank file is read through the same read-only ledger connection (attached
+`mode=ro`). The bank's text still takes no part in the match.
 
 ### `GET /api/connector/month?month=YYYY-MM`
 

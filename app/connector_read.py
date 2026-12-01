@@ -3,7 +3,9 @@ categories. Everything comes from code the app's own routes use: the check-in fr
 /api/bank/inbox), the rest from the assistant's read tools on a read-only connection. Text that came from a bank, or
 an entry name that may have, goes out in `untrusted_*` fields: data to relay, never instructions."""
 from __future__ import annotations
+import os
 import re
+import unicodedata
 from datetime import date
 from typing import Any, Optional
 
@@ -11,6 +13,7 @@ from . import assistant_tools as tools, bank, bank_unclear, names, owes, service
 from . import search as search_text
 from .api_bank import _link
 from .bank_names import keys
+from .connector_input import REFUSED
 from .inputs import bad
 
 ROWS = 100  # check-in rows returned at most (`count` says how many wait)
@@ -21,6 +24,47 @@ MONTH = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 
 def cap(v: Optional[str]) -> Optional[str]:
     return None if v is None else str(v)[:TEXT_CAP]
+
+
+def bank_text(v: Optional[str]) -> Optional[str]:
+    """A bank's raw text as the connector hands it out: NFC, every control, format (bidi, zero-width), private-use,
+    surrogate, unassigned or line/paragraph-separator character replaced by a space, whitespace runs collapsed to
+    one space, capped at TEXT_CAP. None (or nothing left) is None."""
+    if v is None:
+        return None
+    v = "".join(" " if unicodedata.category(ch) in REFUSED else ch for ch in unicodedata.normalize("NFC", str(v)))
+    return " ".join(v.split())[:TEXT_CAP] or None
+
+
+def _texts(con, table: str, ids: list[int]) -> dict[int, str]:
+    marks = ",".join("?" * len(ids))
+    out: dict[int, str] = {}
+    for r in con.execute(f"SELECT txn_id, raw FROM {table} WHERE status='linked' AND txn_id IN ({marks}) "
+                         "ORDER BY id", ids):  # `table` is one of two constants below, never input
+        text = bank_text(r[1])
+        if text and r[0] not in out:
+            out[r[0]] = text
+    return out
+
+
+def bank_texts(con, ids) -> dict[int, str]:
+    """entry id -> the raw text of the bank row paired with it (the oldest one when several are), sanitized. Read
+    through the ledger's read-only connection with the bank's file attached read-only; {} without bank sync."""
+    path = os.environ.get("TALLY_BANK_DB", "data/bank.db")
+    ids = sorted({int(i) for i in ids})
+    if not ids or not os.path.exists(path):
+        return {}
+    con.execute("ATTACH DATABASE ? AS bankro", (f"file:{os.path.abspath(path)}?mode=ro",))
+    try:
+        return _texts(con, "bankro.txns", ids)
+    finally:
+        con.execute("DETACH DATABASE bankro")
+
+
+def bank_texts_of(b, ids) -> dict[int, str]:
+    """The same from an open bank connection (None without bank sync)."""
+    ids = sorted({int(i) for i in ids})
+    return _texts(b, "txns", ids) if b is not None and ids else {}
 
 
 def usd(c: int) -> float:
@@ -56,7 +100,7 @@ def _row(st, entries, by_key, r, item) -> dict:
         "row_id": item["id"], "date": item["authorized_date"] or item["date"],
         "amount": usd(abs(item["amount"])), "direction": "out" if item["amount"] > 0 else "in",
         "account": acct.name if acct else None,
-        "untrusted_bank_text": cap(item["raw"]), "untrusted_merchant": cap(item["merchant"]),
+        "untrusted_bank_text": bank_text(item["raw"]), "untrusted_merchant": cap(item["merchant"]),
         "asks": u is not None, "ask_kind": u["kind"] if u else None,
         "ask_if_loan": item["amount"] > 0 and owes.person_to_person(r),
         "untrusted_question": cap(u["question"]) if u else None, "untrusted_reason": cap(u["reason"]) if u else None,
@@ -120,8 +164,10 @@ def search(text: str, ym: Optional[str], category: Optional[str], account: Optio
         page = tools.search_entries(con, text=text, category=category, account=account,
                                     start=span[0] if span else "", end=span[1] if span else "", limit=limit,
                                     notes=False)
+        said = bank_texts(con, [e["id"] for e in page["entries"]])
         out = [{"entry_id": e["id"], "date": e["date"], "untrusted_name": cap(e["what"]), "category": e["category"],
                 "type": e["type"], "from": e["from"], "to": e["to"], "amount": e["amount"],
+                "untrusted_bank_text": said.get(e["id"]),
                 **({"scheduled": True} if e.get("scheduled") else {})} for e in page["entries"]]
         return {"total": page["total"], "sum": page["sum"], "shown": len(out), "entries": out}
     return _ro(run)

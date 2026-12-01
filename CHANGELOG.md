@@ -8,7 +8,22 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
-## Unreleased
+## 4.11.0 (2026-12-01)
+Added
+- The connector can fix entries that are already filed: `POST /api/connector/entries/{id}/fix` gives an entry
+  another name and/or category, and optionally the merchant's other entries too, through the same code as the app's
+  edit with "Same for all". Only Spending and Money in entries, a category of the same type (spending never turns
+  into income or back), never a split purchase's line or a deleted entry, at most 200 entries, never an amount,
+  date or account. A dry run lists every entry it would change with a hash of the plan; the real fix can require
+  that hash. The connector's Undo takes a fix back while nothing has changed it since. Fixes share the 60 changes
+  an hour with answers.
+- Connector search results carry the bank's raw line for each entry (`untrusted_bank_text`, cleaned and capped), so
+  entries whose bank line names no shop stand out.
+
+Changed
+- The bank text the connector hands out is cleaned: control, invisible and direction-changing characters become
+  spaces and runs of spaces collapse.
+
 Fixed
 - A name that belongs to someone you lend to (the name of a "(owes me)" account) is never looked up as a company's
   logo. The logo word list used to carry one such name by hand.
