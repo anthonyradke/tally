@@ -72,6 +72,7 @@ function Screens({ locked }: { locked: boolean }) {
         <Stack.Screen name="add" options={{ presentation: 'modal', ...sheet }} />
         <Stack.Screen name="check-in" options={{ presentation: 'modal', ...sheet }} />
         <Stack.Screen name="settings" options={{ presentation: 'modal', ...sheet }} />
+        <Stack.Screen name="ask" options={{ presentation: 'modal', ...sheet }} />
         <Stack.Screen name="welcome" options={{ presentation: 'fullScreenModal', gestureEnabled: false, ...sheet }} />
       </Stack>
     </View>

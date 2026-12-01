@@ -101,6 +101,21 @@ export interface SetupDone { accounts: { id: number; name: string; kind: Kind }[
 /** `items`: every bank the session added (one Plaid Link session can add several); `item_id` is the first. */
 export type BankConnected = BankSynced & { item_id: number | null; items: number[]; matched: { bank_account: string; account_id: number }[] }
 
+/** Ask, the assistant (app/api_assistant.py). An entry a card shows: names instead of ids, `amount` in dollars as
+ *  stored (spending positive, a refund negative). */
+export interface AskEntry { id: number | null; date: string; what: string; category: string; type: CatType; from: string | null; to: string | null; amount: number; scheduled?: boolean }
+/** A change the assistant proposed: `names` renames and/or recategorizes `count` entries, `add` adds one entry.
+ *  Nothing changes until Apply; `state` says whether it has been applied or undone since. */
+export interface AskCard { id: string; kind: 'names' | 'add'; title: string; summary: string; detail: string; count: number; entries: AskEntry[]; state: 'proposed' | 'applied' | 'undone' }
+export interface AskMessage { id: number; role: 'user' | 'assistant'; text: string; error: string | null; created_at: string; proposals: AskCard[] }
+/** An answer being written: poll it until `status` isn't `running`; `tool` is what it's looking up right now.
+ *  `message_id`: the stored message once it's finished. */
+export interface AskJob { id: string; conversation_id: string; status: 'running' | 'done' | 'error' | 'stopped'; text: string; tool: string | null; proposals: AskCard[]; error: string | null; message_id: number | null }
+export interface AskSummary { id: string; title: string; created_at: string; updated_at: string; preview: string }
+/** `job`: the answer being written for it right now, if any (reopening the chat picks it up). */
+export interface AskConversation { id: string; title: string; created_at: string; updated_at: string; messages: AskMessage[]; job: AskJob | null }
+export interface AskStatus { ready: boolean; reason: string | null; busy: boolean }
+
 export interface CardFace { art: string | null; mask: string | null; subtype: string | null; institution: string | null; color: string | null }
 
 export class ApiError extends Error {
@@ -259,6 +274,25 @@ export const api = {
     cleanup: () => call<CleanupItem[]>('GET', '/names/cleanup', undefined, 30_000),
     /** `back`: bring a dismissed suggestion back (its Undo). */
     dismiss: (id: string, back = false) => call<{ ok: true }>('POST', '/names/cleanup/dismiss', back ? { id, back } : { id }),
+  },
+  assistant: {
+    /** 404 on a server from before Ask. */
+    status: () => call<AskStatus>('GET', '/assistant/status'),
+    conversations: () => call<AskSummary[]>('GET', '/assistant/conversations'),
+    conversation: (id: string) => call<AskConversation>('GET', `/assistant/conversations/${encodeURIComponent(id)}`),
+    /** Starts an answer; poll `job` for it. 501: Ask isn't set up on the server; 409: another answer is running. */
+    chat: (message: string, conversationId?: string | null) =>
+      call<{ job: AskJob; conversation_id: string; message: AskMessage }>('POST', '/assistant/chat', conversationId ? { message, conversation_id: conversationId } : { message }),
+    job: (id: string) => call<AskJob>('GET', `/assistant/jobs/${encodeURIComponent(id)}`, undefined, 8_000),
+    stop: (id: string) => call<{ ok: true }>('POST', `/assistant/jobs/${encodeURIComponent(id)}/stop`),
+    /** Deleted at once; `restore` within a day is its Undo. */
+    remove: (id: string) => call<{ ok: true }>('DELETE', `/assistant/conversations/${encodeURIComponent(id)}`),
+    restore: (id: string) => call<{ ok: true }>('POST', `/assistant/conversations/${encodeURIComponent(id)}/restore`),
+    /** Makes the change a card proposed (checked again on the server); `undo` puts it back. */
+    apply: (conversationId: string, proposalId: string) =>
+      call<{ ok: true; count: number; proposal: AskCard }>('POST', '/assistant/apply', { conversation_id: conversationId, proposal_id: proposalId }, 30_000),
+    undo: (conversationId: string, proposalId: string) =>
+      call<{ ok: true; count: number; proposal: AskCard }>('POST', '/assistant/undo', { conversation_id: conversationId, proposal_id: proposalId }, 30_000),
   },
   bank: {
     /** 404 when the server has no Plaid keys (the real Tally, for now): bank sync is off there. */

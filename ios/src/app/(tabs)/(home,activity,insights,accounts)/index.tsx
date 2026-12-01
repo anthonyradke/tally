@@ -29,6 +29,7 @@ import { WeekChart, type Day } from '@/design/ui/WeekChart'
 const HEADER = (
   <Stack.Toolbar placement="right">
     <Stack.Toolbar.Button icon="gearshape" accessibilityLabel="Settings" onPress={() => router.push('/settings')} />
+    <Stack.Toolbar.Button icon="bubble.left.and.text.bubble.right" accessibilityLabel="Ask" onPress={() => router.push('/ask')} />
     <Stack.Toolbar.Button icon="plus" accessibilityLabel="Add a transaction" onPress={() => router.push('/add')} />
   </Stack.Toolbar>
 )
