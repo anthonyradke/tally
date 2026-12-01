@@ -8,6 +8,15 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## Unreleased
+Fixed
+- Adding a bank no longer connects a bank a second time. Plaid Link offers a returning user the banks they signed in
+  to before, and signing in to one again made a second connection whose accounts and transactions arrived as copies
+  of the ones Tally already had. Tally now compares each bank from a Link session with its connections (Plaid's
+  institution and the accounts' last four digits) before using it. A repeat is not exchanged at all; a bank added
+  one at a time that turns out to be a repeat is removed at Plaid again. Another login at the same bank with
+  different accounts is still connected. Settings > Banks says which banks were already connected.
+
 ## 4.9.0 (2026-12-01)
 Added
 - A connector API (`/api/connector/*`) for a separate service on the same machine, so an assistant can ask about the

@@ -52,7 +52,9 @@ class HookPlaid(FakePlaid):
             return {"link_token": "link-1"}
         if path == "/link/token/get":
             return {"link_sessions": [{"results": {"item_add_results": [
-                {"public_token": t} for t in self.sessions.get(body["link_token"], [])]}}]}
+                t if isinstance(t, dict) else {"public_token": t} for t in self.sessions.get(body["link_token"], [])]}}]}
+        if path == "/item/get":  # each token is its own bank (bank_dupes tells repeats by institution)
+            return {"item": {"institution_id": f"ins-{body['access_token']}"}}
         if path == "/item/public_token/exchange":
             self.exchanged += 1
             n = body["public_token"].rsplit("-", 1)[-1]

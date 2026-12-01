@@ -6,7 +6,7 @@ import asyncio, hmac, json, logging, os, sqlite3, threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from . import bank, bank_pending, db, plaid, service
+from . import bank, bank_dupes, bank_pending, db, plaid, service
 from .api import Con
 from .engine import Txn, month_of
 from .entries import _full, _write
@@ -191,11 +191,23 @@ _used: set[str] = set()  # public tokens already exchanged: the phone and Plaid'
 _connecting = threading.Lock()
 
 
-def connect_tokens(b, con, tokens: list[str]) -> list[dict]:
-    out = []
+def connect_tokens(b, con, tokens: list) -> tuple[list[dict], list[dict]]:
+    """Each bank of a Link session: a public token, or a session result with its institution and accounts
+    (plaid.session_results). A bank that is already connected is left out (bank_dupes): with a session result its
+    token is never exchanged; a bare token is exchanged, found to repeat a connection, and removed at Plaid again.
+    Returns (connected, already connected)."""
+    out, already = [], []
     with _connecting:
-        for pt in tokens:
+        for x in tokens:
+            meta = x if isinstance(x, dict) else None
+            pt = meta["public_token"] if meta else x
             if pt in _used:
+                continue
+            if meta and (dup := bank_dupes.check_session(b, meta)):
+                _used.add(pt)
+                log.warning("left out a second connection to %s (connection %s): not exchanged",
+                            dup["institution"], dup["item_id"])
+                already.append(dup)
                 continue
             try:
                 access, item_id = plaid.exchange(pt)
@@ -205,25 +217,42 @@ def connect_tokens(b, con, tokens: list[str]) -> list[dict]:
                     continue
                 raise HTTPException(424, {"errors": [e.message], "code": e.code})
             _used.add(pt)
+            if not meta and (dup := bank_dupes.check_new(b, access, item_id)) and _drop(access):
+                log.warning("removed a second connection to %s (connection %s)", dup["institution"], dup["item_id"])
+                already.append(dup)
+                continue
             out.append(_connected(b, con, access, item_id))
-    return out
+    return out, already
+
+
+def _drop(access: str) -> bool:
+    """Remove a just-made repeat connection at Plaid. If Plaid refuses, it's kept like any other (so it can still be
+    disconnected from Settings) rather than lost with its token."""
+    try:
+        plaid.remove(access)
+        return True
+    except plaid.PlaidError as e:
+        log.warning("could not remove a repeat connection: %s", e.code)
+        return False
 
 
 @router.post("/connect", status_code=201)
 async def connect(request: Request, b: Bank, con: Con):
     """Body: {"public_token": from Plaid Link} for one bank, or {"link_token": the session's} after a session that
-    could add several. Stores each connection, then pulls its history."""
+    could add several. Stores each connection, then pulls its history. `already`: banks signed in to again that were
+    connected before, left out."""
     raw = await body(request)
     pt = text(raw.get("public_token"), "Public token", 200)
     lt = text(raw.get("link_token"), "Link token", 200)
     if not pt and not lt:
         bad("Missing public_token.")
-    tokens = [pt] if pt else await asyncio.to_thread(_plaid, plaid.session_tokens, lt)
-    made = await asyncio.to_thread(connect_tokens, b, con, tokens)
+    tokens = [pt] if pt else await asyncio.to_thread(_plaid, plaid.session_results, lt)
+    made, already = await asyncio.to_thread(connect_tokens, b, con, tokens)
     if pt and not made:
-        bad("That bank is already connected.")
+        bad(f"{already[0]['institution'] or 'That bank'} is already connected." if already
+            else "That bank is already connected.")
     first = made[0] if made else {"item_id": None, "matched": [], "synced": {}, "paired": 0, "added": 0}
-    return {**first, "items": [m["item_id"] for m in made]}
+    return {**first, "items": [m["item_id"] for m in made], "already": already}
 
 
 @router.delete("/items/{iid}", status_code=204)
@@ -417,6 +446,11 @@ def handle(msg: dict) -> None:
     try:
         if kind == "LINK" and code in ("SESSION_FINISHED", "ITEM_ADD_RESULT"):
             tokens = msg.get("public_tokens") or ([msg["public_token"]] if msg.get("public_token") else [])
+            if tokens and msg.get("link_token"):  # read the session for each bank's institution and accounts
+                try:
+                    tokens = plaid.session_results(msg["link_token"]) or tokens
+                except plaid.PlaidError:
+                    pass
             connect_tokens(b, con, tokens)
             return
         row = b.execute("SELECT id FROM items WHERE item_id=?", (msg.get("item_id") or "",)).fetchone()

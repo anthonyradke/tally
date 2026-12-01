@@ -69,8 +69,14 @@ export async function openPlaidLink(linkToken: string): Promise<string | null> {
   })
 }
 
+/** "Schwab, Amex were already connected": the banks a Link session left out because Tally has them. */
+export function alreadyNote(r: Pick<BankConnected, 'already'>): string | null {
+  const names = [...new Set((r.already ?? []).map((a) => a.institution || 'A bank'))]
+  return names.length ? `${names.join(', ')} ${names.length === 1 ? 'was' : 'were'} already connected` : null
+}
+
 /** Adds banks through Plaid Link: as many as you sign in to in one go where Plaid allows it, else one. Resolves
- *  with what was connected, or null when nothing was. */
+ *  with what was connected (and any bank left out as already connected), or null when nothing was. */
 export async function linkBanks(): Promise<BankConnected | null> {
   const { link_token, multi } = await api.bank.linkToken()
   let pt: string | null = null
@@ -83,7 +89,7 @@ export async function linkBanks(): Promise<BankConnected | null> {
   }
   if (multi) {
     const r = await api.bank.connect({ link_token })
-    if (r.items.length) return r
+    if (r.items.length || r.already?.length) return r
     if (failed) throw failed
     return null
   }

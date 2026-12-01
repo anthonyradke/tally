@@ -76,7 +76,9 @@ MIGRATIONS = (("accounts", "since", "TEXT"), ("accounts", "skip", "INTEGER NOT N
               # when a sync of the connection was last tried, worked or not (fresh())
               ("items", "tried_at", "TEXT"),
               # when Plaid was last asked to check the bank now (refresh())
-              ("items", "refreshed_at", "TEXT"))
+              ("items", "refreshed_at", "TEXT"),
+              # Plaid's id for the bank, to tell a bank connected a second time (bank_dupes)
+              ("items", "institution_id", "TEXT"))
 # Plaid's warnings that a connection will stop working soon: they stay until it's repaired, not just until the next
 # sync that still works.
 WARNINGS = ("PENDING_EXPIRATION", "PENDING_DISCONNECT")
@@ -189,15 +191,18 @@ def add_item(bcon, access_token: str, item_id: str) -> int:
         bcon.commit()
     iid = bcon.execute("SELECT id FROM items WHERE item_id=?", (item_id,)).fetchone()[0]
     info: dict = {}
+    inst = None
     try:
         inst = plaid.item(access_token)["item"].get("institution_id")
         info = plaid.institution(inst) if inst else {}
     except plaid.PlaidError:
         pass
-    if info:
+    if info or inst:
         with settling:
-            bcon.execute("UPDATE items SET institution=?, website=?, logo=?, color=? WHERE id=?",
-                         (info.get("name"), info.get("url"), info.get("logo"), info.get("primary_color"), iid))
+            bcon.execute("UPDATE items SET institution=COALESCE(?, institution), website=COALESCE(?, website), logo="
+                         "COALESCE(?, logo), color=COALESCE(?, color), institution_id=? WHERE id=?",
+                         (info.get("name"), info.get("url"), info.get("logo"), info.get("primary_color"),
+                          inst, iid))
             bcon.commit()
     try:
         accounts = plaid.accounts(access_token)

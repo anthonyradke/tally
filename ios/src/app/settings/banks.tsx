@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { ActivityIndicator, Alert, ScrollView, View } from 'react-native'
 import { router } from 'expo-router'
 import { api, type BankAccount, type BankItem } from '@/lib/api'
-import { linkBanks, openPlaidLink, refreshBank, useBank } from '@/lib/bank'
+import { alreadyNote, linkBanks, openPlaidLink, refreshBank, useBank } from '@/lib/bank'
 import { formatCents } from '@/lib/money'
 import { useBusy } from '@/design/busy'
 import { checkSummary, why } from '@/design/checkin'
@@ -113,7 +113,9 @@ export default function Banks() {
     if (!r) return
     success()
     const rows = Object.values(r.synced).reduce<number>((n, x) => n + (x.added ?? 0), 0)
-    notify({ text: `${r.items.length === 1 ? 'Bank' : `${r.items.length} banks`} connected · ${rows} transactions`, symbol: 'checkmark.circle.fill' })
+    const note = alreadyNote(r)
+    if (!r.items.length) { notify({ text: `${note}. Nothing added.`, symbol: 'info.circle.fill' }); return }
+    notify({ text: `${r.items.length === 1 ? 'Bank' : `${r.items.length} banks`} connected · ${rows} transactions${note ? ` · ${note}` : ''}`, symbol: 'checkmark.circle.fill' })
   })
   const sync = () => run('Check', async () => {
     const r = await api.bank.sync()

@@ -99,7 +99,8 @@ export interface SetupStatus { needed: boolean; env: 'sandbox' | 'production'; i
 export interface SetupDone { accounts: { id: number; name: string; kind: Kind }[]; start: string; added: number; waiting: number }
 /** A new connection: the accounts Tally matched to its own by name. */
 /** `items`: every bank the session added (one Plaid Link session can add several); `item_id` is the first. */
-export type BankConnected = BankSynced & { item_id: number | null; items: number[]; matched: { bank_account: string; account_id: number }[] }
+/** `already`: banks signed in to again that were connected before, left out (the server never connects one twice). */
+export type BankConnected = BankSynced & { item_id: number | null; items: number[]; matched: { bank_account: string; account_id: number }[]; already?: { item_id: number; institution: string | null }[] }
 
 /** Ask, the assistant (app/api_assistant.py). An entry a card shows: names instead of ids, `amount` in dollars as
  *  stored (spending positive, a refund negative). */

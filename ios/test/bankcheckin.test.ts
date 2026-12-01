@@ -3,7 +3,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import storage from '@react-native-async-storage/async-storage'
-import { loadSeen, newestId, saveSeen, shouldCheckIn } from '@/lib/bank'
+import { alreadyNote, loadSeen, newestId, saveSeen, shouldCheckIn } from '@/lib/bank'
 
 const r = (id: number, pending = false) => ({ id, pending })
 
@@ -32,4 +32,12 @@ test('the last look is kept', async () => {
   assert.equal(await loadSeen(), null)
   await saveSeen({ day: '2026-11-24', maxId: 40 })
   assert.deepEqual(await loadSeen(), { day: '2026-11-24', maxId: 40 })
+})
+
+test('alreadyNote names the banks a Link session left out', () => {
+  assert.equal(alreadyNote({ already: [] }), null)
+  assert.equal(alreadyNote({}), null)
+  assert.equal(alreadyNote({ already: [{ item_id: 1, institution: 'Charles Schwab' }] }), 'Charles Schwab was already connected')
+  assert.equal(alreadyNote({ already: [{ item_id: 1, institution: 'SoFi' }, { item_id: 3, institution: 'American Express' }, { item_id: 1, institution: 'SoFi' }] }),
+    'SoFi, American Express were already connected')
 })

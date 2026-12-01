@@ -67,7 +67,7 @@ def webhook_url() -> str | None:
 def link_token(access_token: str | None = None, user_id: str | None = None) -> str:
     """A token for Plaid Link on the phone. With an access token it opens update mode, which repairs a broken
     connection in place: a new connection would use up another of the Trial plan's ten lifetime Items. With a Plaid
-    user (`create_user`) one session can add several banks (Multi-Item Link); `session_tokens` collects them."""
+    user (`create_user`) one session can add several banks (Multi-Item Link); `session_results` collects them."""
     body: dict = {"client_name": os.environ.get("PLAID_CLIENT_NAME", "Tally"), "language": "en",
                   "country_codes": ["US"]}
     if access_token:
@@ -93,10 +93,11 @@ def create_user(client_user_id: str) -> str:
     return call("/user/create", {"client_user_id": client_user_id})["user_id"]
 
 
-def session_tokens(link_token: str) -> list[str]:
-    """The public token of every bank added in a Multi-Item Link session (Plaid keeps them six hours)."""
+def session_results(link_token: str) -> list[dict]:
+    """Every bank added in a Multi-Item Link session (Plaid keeps them six hours): its public token, `institution`
+    (name, institution_id) and `accounts` (name, mask, type, subtype)."""
     r = call("/link/token/get", {"link_token": link_token})
-    return [x["public_token"] for s in r.get("link_sessions") or []
+    return [x for s in r.get("link_sessions") or []
             for x in ((s.get("results") or {}).get("item_add_results") or []) if x.get("public_token")]
 
 
