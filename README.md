@@ -126,6 +126,13 @@ app polls the answer while it's written, since React Native's `fetch` can't read
 the last event it saw and gets back only the work-log events that changed since (`app/assistant_events.py`), so the
 tool calls show live as rows. A finished answer keeps its work log.
 
+### Connector
+
+A separate service on the same machine can read the check-in and record answers for the owner's assistant through
+`/api/connector/*`. It has its own credential, accepted only from loopback and never through Tailscale Serve, and
+the app's token is refused there. Answers and Undo go through the check-in's own functions, with a per-hour limit.
+The contract is in [docs/connector-api.md](docs/connector-api.md).
+
 ### The app
 
 The app is built with Expo Router, one file per screen. Pending entries live in a persisted outbox keyed by a
@@ -160,6 +167,9 @@ On a phone with Expo Go and Tailscale on, open `exp://<server's Tailscale IP>:80
 | `app/names.py`, `app/cleanup.py`, `app/api_names.py` | Renaming a merchant everywhere, and the Cleanup suggestions |
 | `app/api_setup.py` | First-time setup from connected banks |
 | `app/assistant*.py`, `app/api_assistant.py` | Ask: the CLI runner, read-only ledger tools, conversations and cards |
+| `app/connector_*.py`, `app/api_connector*.py` | The connector API: its login, check-in answers, Undo and reads |
+| `app/recurring_detect.py`, `app/notable.py`, `app/bank_status.py` | Recurring charges, what stands out, bank connection status |
+| `app/app_seen.py` | Which phone build talks to the server, for build reminders |
 | `app/logos.py`, `app/api_logos.py` | Logos, brand colors and card faces |
 | `app/main.py` | App setup and CSV export |
 | `tests/` | Backend tests, each against a throwaway database |
@@ -169,7 +179,8 @@ On a phone with Expo Go and Tailscale on, open `exp://<server's Tailscale IP>:80
 | `ios/src/design` | System colors, type, motion and haptics, and the shared views (rows, cards, rings, keypad) |
 | `ios/src/lib` | API client, outbox, bank check-in timing and lock |
 
-Design notes are in `ios/DESIGN.md`, development notes in `docs/development.md` and release notes in `CHANGELOG.md`.
+Design notes are in `ios/DESIGN.md`, development notes in `docs/development.md`, the connector API in
+`docs/connector-api.md` and release notes in `CHANGELOG.md`.
 
 ## Known limitations
 

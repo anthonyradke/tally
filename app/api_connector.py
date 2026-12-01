@@ -1,0 +1,288 @@
+"""/api/connector/*: the narrow API the assistant's connector service calls on this machine (docs/connector-api.md).
+Login is connector_auth's (its own credential, loopback only); main.py sends these paths nowhere else.
+
+Answers go through the same functions the app's check-in uses: the row is added by api_bank._accept_one (the
+route behind the check-in's Add), and "same for all" changes the merchant's past entries with names.apply (the
+check-in's switch). Undo is the check-in's Undo: names.revert, the entry removed like a delete (kept 30 days in
+Recently deleted) and the bank row put back in the check-in (api_bank.reset), and only for an action the connector
+made, while nothing has changed it since. Nothing here deletes, moves money or touches accounts, budgets, banks,
+recurring templates or settings."""
+from __future__ import annotations
+import json
+from typing import Annotated, Any, Optional
+from fastapi import APIRouter, Depends, HTTPException, Request
+
+from . import api_bank, bank, bank_unclear, connector_log as log, connector_read as read, names, owes, plaid, service
+from .api import Con
+from .entries import _full, _remove
+from .inputs import bad
+
+router = APIRouter(prefix="/api/connector")
+
+MAX_BODY = 8 * 1024
+NAME_MAX = 80
+CATEGORY_MAX = 60
+SEARCH_MAX = 80
+SAME_MAX = 200
+
+
+async def _json(request: Request) -> dict:
+    """A small JSON object, read with a hard cap (bodies carry text, so it's never in a URL or an access log)."""
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(415, {"errors": ["Send the request as JSON (Content-Type: application/json)."]})
+    size = request.headers.get("content-length")
+    if size is not None and (not size.isdigit() or int(size) > MAX_BODY):
+        raise HTTPException(413, {"errors": ["The request is too large."]})
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf += chunk
+        if len(buf) > MAX_BODY:
+            raise HTTPException(413, {"errors": ["The request is too large."]})
+    try:
+        b = json.loads(buf or b"{}")
+    except ValueError:
+        bad("The request wasn't valid JSON.")
+    if not isinstance(b, dict):
+        bad("The request should be a JSON object.")
+    return b
+
+
+Body = Annotated[dict, Depends(_json)]
+
+
+def _only(b: dict, allowed: set[str]) -> None:
+    extra = sorted(set(b) - allowed)
+    if extra:
+        bad(f"Unknown field: {extra[0][:40]}.")
+
+
+def _str(v: Any, what: str, limit: int, required: bool = False) -> Optional[str]:
+    if v is None and not required:
+        return None
+    if not isinstance(v, str):
+        bad(f"{what} must be text.")
+    v = " ".join(v.split())  # one line: no newlines, tabs or runs of spaces
+    if any(ord(ch) < 32 or 0x7F <= ord(ch) < 0xA0 or ch in "  ‮‭​﻿" for ch in v):
+        bad(f"{what} has characters that can't go in a name.")
+    if len(v) > limit:
+        bad(f"{what} is too long (at most {limit} characters).")
+    if required and not v:
+        bad(f"{what} is empty.")
+    return v or None
+
+
+def _bank():
+    """The bank's database, or 404 when this server has no bank sync."""
+    if not plaid.enabled():
+        raise HTTPException(404, {"errors": ["This server doesn't connect to banks."]})
+    return bank.connect()
+
+
+# ---------- reads ----------
+
+@router.get("/checkin")
+def checkin(con: Con):
+    """Rows waiting in the check-in, each with Tally's guess and a few similar past entries."""
+    if not plaid.enabled():
+        return {"bank_sync": False, "count": 0, "rows": [], "owes_me_accounts": []}
+    b = bank.connect()
+    try:
+        return read.checkin(b, con)
+    finally:
+        b.close()
+
+
+@router.post("/search")
+def search(b: Body):
+    _only(b, {"text", "month", "category", "account", "limit"})
+    limit = b.get("limit", 20)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+        bad("limit is a whole number from 1 to 50.")
+    return read.search(_str(b.get("text"), "text", SEARCH_MAX) or "", _str(b.get("month"), "month", 7),
+                       _str(b.get("category"), "category", CATEGORY_MAX), _str(b.get("account"), "account", CATEGORY_MAX),
+                       limit)
+
+
+@router.get("/month")
+def month(month: Optional[str] = None):
+    return read.month(_str(month, "month", 7))
+
+
+@router.get("/balances")
+def balances():
+    return read.balances()
+
+
+@router.get("/categories")
+def categories():
+    return read.categories()
+
+
+# ---------- answering a row ----------
+
+def _category(con, st, ref: Any):
+    """A visible category by exact name (any case) or id. Never a partial match: an answer files money."""
+    hidden = {r[0] for r in con.execute("SELECT id FROM categories WHERE active=0")}
+    shown = [c for c in st.categories if c.id not in hidden]
+    if isinstance(ref, int) and not isinstance(ref, bool):
+        hit = [c for c in shown if c.id == ref]
+    else:
+        want = _str(ref, "category", CATEGORY_MAX, required=True)
+        hit = [c for c in shown if c.name == want] or [c for c in shown if c.name.lower() == want.lower()]
+    if len(hit) != 1:
+        raise HTTPException(422, {"errors": ["No category by that name. GET /api/connector/categories lists them."]})
+    return hit[0]
+
+
+def _changed(st, rows: list[dict], before: dict[int, dict]) -> list[dict]:
+    out = []
+    for t in rows:
+        was = before.get(t["id"])
+        c = st.cat.get(t["category_id"])
+        item = {"entry_id": t["id"], "date": t["date"], "amount": read.usd(t["amount"]),
+                "change": "renamed" if was else "added",
+                "after": {"untrusted_name": read.cap(t["what"]), "category": c.name if c else None}}
+        if was:
+            wc = st.cat.get(was["category_id"])
+            item["before"] = {"untrusted_name": read.cap(was["what"]), "category": wc.name if wc else None}
+        out.append(item)
+    return out
+
+
+def _loan(con, st, item, r, name: Optional[str], ref: Any, lent_ref: Any) -> dict:
+    """The body the check-in's Add takes for money lent: the ledger's lending category, from the row's account to
+    the owes-me account (owes.py), as the app sends a move with its other account picked."""
+    if item["amount"] <= 0:
+        bad("Only money that went out can be lent.")
+    if (item["guess"] or {}).get("source") == "transfer" or not bank_unclear.rail(r):
+        bad("That row doesn't look like money sent to a person.")
+    acct = owes.find(st, lent_ref)
+    if acct is None:
+        bad("No owes-me account by that name. The owner adds one in the app first; GET /api/connector/owed lists them.")
+    cat = owes.lend_category(st, acct.id)
+    if cat is None:
+        bad("Record one loan in the app first, so Tally knows which category lending goes under.")
+    if ref is not None and _category(con, st, ref).id != cat:
+        bad(f"Lending is filed under {st.cat[cat].name}.")
+    return {"what": name or owes.lend_name(st, acct.id, cat), "category_id": cat, "from_id": item["account_id"],
+            "to_id": acct.id}
+
+
+def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, lent_ref: Any = None) -> dict:
+    with bank.settling:  # the check-in's own lock: a sync or a tap can't add this row meanwhile
+        log.purge(con)
+        if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
+            raise HTTPException(429, {"errors": ["That's the limit of 60 answers an hour. Try again later."]},
+                                headers={"Retry-After": "600"})
+        st, items = read.waiting(b, con)
+        item = next((x for x in items if x["id"] == bid), None)
+        if item is None:
+            if not b.execute("SELECT 1 FROM txns WHERE id=?", (bid,)).fetchone():
+                raise HTTPException(404, {"errors": ["No such row."]})
+            raise HTTPException(409, {"errors": ["That row isn't waiting for an answer any more."]})
+        g = item["guess"] or {}
+        ids: list[int] = []
+        if lent_ref is not None:
+            if same_all:
+                bad("same_for_all doesn't go with lent_to.")
+            r = b.execute("SELECT * FROM txns WHERE id=?", (bid,)).fetchone()
+            over = _loan(con, st, item, r, name, ref, lent_ref)
+        else:
+            if name is None or ref is None:
+                bad("An answer needs a name and a category (or lent_to).")
+            cat = _category(con, st, ref)
+            over = {"what": name}  # as the check-in's Add sends it: the category only when it isn't the guess
+            if cat.id != g.get("category_id"):
+                over["category_id"] = cat.id
+            ids = list((item.get("same") or {}).get("ids") or []) if same_all else []
+            if len(ids) > SAME_MAX:
+                raise HTTPException(422, {"errors": [f"Same for all would change {len(ids)} entries; the connector "
+                                                     f"stops at {SAME_MAX}. Use the app for this one."]})
+            if ids:
+                names.check(st, ids, name, cat.id)  # the checks apply makes, before anything is written
+        made = api_bank._accept_one(b, con, bid, over)
+        before = names.apply(con, ids, made["what"], made["category_id"])["before"] if ids else []
+        rows = [r[0] for r in b.execute("SELECT id FROM txns WHERE txn_id=? AND status='linked'", (made["id"],))]
+        aid = log.record(con, "answer", {"txn_id": made["id"], "row_id": bid, "entry": made, "bank_rows": rows,
+                                         "before": before,
+                                         "after": {"what": made["what"], "category_id": made["category_id"]}})
+        con.commit()
+        st = service.load(con)
+        now = _full(con, [made["id"], *[x["id"] for x in before]])
+    changed = _changed(st, sorted(now, key=lambda t: t["id"] != made["id"]), {x["id"]: x for x in before})
+    out = {"action_id": aid, "entry_id": made["id"], "changed": changed, "count": len(changed)}
+    if lent_ref is not None:
+        out["lent_to"] = st.acct[made["to_id"]].name
+    return out
+
+
+@router.post("/checkin/{row_id}/answer")
+def answer(row_id: int, b: Body, con: Con):
+    _only(b, {"name", "category", "same_for_all", "lent_to"})
+    lent = b.get("lent_to")
+    name = _str(b.get("name"), "name", NAME_MAX, required=lent is None)
+    same_all = b.get("same_for_all", False)
+    if not isinstance(same_all, bool):
+        bad("same_for_all is true or false.")
+    if lent is not None and (isinstance(lent, bool) or not isinstance(lent, (int, str))):
+        bad("lent_to is an owes-me account's name.")
+    if isinstance(lent, str):
+        lent = _str(lent, "lent_to", CATEGORY_MAX, required=True)
+    if not 1 <= row_id < 2 ** 53:
+        raise HTTPException(404, {"errors": ["No such row."]})
+    bcon = _bank()
+    try:
+        return _answer(bcon, con, row_id, name, b.get("category"), same_all, lent)
+    finally:
+        bcon.close()
+
+
+# ---------- undo ----------
+
+def _undo(b, con, action_id: Optional[str]) -> dict:
+    with bank.settling:
+        a = log.find(con, action_id)
+        if a is None:
+            raise HTTPException(404, {"errors": ["Nothing to undo."]})
+        if a["undone_at"]:
+            raise HTTPException(409, {"errors": ["That was undone already."]})
+        s = a["state"]
+        tid = s["txn_id"]
+        changed = HTTPException(409, {"errors": ["It changed since (in the app or the bank). Undo it in the app."]})
+        cur = _full(con, [tid])
+        if not cur or cur[0] != s["entry"]:
+            raise changed
+        for bid in s["bank_rows"]:
+            r = b.execute("SELECT status, txn_id FROM txns WHERE id=?", (bid,)).fetchone()
+            if r is None or r["status"] != "linked" or r["txn_id"] != tid:
+                raise changed
+        before = s["before"]
+        if before:
+            marks = ",".join("?" * len(before))
+            now = {r["id"]: (r["what"], r["category_id"]) for r in con.execute(
+                f"SELECT id, what, category_id FROM transactions WHERE id IN ({marks})", [x["id"] for x in before])}
+            want = (s["after"]["what"], s["after"]["category_id"])
+            if any(now.get(x["id"]) != want for x in before):
+                raise changed
+            names.revert(con, before)
+        _remove(con, [tid])
+        for bid in s["bank_rows"]:
+            api_bank.reset(bid, b)
+        log.undone(con, a["id"])
+        con.commit()
+    return {"undone": {"action_id": a["id"], "entry_id": tid, "entry_removed": True, "restored": len(before),
+                       "back_in_checkin": s["bank_rows"]}}
+
+
+@router.post("/undo")
+def undo(b: Body, con: Con):
+    _only(b, {"action_id"})
+    aid = b.get("action_id")
+    if aid is not None and (not isinstance(aid, str) or not aid.startswith("act_") or len(aid) != 20
+                            or not all(ch in "0123456789abcdef" for ch in aid[4:])):
+        bad("action_id is an id from an answer, or null for the last one.")
+    bcon = _bank()
+    try:
+        return _undo(bcon, con, aid)
+    finally:
+        bcon.close()

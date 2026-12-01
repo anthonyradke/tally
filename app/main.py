@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio, contextlib, csv, decimal, io, sqlite3
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from . import auth, service
+from . import app_seen, auth, connector_auth, service, tally_events
 from .api import Con, router as api_router
 from .api_ops import router as ops_router
 from .api_admin import router as admin_router
 from .api_assistant import router as assistant_router
+from .api_connector import router as connector_router
+from .api_connector_updates import router as connector_updates
 from .api_bank import hook as bank_hook, router as bank_router, sync_loop
 from .api_logos import cards as cards_router, router as logos_router
 from .api_names import router as names_router
@@ -22,8 +24,10 @@ from .engine import month_of
 @contextlib.asynccontextmanager
 async def _lifespan(app):
     task = asyncio.create_task(sync_loop())  # returns at once on a server without Plaid keys
+    events = asyncio.create_task(tally_events.loop())  # the alert feed's events file, every 30 minutes
     yield
     task.cancel()
+    events.cancel()
 
 
 app = FastAPI(title="Tally", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
@@ -31,11 +35,18 @@ app = FastAPI(title="Tally", docs_url=None, redoc_url=None, openapi_url=None, li
 
 @app.middleware("http")
 async def _login(request: Request, call_next):
-    return auth.refuse(request) or oversize(request) or await call_next(request)
+    if connector_auth.is_connector(request):  # its own credential and nothing else (connector_auth)
+        return connector_auth.refuse(request) or await call_next(request)
+    refused = connector_auth.foreign(request) or auth.refuse(request) or oversize(request)
+    if refused:
+        return refused
+    app_seen.note(request)  # which phone build asked, for build reminders (app_seen)
+    return await call_next(request)
 
 
 for r in (api_router, ops_router, admin_router, recurring_router, files_router, deleted_router, bank_router,
-          setup_router, logos_router, bank_hook, cards_router, names_router, assistant_router):
+          setup_router, logos_router, bank_hook, cards_router, names_router, assistant_router,
+          connector_router, connector_updates):
     app.include_router(r)
 
 
