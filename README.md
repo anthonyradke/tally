@@ -4,196 +4,164 @@
 
 <h1 align="center">Tally</h1>
 
-<p align="center">A personal finance app for iPhone, backed by a small self-hosted server.</p>
+<p align="center">A personal finance app for iPhone with bank sync, backed by a small self-hosted server.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/iOS-Expo%20SDK%2057-000?logo=apple" alt="iOS, Expo SDK 57">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
   <img src="https://img.shields.io/badge/FastAPI-SQLite-009688?logo=fastapi&logoColor=white" alt="FastAPI and SQLite">
-  <img src="https://img.shields.io/github/v/release/anthonyradke/tally" alt="Latest release">
+  <img src="https://img.shields.io/github/v/tag/anthonyradke/tally?label=version" alt="Latest version">
 </p>
 
-Tally is a ledger: every entry is one row with a date, a name, a category, an amount and a From and/or To account.
-Account balances are never stored. They are derived from the entries every time they're read, so there is nothing to
-drift out of sync. It replaced a spreadsheet and is in daily use.
+Tally is a ledger for one person's money. Every entry is one row with a date, a name, a category, an amount and a
+From and/or To account, and account balances are never stored: they are worked out from the entries each time
+they're read, so nothing can drift out of sync. Transactions arrive from the bank through Plaid, Tally files the ones
+it is sure of, and a short daily check-in covers the rest. It replaced a spreadsheet and is in daily use.
 
-The repo has two halves:
+The backend (`app/`) holds the data and enforces every money rule; the iPhone app (`ios/`) keeps only a cache and
+talks to it over a private network.
 
-- `app/`, the backend: Python 3.13, FastAPI and SQLite. It holds the data and enforces every money rule.
-- `ios/`, the iPhone app: Expo (React Native), SDK 57. It stores nothing of its own and talks to the backend over a
-  private network (Tailscale).
+```mermaid
+flowchart LR
+  bank["Banks"] --> plaid["Plaid"]
+  plaid -- "signed webhook" --> api["FastAPI backend"]
+  api -- "/transactions/sync" --> plaid
+  api --> db[("SQLite ledger<br/>integer cents")]
+  app["iPhone app"] -- "HTTPS, bearer token" --> api
+```
 
 ## Features
 
-- Bank sync through Plaid: connected accounts' transactions arrive minutes after Plaid has them (a signed webhook,
-  with a check every four hours as a fallback). Rows Tally is sure of are added on their own, and each account is
-  held at the bank's balance.
-- First-time setup connects banks in one Plaid Link session, proposes an account for each bank account, and builds
-  the ledger from up to two years of history with a starter set of categories.
-- The check-in opens on its own the first time each day, or when new rows arrive. It lists what Tally wasn't sure
-  of; a swipe right adds a row as guessed, a swipe left skips it, and a category menu changes it. Rows that can't be
-  filed safely (Venmo or Zelle payments, names that are still the bank's raw text, a new merchant under a catch-all
-  category) are never added on their own: they ask a question, with a cleaned-up name, a note and the option to fix
-  the merchant's past entries too. New bank accounts are placed in one tap, and the week's automatic additions can
-  be swiped away.
-- Guesses come from history: the name and category of the same merchant's earlier entries, card payments paired
-  across both accounts, then Plaid's own category mapped onto the ledger's. Renaming or recategorizing an entry can
-  apply to every entry from the same merchant, and Settings › Cleanup lists merchants filed under several names,
-  names copied from bank text and merchants split across categories, each fixed in one tap with Undo.
-- Summary shows the month's spending with two rings, spending against the budget (or last month) and how much of
-  the month has gone, plus the week day by day and the latest entries.
-- Insights shows spending or income over a month, six months, a year or everything, swiped back through time,
-  with the average, a one-line highlight and each category's share and change.
-- Activity groups entries by day, with search and a switcher for spending, income and transfers that swipes to
-  either end.
-- Accounts shows net worth over time (drag across the line to read a month) and cards and bank accounts stacked as
-  cards in their banks' colors, or with a picture of the real card. A card zooms open into its account page.
-- Entries show the merchant's or bank's logo (from Plaid, else logo.dev by website), and an entry's page is tinted
-  with the brand's color.
-- Adding by hand, for cash and money between people, uses a keypad, and entries made offline wait on the phone and
-  send themselves later, exactly once.
-- Ask, a chat sheet on Summary, answers questions about the ledger in plain words ("what did I spend on dining in
-  November", "why is this month higher") from read-only tools over the same figures the app shows. Changes it
-  suggests (renames, recategorizing, a merchant's name everywhere, a new entry) arrive as cards with Apply and Undo.
-- Face ID lock, a blurred app-switcher cover, and a choice of app icons.
+**Bank sync**
+- Connects banks through Plaid Link, several in one session, and builds the ledger from up to two years of history.
+- New transactions arrive through a signed webhook, with scheduled checks as a fallback. Rows Tally is sure of are
+  added on their own, and each connected account is held at the bank's balance.
+- The check-in lists what Tally wasn't sure of: swipe right to add a row as guessed, left to skip it. Payments to
+  people (Venmo, Zelle) and merchants it hasn't seen ask a question first, and a fix can apply to the merchant's
+  past entries too.
+
+**Reading your money**
+- Summary shows what a day, week, month or year has cost against a usual one, with arrows to step back in time, plus
+  this month against last month day by day.
+- A month can be watched as a story: full-screen pages for where the money went, the biggest day, the place you went
+  most, quiet days, the change on last month and net worth.
+- Insights charts spending or income over a month, six months, a year or everything, by category.
+- Activity lists every entry by day, with search, a type switcher and account filters you can rename and reorder.
+- Accounts shows net worth over time and stacks cards and bank accounts like Wallet, with real card pictures. Hold a
+  card to move it in the stack.
+- A ticker of every balance and its move this month runs under the title bar on every tab.
+
+**Ask**
+- A chat that answers questions about the ledger ("dining in November against October") from read-only tools. Changes
+  it suggests, such as renaming a merchant everywhere or adding an entry, come back as cards with Apply and Undo.
+
+**Everyday use**
+- Entries typed by hand on a keypad, with offline entries queued on the phone and sent exactly once.
+- Eight themes (Classic, plus seven with a color glow and tinted backgrounds), each in light and dark, and a choice
+  of app icons.
+- Face ID lock and a blurred app-switcher cover.
+- A separate connector API so another assistant can read the check-in and record answers (see
+  [docs/connector-api.md](docs/connector-api.md)).
 
 ## Requirements
 
 - A machine to run the backend: Python 3.13 and [uv](https://docs.astral.sh/uv/). SQLite is the only datastore.
-- An iPhone with Expo Go, or a Mac with Xcode for a standalone build. There is no App Store or TestFlight build.
-- A private network between the two. The setup below uses Tailscale.
-- For bank sync, Plaid API keys (`PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`), and for the webhook a public HTTPS
-  path to `/api/bank/webhook/<secret>` (`PLAID_WEBHOOK_URL`). Without the keys the bank routes answer 404 and entries
-  are added by hand. `LOGO_DEV_KEY` (a logo.dev publishable key) adds logos for names Plaid doesn't know.
+- A Mac with Xcode to build the app, and an iPhone on iOS 16.4 or later. The design targets iOS 26 (Liquid Glass
+  bars and tabs). The app uses native modules that Expo Go doesn't include, so it runs as its own build.
+- A private network between the phone and the server, such as Tailscale.
+- For bank sync, Plaid API keys and a public HTTPS path for the webhook. Without them the bank routes answer 404 and
+  entries are added by hand.
+- For Ask, a model CLI installed and signed in on the server (see [docs/development.md](docs/development.md)).
 
 ## Install
 
-There is no App Store, TestFlight or published build. The backend runs from a checkout, and the app runs in Expo Go
-or as a standalone build made with Xcode; both are covered under Build from source and in
+There is no App Store or TestFlight build and no packaged release: the backend runs from a checkout, and the app is
+built and installed from Xcode. Both are under Build from source, with the full steps in
 [docs/development.md](docs/development.md).
 
-Without `TALLY_DB` the backend starts with an empty database, and `scripts/seed_demo.py` fills one with made-up data.
-Without `TALLY_TOKEN` there is no login, which suits a local copy. Set `TALLY_TOKEN` to require
-`Authorization: Bearer <token>` on every request, and `TALLY_OWNER` to also require the `Tailscale-User-Login` header
-that Tailscale Serve adds to match that login. The app takes the token in Settings > Server and keeps it in the
-keychain.
+Without `TALLY_TOKEN` the backend has no login, which suits a local copy. With it, every request needs
+`Authorization: Bearer <token>`, and `TALLY_OWNER` also requires the `Tailscale-User-Login` header that Tailscale Serve
+adds. The app keeps the token in the iOS keychain.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  app["iPhone app<br/>Expo Router"] -- "HTTPS, bearer token" --> serve["Tailscale Serve<br/>adds Tailscale-User-Login"]
+  app["iPhone app<br/>Expo Router"] -- "HTTPS, bearer token" --> serve["Tailscale Serve"]
   outbox["Outbox<br/>offline entries"] --> app
   serve --> api["FastAPI<br/>validates every entry"]
-  plaid["Plaid<br/>signed webhook"] -- "public path, one route" --> api
+  plaid["Plaid"] -- "webhook, one public path" --> api
   api -- "/transactions/sync" --> plaid
-  api --> db[("SQLite<br/>entries in integer cents")]
-  db --> engine["engine.py<br/>derives balances on read"]
-  engine --> api
+  api --> db[("tally.db<br/>entries in cents")]
+  api --> bank[("bank.db<br/>bank rows, tokens")]
+  db --> engine["engine.py<br/>balances on read"]
+  api -- "read-only tools" --> ask["Ask<br/>model CLI"]
 ```
 
-### The ledger
+- The category type decides which accounts an entry needs (spending has a From, money in has a To, a transfer has
+  both), and the API refuses anything else. Money is integer cents everywhere; dollars appear only in request
+  bodies.
+- Balances come from `app/engine.py`, which has no database access and is tested on its own.
+- Bank rows live in their own database, which also holds Plaid's access tokens, never in the ledger. A row points at
+  the entry it became, and every sync checks those pointers, so the two can't drift apart.
+- The webhook route skips the API login and proves itself instead: its URL carries a secret, and each message must
+  carry Plaid's ES256 signature over its exact body.
+- Ask runs a model CLI on the server with its built-in tools turned off. Its only tools come from a small MCP server
+  that opens the ledger read-only, and a suggested change is applied through the same route the app uses.
+- The app stores nothing it can't rebuild. Entries made offline wait in an outbox keyed by a client-generated id,
+  which the server treats as idempotent, so a retry never makes a duplicate.
 
-The category type decides which accounts an entry needs, and the API rejects anything that breaks the rule:
-
-| Category type | From | To |
-|---|---|---|
-| Money in | no | yes |
-| Spending | yes | no |
-| Transfer | yes | yes |
-| Saving, Loan | yes | optional |
-
-Balances are computed in `app/engine.py`, which has no database access and is tested on its own. Money is stored
-as integer cents everywhere. Dollars only appear in request bodies and are converted once, on the way in.
-
-When the spreadsheet was retired, `app/importer.py` imported it and checked that every account balance matched to
-the cent.
-
-### Bank sync
-
-Bank rows live in their own database (`bank.db`, which holds the access tokens), never in the ledger. A row points
-at the entry it became, and every sync re-checks those pointers, so the ledger can be replaced without the two
-drifting apart. The webhook route skips the API login and proves itself instead: the URL carries a secret, and each
-message must carry Plaid's ES256 signature over its exact body, under five minutes old.
-
-### Ask
-
-Each question runs a language-model command-line client on the server (`TALLY_ASSISTANT_BIN`, signed in with the
-owner's own subscription through its environment) with every built-in tool turned off. Its only tools come from
-`app/assistant_mcp.py`, a small MCP server that opens the ledger read-only. `propose_change` checks a change with the
-same code as the route that would make it and returns it as a card; applying the card goes through that route. The
-app polls the answer while it's written, since React Native's `fetch` can't read a streamed body: each poll sends
-the last event it saw and gets back only the work-log events that changed since (`app/assistant_events.py`), so the
-tool calls show live as rows. A finished answer keeps its work log.
-
-### Connector
-
-A separate service on the same machine can read the check-in and record answers for the owner's assistant through
-`/api/connector/*`. It has its own credential, accepted only from loopback and never through Tailscale Serve, and
-the app's token is refused there. Answers and Undo go through the check-in's own functions, with a per-hour limit.
-The contract is in [docs/connector-api.md](docs/connector-api.md).
-
-### The app
-
-The app is built with Expo Router, one file per screen. Pending entries live in a persisted outbox keyed by a
-client-generated id, which the server treats as idempotent, so a retry after a dropped response never creates a
-duplicate.
+[docs/architecture.md](docs/architecture.md) covers each subsystem.
 
 ## Build from source
 
 ```sh
-uv sync && uv run pytest                                            # backend tests
-TALLY_DB=data/demo.db uv run uvicorn app.main:app --port 8000       # after: uv run python scripts/seed_demo.py data/demo.db
-cd ios && npm install && npm test                                   # app tests
-echo 'EXPO_PUBLIC_TALLY_URL=https://<tally-host>:8443' > .env.local # not committed
-npx expo start
+uv sync && uv run pytest -q                                   # backend and its tests
+uv run python scripts/seed_demo.py data/demo.db               # made-up demo data
+TALLY_DB=data/demo.db uv run uvicorn app.main:app --port 8000 # serve it
+cd ios && npm install && npm test && npm run typecheck        # app tests
+EXPO_PUBLIC_TALLY_URL=http://localhost:8000 npx expo run:ios  # build into the simulator
 ```
 
-On a phone with Expo Go and Tailscale on, open `exp://<server's Tailscale IP>:8081` or scan the QR code. Every push to
-`main` runs the same checks, plus ruff, the type check and lint, in GitHub Actions.
+[docs/development.md](docs/development.md) covers installing on a phone, the browser preview, Ask and Plaid on a
+server, the full checks and releases.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
 | `app/engine.py` | Balance calculations, with no database access |
+| `app/api*.py`, `app/main.py` | The JSON API, login and CSV export |
 | `app/db.py`, `app/migrate.py` | Schema, connections and migrations |
-| `app/api*.py` | The JSON API |
-| `app/recurring.py`, `app/search.py` | Recurring entries and search shortcuts (`>50`, `aug`, `#trip`) |
-| `app/statement.py` | Reading bank statement CSVs and pairing their lines with entries |
-| `app/importer.py` | Spreadsheet import |
-| `app/bank.py`, `app/plaid.py`, `app/api_bank.py` | Bank sync: Plaid client, webhook, guesses, automatic adds |
-| `app/bank_names.py`, `app/bank_unclear.py` | Merchant names from bank text, and the rows the check-in asks about |
-| `app/names.py`, `app/cleanup.py`, `app/api_names.py` | Renaming a merchant everywhere, and the Cleanup suggestions |
-| `app/api_setup.py` | First-time setup from connected banks |
-| `app/assistant*.py`, `app/api_assistant.py` | Ask: the CLI runner, read-only ledger tools, conversations and cards |
-| `app/connector_*.py`, `app/api_connector*.py` | The connector API: its login, check-in answers, Undo and reads |
-| `app/recurring_detect.py`, `app/notable.py`, `app/bank_status.py` | Recurring charges, what stands out, bank connection status |
-| `app/app_seen.py` | Which phone build talks to the server, for build reminders |
-| `app/logos.py`, `app/api_logos.py` | Logos, brand colors and card faces |
-| `app/main.py` | App setup and CSV export |
+| `app/bank*.py`, `app/plaid.py` | Bank sync: Plaid client, webhook, pairing, guesses and the check-in |
+| `app/names.py`, `app/cleanup.py` | Renaming a merchant everywhere, and cleanup suggestions |
+| `app/assistant*.py` | Ask: the CLI runner, read-only ledger tools, conversations and cards |
+| `app/connector_*.py` | The connector API's login, answers and reads |
+| `app/logos.py` | Merchant and bank logos and their brand colors |
 | `tests/` | Backend tests, each against a throwaway database |
+| `ios/src/app` | Screens, one file per route (Expo Router) |
+| `ios/src/design` | Colors, themes, type and motion, the shared views, and the logic behind each screen |
+| `ios/src/lib` | API client, outbox, server settings and lock |
+| `ios/test` | App tests for the logic behind the screens |
 | `scripts/` | Demo data and backups |
-| `.github/workflows/` | The checks that run on every push |
-| `ios/src/app` | Screens, one file per route |
-| `ios/src/design` | System colors, type, motion and haptics, and the shared views (rows, cards, rings, keypad) |
-| `ios/src/lib` | API client, outbox, bank check-in timing and lock |
+| `docs/` | Architecture, development and the connector API |
 
-Design notes are in `ios/DESIGN.md`, development notes in `docs/development.md`, the connector API in
-`docs/connector-api.md` and release notes in `CHANGELOG.md`.
+Release notes are in [CHANGELOG.md](CHANGELOG.md), and the app's design notes in [ios/DESIGN.md](ios/DESIGN.md).
 
 ## Known limitations
 
-- One shared token, not user accounts. The backend is still meant for a private network only; don't expose it to the
-  internet as is.
-- Single user and single currency (USD).
-- Apps signed with a free Apple ID expire after 7 days and have to be reinstalled from Xcode. A paid developer
-  account would allow `eas build` and TestFlight instead.
-- Plaid's Trial plan allows ten connections in total, ever; a repaired connection keeps its slot, a removed one
-  doesn't come back.
+- Single user and single currency (USD). One shared token, not user accounts: the backend is meant for a private
+  network and shouldn't be exposed to the internet as is.
+- Apps signed with a free Apple ID expire after 7 days and have to be reinstalled from Xcode.
 - Plaid checks most banks one to four times a day, so a purchase can take hours to appear even with the webhook.
+  Plaid's Trial plan allows ten bank connections in total.
 - Investment and loan accounts take their balances from the bank but not their transactions.
-- Ask needs the model's CLI installed and signed in on the server, and answers one question at a time.
+- Ask answers one question at a time.
+
+## Credits
+
+- The Ask chat's layout and motion follow the chat in [T3 Code](https://github.com/pingdotgg/t3code) (MIT). See
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 

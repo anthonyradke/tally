@@ -1,5 +1,5 @@
 // The composer's rules that the screen doesn't need to hold: which categories and accounts each kind of entry offers,
-// when it's ready to save, and how a loaded amount reads on the keypad. Entry rules (CLAUDE.md): Money in = To only,
+// when it's ready to save, and how a loaded amount reads on the keypad. Entry rules: Money in = To only,
 // Spending = From only, Transfer = both, Saving and Loan = From with To optional.
 import type { Account, CatType, Category, Kind, Txn } from '@/lib/api'
 
