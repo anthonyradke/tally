@@ -20,6 +20,7 @@ import { loadGate } from '@/design/ui/LoadState'
 import { Logo } from '@/design/ui/Logo'
 import { Rolling } from '@/design/ui/Money'
 import { Ticker } from '@/design/ui/Ticker'
+import { Glow } from '@/design/ui/Glow'
 import { Txt } from '@/design/ui/Txt'
 import { CARD_RATIO, useCardFaces, WalletCard } from '@/design/ui/WalletCard'
 
@@ -73,7 +74,8 @@ export default function Accounts() {
   return (
     <>
       {HEADER}
-      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: p.bg }}
+      <Glow />
+      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }}
         contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 120 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
         {gate.block ?? (L.b && !all.length ? <Empty symbol="building.columns" title="No Accounts" body={bank ? 'Connect a bank in Settings.' : undefined} /> : (

@@ -1,4 +1,4 @@
-// Settings: which accounts show, the banks, names to clean up, entries waiting on the phone, the app icon and the
+// Settings: which accounts show, the banks, names to clean up, entries waiting on the phone, the theme, the app icon and the
 // connection to the server. Face ID unlocks Tally (FaceIdRow).
 import { ScrollView } from 'react-native'
 import { router } from 'expo-router'
@@ -10,9 +10,11 @@ import { useBank } from '@/lib/bank'
 import { useBootstrap, useCleanup } from '@/lib/data'
 import { useOutbox } from '@/lib/outbox'
 import { useServer } from '@/lib/server'
-import { space, usePalette } from '@/design/theme'
+import { space, usePalette, useThemeChoice } from '@/design/theme'
+import { themeById } from '@/design/themes'
 import { Row, Section, Tile } from '@/design/ui/List'
 import { FaceIdRow } from '@/design/ui/FaceIdRow'
+import { Glow } from '@/design/ui/Glow'
 import { Txt } from '@/design/ui/Txt'
 
 /** Same question and cache as the frame's check on launch (app/_layout.tsx): does this ledger still need setup? */
@@ -32,11 +34,14 @@ export default function Settings() {
   const setup = useQuery({ queryKey: ['setup', server], queryFn: setupNeeded, staleTime: 60_000, retry: false })
   const waiting = useOutbox((s) => s.items.length)
   const icon = useAppIcon((s) => s.name)
+  const theme = themeById(useThemeChoice((s) => s.id))
   const accounts = useBootstrap().data?.accounts ?? []
   const hidden = accounts.filter((a) => !a.active).length
   const cleanup = useCleanup(accounts.length > 0) // 404 on a server before 4.6.0: no row
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: p.bg }} contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 60 }}>
+    <>
+    <Glow />
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 60 }}>
       {setup.data && (
         <Section inset={62} footer="Tally hasn’t been set up from your banks yet.">
           <Row leading={<Tile symbol="building.columns.fill" color={p.tint} size={30} />} title="Finish Setup" chevron onPress={() => router.push('/welcome')} />
@@ -64,6 +69,8 @@ export default function Settings() {
           <Row leading={<Tile symbol="tray.and.arrow.up.fill" color={p.orange} size={30} />} title="Waiting to Send" value={String(waiting)} chevron
             onPress={() => router.push('/settings/outbox')} />
         )}
+        <Row leading={<Tile symbol="paintpalette.fill" color={p.tint} size={30} />} title="Theme" value={theme.name} chevron
+          onPress={() => router.push('/settings/theme')} />
         {canChangeIcon && (
           <Row leading={<Tile symbol="app.fill" color={p.indigo} size={30} />} title="App Icon" value={iconLabel(icon)} chevron
             onPress={() => router.push('/settings/icon')} />
@@ -74,5 +81,6 @@ export default function Settings() {
       <FaceIdRow />
       <Txt v="footnote" tone="label3" center>Tally {Constants.expoConfig?.version ?? ''}</Txt>
     </ScrollView>
+    </>
   )
 }

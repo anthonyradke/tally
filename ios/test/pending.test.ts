@@ -16,6 +16,13 @@ test('each filter shows the pending rows that belong to it', () => {
   assert.deepEqual(pendingFor(rows, 'Transfer').map((r) => r.id), [3, 5])
 })
 
+test('the account chips narrow the pending rows to the chosen accounts, either side', () => {
+  assert.deepEqual(pendingFor(rows, 'all', undefined, [1]).map((r) => r.id), [1, 4])
+  assert.deepEqual(pendingFor(rows, 'all', undefined, [3]).map((r) => r.id), [3]) // money moved to account 3
+  assert.deepEqual(pendingFor(rows, 'Transfer', undefined, [2, 9]).map((r) => r.id), [3, 5])
+  assert.equal(pendingFor(rows, 'all', undefined, []).length, 5)
+})
+
 test('no pending rows while searching or without bank sync', () => {
   assert.deepEqual(pendingFor(rows, 'all', 'coffee'), [])
   assert.deepEqual(pendingFor(null, 'all'), [])

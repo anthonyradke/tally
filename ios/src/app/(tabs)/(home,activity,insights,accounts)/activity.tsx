@@ -1,6 +1,7 @@
 // Activity: every entry, newest first, a day to a card, with what's still pending at the bank dimmed above them. The
 // Mail-style switcher narrows it to spending, income or moves between accounts (transfers, saving and loan payments);
-// the search field in the title bar finds anything by name, note or amount.
+// the account chips under it narrow it to one or several accounts at a tap; the search field in the title bar finds
+// anything by name, note or amount.
 //
 // Switching filters: the capsule moves at once on the UI thread (Switcher). The top of the list is a screenful
 // (Screenful.tsx) rather than list cells, so the old filter's screenful and the new one are on screen together: the
@@ -22,8 +23,10 @@ import { dayLabel } from '@/lib/dates'
 import { pagedQuery, usePaged, useRefresh } from '@/design/feed'
 import { byDay, loadOf, searchLine, useLedger, type Filter } from '@/design/ledger'
 import { pendingFor } from '@/design/pending'
-import { space, usePalette } from '@/design/theme'
+import { space } from '@/design/theme'
+import { AccountChips } from '@/design/ui/AccountChips'
 import { Empty } from '@/design/ui/List'
+import { Glow } from '@/design/ui/Glow'
 import { Blocked, loadGate } from '@/design/ui/LoadState'
 import { DayHeader, Row, Screenful, Skeleton, type Day, type Swap } from '@/design/ui/Screenful'
 import { Switcher, type SwitchOption } from '@/design/ui/Switcher'
@@ -38,8 +41,10 @@ const FILTERS: SwitchOption<Filter>[] = [
 ]
 const KEYS = FILTERS.map((f) => f.key)
 const TYPES: Record<Filter, TxnQuery['type']> = { all: undefined, Spending: 'Spending', 'Money in': 'Money in', Transfer: 'Transfer,Loan,Saving' }
-// Newest first, and a search's exact-amount matches kept in date order, so a day never splits in two.
-const feedQuery = (q: string | undefined, filter: Filter): TxnQuery => ({ q, type: TYPES[filter], sort: 'date', dir: 'desc', exact_first: 0 })
+// Newest first, and a search's exact-amount matches kept in date order, so a day never splits in two. `accounts`:
+// the chosen accounts, in a steady order so the same choice is the same cached list.
+const feedQuery = (q: string | undefined, filter: Filter, accounts: readonly number[] = []): TxnQuery =>
+  ({ q, type: TYPES[filter], sort: 'date', dir: 'desc', exact_first: 0, ...(accounts.length ? { accounts: [...accounts].sort((a, z) => a - z).join(',') } : {}) })
 
 /** Entries in the screenful a switch moves: a screen's worth and some. */
 const HEAD = 12
@@ -62,14 +67,15 @@ const TailHeader = memo(function TailHeader({ section }: { section: Day }) {
 })
 
 export default function Activity() {
-  const p = usePalette()
   const L = useLedger()
   const gate = loadGate(L.q)
   const client = useQueryClient()
   const [typed, setTyped] = useState('')
   const q = useDebounced(typed.trim(), 250) || undefined
   const { refreshing, refresh } = useRefresh()
-  const cachedFor = useCallback((query: string | undefined, f: Filter) => client.getQueryData(pagedQuery(feedQuery(query, f)).queryKey) !== undefined, [client])
+  const [accts, setAccts] = useState<number[]>([])
+  const shownAccounts = useMemo(() => (L.b?.accounts ?? []).filter((a) => a.active), [L.b])
+  const cachedFor = useCallback((query: string | undefined, f: Filter) => client.getQueryData(pagedQuery(feedQuery(query, f, accts)).queryKey) !== undefined, [client, accts])
 
   // The switcher's choice; the list follows it a move at a time.
   const [want, setWant] = useState<Filter>('all')
@@ -78,13 +84,13 @@ export default function Activity() {
   const moving = faces.length > 1
   const filter = cur.filter
 
-  const feed = usePaged(feedQuery(q, filter), { keep: true })
+  const feed = usePaged(feedQuery(q, filter, accts), { keep: true })
   // Every filter's first page is fetched up front, for a search too, so a switch finds its list already there.
   useEffect(() => {
-    for (const f of FILTERS) client.prefetchInfiniteQuery(pagedQuery(feedQuery(q, f.key))).catch(() => {})
-  }, [client, q])
+    for (const f of FILTERS) client.prefetchInfiniteQuery(pagedQuery(feedQuery(q, f.key, accts))).catch(() => {})
+  }, [client, q, accts])
   const pendingRows = usePending().data
-  const pending = useMemo(() => pendingFor(pendingRows, filter, q).map((r) => ({ pending: true as const, r })), [pendingRows, filter, q])
+  const pending = useMemo(() => pendingFor(pendingRows, filter, q, accts).map((r) => ({ pending: true as const, r })), [pendingRows, filter, q, accts])
   const { today, typeOf } = L
   const days = useMemo<Day[]>(() => byDay(feed.rows, (t) => typeOf(t) === 'Spending')
     // Keyed by date, so a day and its rows keep their views when a new page or a refresh moves them.
@@ -173,6 +179,9 @@ export default function Activity() {
       <View style={{ paddingHorizontal: space.l, paddingTop: space.s, paddingBottom: space.s, gap: space.m }}>
         {gate.note}
         <Switcher options={FILTERS} initial="all" onChange={choose} />
+      </View>
+      <AccountChips accounts={shownAccounts} on={accts} onChange={setAccts} />
+      <View style={{ paddingHorizontal: space.l, paddingTop: space.s }}>
         {line ? <Txt v="subhead" tone="label2">{line}</Txt> : null}
       </View>
       <View>{stage}</View>
@@ -193,12 +202,13 @@ export default function Activity() {
   const onEndReached = useCallback(() => more.current(), [])
   const onScrollBeginDrag = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => { top.current ??= e.nativeEvent.contentOffset.y }, [])
   const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => { y.current = e.nativeEvent.contentOffset.y }, [])
-  const style = useMemo(() => ({ backgroundColor: p.bg }), [p.bg])
+  const style = useMemo(() => ({ backgroundColor: 'transparent' }), [])
 
   return (
     <>
       {header}
       {toolbar}
+      <Glow />
       <SectionList
         ref={list}
         sections={sections as (Day & { data: Txn[] })[]}

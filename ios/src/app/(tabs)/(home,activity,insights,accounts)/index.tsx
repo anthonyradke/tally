@@ -1,5 +1,6 @@
-// Summary: what this month has cost so far against a usual month, then pages of charts (this month against last
-// month day by day, the week day by day), what just happened, and anything from the bank.
+// Summary: what a day, week, month or year has cost against a usual one (this month by default; the arrows step back
+// through earlier ones, and a month can be watched as a story), then pages of charts (this month against last month
+// day by day, the week day by day), what just happened, and anything from the bank.
 import { useMemo, useState } from 'react'
 import { RefreshControl, ScrollView, View } from 'react-native'
 import { router, Stack } from 'expo-router'
@@ -7,19 +8,25 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { useBank } from '@/lib/bank'
 import { useTransactions } from '@/lib/data'
-import { addDays, fromISO, lastOfMonth, monthOf } from '@/lib/dates'
+import { addDays, fromISO, monthOf } from '@/lib/dates'
 import { formatCents } from '@/lib/money'
 import { useRefresh } from '@/design/feed'
 import { useLedger } from '@/design/ledger'
 import { categoryLook } from '@/design/look'
 import { space, usePalette } from '@/design/theme'
-import { addMonths, complete, monthCompare, pace, usualBy, weekDays } from '@/design/trends'
+import { fetchFrom, hasEarlier, paceLines, PERIODS, ringsOf, spanOf, spanPace, spanTitle, type Period } from '@/design/period'
+import { addMonths, monthCompare, weekDays } from '@/design/trends'
 import { Card, Empty, Row, Section, Tile } from '@/design/ui/List'
 import { loadGate } from '@/design/ui/LoadState'
 import { Rolling } from '@/design/ui/Money'
 import { MonthCompareChart } from '@/design/ui/MonthCompareChart'
+import { Segmented } from '@/design/ui/native/Segmented'
 import { Pager } from '@/design/ui/Pager'
+import { Press } from '@/design/ui/Press'
+import { SF } from '@/design/ui/SF'
+import { WatchButton } from '@/design/ui/WatchButton'
 import { Rings } from '@/design/ui/Ring'
+import { Glow } from '@/design/ui/Glow'
 import { Txt } from '@/design/ui/Txt'
 import { TxnRow } from '@/design/ui/TxnRow'
 import { WeekChart, type Day } from '@/design/ui/WeekChart'
@@ -34,7 +41,6 @@ const HEADER = (
   </Stack.Toolbar>
 )
 
-const monthName = (iso: string) => fromISO(iso).toLocaleDateString('en-US', { month: 'long' })
 const weekday = (iso: string) => fromISO(iso).toLocaleDateString('en-US', { weekday: 'long' })
 const monthDay = (iso: string) => fromISO(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 /** "Nov 22 – 28", or "Nov 29 – Dec 5" across a month's end. */
@@ -68,26 +74,37 @@ export default function Summary() {
   const ym = monthOf(L.today)
   const two = useTransactions({ type: 'Spending', start: addMonths(ym, -1), end: L.today, limit: 5000 }, !!L.b)
   const compare = useMemo(() => (two.data && L.b ? monthCompare(two.data.items, L.today, L.b.start) : null), [two.data, L.today, L.b])
-
-  // The rings: this month against what earlier months had spent by the same day, and in all (up to three full
-  // months before this one). Rent on the 1st is in both, so the start of a month doesn't read as running ahead.
-  const earlier = useMemo(() => (L.b ? complete(L.b, [-3, -2, -1].map((n) => addMonths(ym, n)), L.today) : []), [L.b, ym, L.today])
-  const history = useTransactions({ type: 'Spending', start: earlier[0], end: earlier.length ? lastOfMonth(earlier[earlier.length - 1]) : undefined, limit: 5000 }, earlier.length > 0)
-  const ready = !earlier.length || !!history.data
-  const usual = useMemo(() => (history.data ? usualBy(history.data.items, earlier, L.today) : null), [history.data, earlier, L.today])
   const spent = L.month?.spent ?? 0
-  const ring = pace(spent, usual, L.today)
+
+  // The spent card: a day, week, month or year (`period`), `offset` steps back from the one holding today, against
+  // the usual one (the periods just before it). Rent on the 1st is in both, so a month's start doesn't read ahead.
+  const [period, setPeriod] = useState<Period>('M')
+  const [offset, setOffset] = useState(0)
+  const ledgerStart = L.b?.start ?? L.today
+  const shown = spanOf(period, L.today, offset)
+  const rows = useTransactions({ type: 'Spending', start: fetchFrom(period, shown, ledgerStart), end: shown.end < L.today ? shown.end : L.today, limit: 20000 }, !!L.b)
+  // Worked out only from this period's own rows (not the last period's, kept while these load); until they come,
+  // the figure stays on the last one worked out and the rings and lines wait.
+  const fresh = !!rows.data && !rows.isPlaceholderData
+  const sp = useMemo(() => (fresh && rows.data ? spanPace(period, shown, rows.data.items, L.today, ledgerStart) : null),
+    [fresh, rows.data, period, shown.start, shown.end, L.today, ledgerStart]) // eslint-disable-line react-hooks/exhaustive-deps
+  const [kept, setKept] = useState(sp)
+  if (sp && sp !== kept) setKept(sp)
+  const ready = !!sp
+  const ring = sp ? ringsOf(sp) : { outer: 0, inner: 0, state: 'ok' as const }
   const ringColor = ring.state === 'over' ? p.red : ring.state === 'ahead' ? p.orange : p.tint
-  const legend = !ready ? ['', ''] : ring.usual && usual
-    ? [spent > usual.whole ? `${whole(spent - usual.whole)} over a usual month` : `${Math.round(ring.outer * 100)}% of a usual month`, `Usually ${whole(usual.byNow)} by today`]
-    : ['First month', `${Math.round(ring.inner * 100)}% of the month gone`]
+  const legend = ready && sp ? paceLines(period, sp, whole) : ['', '']
+  const older = !!L.b && hasEarlier(period, L.today, offset, ledgerStart)
+  const step = (by: number) => setOffset((o) => Math.min(0, o + by))
+  const choosePeriod = (x: Period) => { setPeriod(x); setOffset(0) }
   const waiting = bank?.waiting ?? 0
   const added = recent.data?.length ?? 0
 
   return (
     <>
       {HEADER}
-      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: p.bg }}
+      <Glow />
+      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }}
         contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 120 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
         {gate.block ?? (L.b && !L.b.accounts.length ? (
@@ -103,19 +120,31 @@ export default function Summary() {
               </Card>
             )}
 
-            <Card pad style={{ flexDirection: 'row', alignItems: 'center', gap: space.l, paddingVertical: space.xl }}>
-              <View style={{ flex: 1, gap: space.xs }}>
-                <Txt v="subhead" tone="label2" weight="600">Spent in {monthName(ym)}</Txt>
-                <Rolling cents={spent} />
-                <View style={{ gap: 3, marginTop: space.xs }}>
-                  <Legend color={ringColor} text={legend[0]} />
-                  <Legend color={p.indigo} text={legend[1]} />
+            <View style={{ gap: space.m }}>
+              <Segmented options={PERIODS} value={period} onChange={choosePeriod} />
+              <Card pad style={{ gap: space.l, paddingTop: space.l, paddingBottom: space.xl }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
+                  <Txt v="subhead" tone="label2" weight="600" numberOfLines={1} style={{ flex: 1 }}>{spanTitle(period, shown, offset, L.today)}</Txt>
+                  <Arrow symbol="chevron.left" label="Earlier" disabled={!older} onPress={() => step(-1)} />
+                  <Arrow symbol="chevron.right" label="Later" disabled={offset === 0} onPress={() => step(1)} />
                 </View>
-              </View>
-              <View accessible accessibilityRole="image" accessibilityLabel={legend.filter(Boolean).join('. ')}>
-                <Rings rings={ready ? [{ value: ring.outer, color: ringColor }, { value: ring.inner, color: p.indigo }] : [{ value: 0, color: ringColor }, { value: 0, color: p.indigo }]} />
-              </View>
-            </Card>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.l, marginTop: -space.s }}>
+                  <View style={{ flex: 1, gap: space.xs }}>
+                    <Rolling cents={(sp ?? kept)?.spent ?? 0} />
+                    <View style={{ gap: 3, marginTop: space.xs }}>
+                      <Legend color={ringColor} text={legend[0]} />
+                      <Legend color={p.indigo} text={legend[1]} />
+                    </View>
+                  </View>
+                  <View accessible accessibilityRole="image" accessibilityLabel={legend.filter(Boolean).join('. ')}>
+                    <Rings rings={ready ? [{ value: ring.outer, color: ringColor }, { value: ring.inner, color: p.indigo }] : [{ value: 0, color: ringColor }, { value: 0, color: p.indigo }]} />
+                  </View>
+                </View>
+                {period === 'M' && ready && (sp?.spent ?? 0) > 0 && (
+                  <WatchButton month={shown.start} going={offset === 0} />
+                )}
+              </Card>
+            </View>
 
             <Pager remember="tally.summaryPage" labels={['This Month', 'This Week']} pages={[
               <Card key="month" pad style={{ flex: 1 }}>
@@ -141,6 +170,17 @@ export default function Summary() {
         ))}
       </ScrollView>
     </>
+  )
+}
+
+/** One of the card's arrows: a round button, dimmed where there's no further to go. */
+function Arrow({ symbol, label, disabled, onPress }: { symbol: 'chevron.left' | 'chevron.right'; label: string; disabled: boolean; onPress: () => void }) {
+  const p = usePalette()
+  return (
+    <Press onPress={onPress} disabled={disabled} hitSlop={8} accessibilityLabel={label}
+      style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: p.fill3, alignItems: 'center', justifyContent: 'center', opacity: disabled ? 0.35 : 1 }}>
+      <SF name={symbol} size={14} weight="semibold" color={p.tint} />
+    </Press>
   )
 }
 

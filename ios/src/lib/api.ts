@@ -27,8 +27,9 @@ export interface BulkBefore { id: number; category_id: number; tags: string[]; f
 /** `exact`: how many of the first rows have the very amount a search typed (they come first). */
 export interface TxnPage { total: number; sum: number; by_type: Partial<Record<CatType, number>>; exact: number; items: Txn[] }
 /** `what`: entries with exactly this name (any case); `type`: one type or several (sent as "Transfer,Loan,Saving");
+ *  `accounts`: entries on any of these accounts, ids comma separated;
  *  `exact_first: 0` turns off putting rows with the very amount a search typed first. */
-export interface TxnQuery { q?: string; what?: string; category?: number; account?: number; type?: CatType | '' | CatType[] | `${CatType},${string}`; exact_first?: 0 | 1; start?: string; end?: string; amount_min?: number; amount_max?: number; tag?: string; group?: string; sort?: 'date' | 'amount'; dir?: 'asc' | 'desc'; limit?: number; offset?: number }
+export interface TxnQuery { q?: string; what?: string; category?: number; account?: number; accounts?: string; type?: CatType | '' | CatType[] | `${CatType},${string}`; exact_first?: 0 | 1; start?: string; end?: string; amount_min?: number; amount_max?: number; tag?: string; group?: string; sort?: 'date' | 'amount'; dir?: 'asc' | 'desc'; limit?: number; offset?: number }
 /** `id`: the reconciliation saved (with `save`), for Undo. */
 export interface Diagnosis { expected: number; actual: number; gap: number; saved: boolean; id: number | null; doubled: Txn[]; single: Txn[]; future: Txn[] }
 /** `loans`: each loan's balance for the month as Tally works it out, and the statement balance typed over it, if any. */

@@ -8,11 +8,12 @@ import { amountLook } from './look'
 const MOVES: CatType[] = ['Transfer', 'Loan', 'Saving']
 
 /** The pending rows a filter of Activity shows: all of them, or charges under Spending, money in under Income and
- *  moves between your own accounts under Transfers. None while searching: a search finds entries. */
-export function pendingFor(rows: readonly PendingTxn[] | null | undefined, filter: Filter, q?: string): PendingTxn[] {
+ *  moves between your own accounts under Transfers, on the chosen accounts if any. None while searching: a search
+ *  finds entries. */
+export function pendingFor(rows: readonly PendingTxn[] | null | undefined, filter: Filter, q?: string, accounts: readonly number[] = []): PendingTxn[] {
   if (!rows?.length || q) return []
-  if (filter === 'all') return [...rows]
-  return rows.filter((r) => (filter === 'Transfer' ? MOVES.includes(r.type) : r.type === filter))
+  const on = (r: PendingTxn) => !accounts.length || [r.account_id, r.from_id, r.to_id].some((id) => id != null && accounts.includes(id))
+  return rows.filter((r) => on(r) && (filter === 'all' || (filter === 'Transfer' ? MOVES.includes(r.type) : r.type === filter)))
 }
 
 /** One account's pending rows (the account the bank shows them on). */

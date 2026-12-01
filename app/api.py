@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from . import bulk as bulk_edit, db, recurring, search, service
 from .engine import validate
 from .entries import META_COLS, _client_id, _full, _in_range, _landed, _parse, _remove, _sent, _txn, _write
-from .inputs import body, day, ids as id_list, money, opt_id, tag_set, whole
+from .inputs import bad, body, day, ids as id_list, money, opt_id, tag_set, whole
 
 router = APIRouter(prefix="/api")
 Con = Annotated[sqlite3.Connection, Depends(db.session)]
@@ -93,15 +93,15 @@ def transactions(con: Con, q: str = "", category: Optional[int] = None, account:
                  start: str = "", end: str = "", amount_min: Optional[float] = None,
                  amount_max: Optional[float] = None, tag: str = "", group: str = "",
                  sort: str = "date", dir: str = "desc", limit: int = 200, offset: int = 0,
-                 what: Optional[str] = None, exact_first: int = 1):
+                 what: Optional[str] = None, exact_first: int = 1, accounts: str = ""):
     return listing(con, q, category, account, type, start, end, amount_min, amount_max, tag, group, sort, dir, limit,
-                   offset, what, exact_first)
+                   offset, what, exact_first, accounts=accounts)
 
 
 def listing(con, q: str = "", category: Optional[int] = None, account: Optional[int] = None, type: str = "",
             start: str = "", end: str = "", amount_min: Optional[float] = None, amount_max: Optional[float] = None,
             tag: str = "", group: str = "", sort: str = "date", dir: str = "desc", limit: int = 200, offset: int = 0,
-            what: Optional[str] = None, exact_first: int = 1, notes: bool = True):
+            what: Optional[str] = None, exact_first: int = 1, notes: bool = True, accounts: str = ""):
     """Filtered list. Search matches description, note, tags, category, account names and the amount, and takes the
     shortcuts in search.py (>100, aug, last week, #trip). `by_type` sums the matches per category type, so the client
     can show a real net across types. `exact`: how many rows have the very amount the search typed; they come first
@@ -109,7 +109,8 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
     `what`: entries with exactly this description (any case), with `q` left out: the other times at one place. Search
     took "May Market" as May and a word. `type` takes one category type or several, comma separated.
     `notes=False` (the connector's search) leaves notes and tags out of the match entirely: words match only the
-    name, category and account names (and the amount), and a `#tag` shortcut or `tag` filter is ignored."""
+    name, category and account names (and the amount), and a `#tag` shortcut or `tag` filter is ignored.
+    `accounts`: entries on any of these accounts (ids, comma separated), from or to; `account` is one."""
     first, last = day(start, "Start") if start else None, day(end, "End") if end else None
     st = service.load(con)
     meta = _meta(st.con)
@@ -144,6 +145,12 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
         items = [t for t in items if t.category_id == category]
     if account:
         items = [t for t in items if account in (t.from_id, t.to_id)]
+    if accounts.strip():
+        try:
+            ids = {int(x) for x in accounts.split(",") if x.strip()}
+        except ValueError:
+            bad("accounts is a list of account ids.")
+        items = [t for t in items if t.from_id in ids or t.to_id in ids]
     if types := {x.strip() for x in type.split(",") if x.strip()}:
         items = [t for t in items if st.cat[t.category_id].type in types]
     if first:

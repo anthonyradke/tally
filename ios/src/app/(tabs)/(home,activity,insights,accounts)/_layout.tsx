@@ -26,7 +26,7 @@ export default function NextTabStack() {
       headerStyle: process.env.EXPO_OS === 'ios' ? undefined : { backgroundColor: p.bg },
       headerTintColor: p.tint,
       headerTitleStyle: { color: p.label },
-      headerLargeTitleStyle: { color: p.label },
+      headerLargeTitleStyle: { color: p.title },
       headerBackButtonDisplayMode: 'minimal',
     }}>
       <Stack.Screen name="index" options={{ title: 'Summary' }} />

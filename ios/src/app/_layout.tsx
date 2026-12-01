@@ -20,9 +20,10 @@ import { askIfDue, loadLock, useLock } from '@/lib/lock'
 import { flush, loadOutbox } from '@/lib/outbox'
 import { loadServer, useServer } from '@/lib/server'
 import { loadLogoEpoch } from '@/design/actions'
-import { usePalette } from '@/design/theme'
+import { loadTheme, usePalette } from '@/design/theme'
 import { LockCover } from '@/design/ui/LockCover'
 import { NoticeHost } from '@/design/ui/Notice'
+import { ThemeWash } from '@/design/ui/ThemeWash'
 
 SplashScreen.preventAutoHideAsync().catch(() => {})
 
@@ -74,6 +75,7 @@ function Screens({ locked }: { locked: boolean }) {
         <Stack.Screen name="settings" options={{ presentation: 'modal', ...sheet }} />
         <Stack.Screen name="ask" options={{ presentation: 'modal', ...sheet }} />
         <Stack.Screen name="welcome" options={{ presentation: 'fullScreenModal', gestureEnabled: false, ...sheet }} />
+        <Stack.Screen name="story" options={{ presentation: 'fullScreenModal', animation: 'fade', contentStyle: { backgroundColor: '#000000' } }} />
       </Stack>
     </View>
   )
@@ -99,7 +101,7 @@ export default function RootLayout() {
   const locked = useLock((s) => s.locked)
   const opened = useLock((s) => s.opened)
   useEffect(() => {
-    Promise.all([loadServer(), loadOutbox(), loadLogoEpoch(), loadLock().catch(() => useLock.setState({ ready: true, opened: true }))]).finally(() => {
+    Promise.all([loadServer(), loadOutbox(), loadLogoEpoch(), loadTheme(), loadLock().catch(() => useLock.setState({ ready: true, opened: true }))]).finally(() => {
       setReady(true)
       // Face ID comes up over the cover once the splash has gone, not over the splash.
       SplashScreen.hideAsync().catch(() => {}).finally(askIfDue)
@@ -121,6 +123,7 @@ export default function RootLayout() {
               <HeldLink />
             </>
           )}
+          <ThemeWash />
           <LockCover />
         </ThemeProvider>
       </PersistQueryClientProvider>

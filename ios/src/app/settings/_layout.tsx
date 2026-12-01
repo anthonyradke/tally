@@ -28,7 +28,7 @@ export default function SettingsStack() {
       headerStyle: process.env.EXPO_OS === 'ios' ? undefined : { backgroundColor: p.bg },
       headerTintColor: p.tint,
       headerTitleStyle: { color: p.label },
-      headerLargeTitleStyle: { color: p.label },
+      headerLargeTitleStyle: { color: p.title },
       headerBackButtonDisplayMode: 'minimal',
       // iOS draws these as native bar buttons (Done is the prominent glass one); headerRight is the web preview's.
       unstable_headerRightItems: () => [{ type: 'button', label: 'Done', variant: 'done', accessibilityLabel: 'Done', onPress: () => closeSettings(navigation) }],
@@ -44,6 +44,7 @@ export default function SettingsStack() {
       <Stack.Screen name="bank-account/[id]" options={{ title: '', headerLargeTitle: false }} />
       <Stack.Screen name="cleanup" options={{ title: 'Cleanup' }} />
       <Stack.Screen name="icon" options={{ title: 'App Icon' }} />
+      <Stack.Screen name="theme" options={{ title: 'Theme' }} />
       <Stack.Screen name="outbox" options={{ title: 'Waiting to Send' }} />
       <Stack.Screen name="server" options={{ title: 'Server' }} />
     </Stack>

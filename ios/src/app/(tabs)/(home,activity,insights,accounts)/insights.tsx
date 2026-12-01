@@ -21,6 +21,7 @@ import { Rolling } from '@/design/ui/Money'
 import { Choice } from '@/design/ui/native/Choice'
 import { Segmented } from '@/design/ui/native/Segmented'
 import { SF } from '@/design/ui/SF'
+import { Glow } from '@/design/ui/Glow'
 import { Txt } from '@/design/ui/Txt'
 
 const RANGES: [Range, string][] = [['M', 'M'], ['6M', '6M'], ['Y', 'Y'], ['All', 'All']]
@@ -104,7 +105,9 @@ export default function Insights() {
   }
   const empty = L.b && !L.b.months.some((m) => m.spent || m.money_in)
   return (
-    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: p.bg }}
+    <>
+    <Glow />
+    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }}
       contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 120 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
       {gate.block ?? (empty ? <Empty symbol="chart.bar" title="No History Yet" /> : (
@@ -155,6 +158,7 @@ export default function Insights() {
         </>
       ))}
     </ScrollView>
+    </>
   )
 }
 

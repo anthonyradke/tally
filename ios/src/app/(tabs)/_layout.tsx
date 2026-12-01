@@ -2,11 +2,11 @@
 // where iOS puts it.
 import { DynamicColorIOS } from 'react-native'
 import { NativeTabs } from 'expo-router/unstable-native-tabs'
-import { TINT } from '@/design/theme'
-
-const tint = process.env.EXPO_OS === 'ios' ? DynamicColorIOS(TINT) : TINT.light
+import { useTintPair } from '@/design/theme'
 
 export default function NextTabs() {
+  const pair = useTintPair()
+  const tint = process.env.EXPO_OS === 'ios' ? DynamicColorIOS(pair) : pair.light
   return (
     <NativeTabs tintColor={tint} minimizeBehavior="onScrollDown">
       <NativeTabs.Trigger name="(home)">

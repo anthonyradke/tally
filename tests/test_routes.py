@@ -401,3 +401,15 @@ def test_month_end_loan_balance_from_the_statement(client, world):
     months = ok(client.get("/api/bootstrap"))["months"]
     assert next(m for m in months if m["month"] == "2026-09-01")["balances"][loan] == 12345
     assert client.post("/api/month-end/2026-09/typed", json={str(world["chk"]): 5}).status_code == 404
+
+
+def test_transactions_on_any_of_several_accounts(client, world):
+    ok(client.post("/api/transactions", json=txn(world)), 201)  # card
+    ok(client.post("/api/transactions", json=txn(world, "in")), 201)  # checking
+    ok(client.post("/api/transactions", json=txn(world, "move")), 201)  # checking to savings
+    on = lambda ids: ok(client.get("/api/transactions", params={"accounts": ids}))["total"]
+    assert on(f"{world['card']}") == 1
+    assert on(f"{world['card']},{world['sav']}") == 2
+    assert on(f"{world['card']},{world['chk']}") == 3
+    assert on("") == 3
+    assert client.get("/api/transactions", params={"accounts": "1,x"}).status_code == 422
