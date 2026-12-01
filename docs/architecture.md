@@ -20,8 +20,13 @@ balance for a month, which the engine takes as given from then on. Dollars appea
 converted to cents once, on the way in.
 
 Deleted entries go to Recently deleted for 30 days. Recurring templates post their entries ahead of time and can be
-paused or skipped. Search takes plain words across names, notes, tags, categories and accounts, plus shortcuts
-(`>50`, `aug`, `last week`, `#trip`), in `app/search.py`.
+paused or skipped.
+
+Search (`app/search.py`) takes shortcuts (`>50`, `aug`, `last week`, `#trip`) and plain words, every one of which has
+to match the entry somewhere: its name, note, tags, category and accounts, the accounts' banks and kinds, words for its
+kind ("transfer" finds transfers, saving and loan payments; "income", "refund"), and the bank's own text for the row it
+came from. A word that matches no entry as typed is tried again without a plural or verb ending, then allowing one or
+two slipped letters; a word that does match somewhere is never guessed at.
 
 ## Bank sync
 
@@ -108,7 +113,10 @@ idempotent, so a retry after a dropped response never adds a duplicate.
 
 All four share one top (`ios/src/design/ui/TopBar.tsx`): the same buttons, and a ticker of balances pinned under them.
 The tickers share one position, so switching tabs doesn't make it jump, and only the visible one moves. Each page's
-big title scrolls with the page and reappears small in the bar.
+big title scrolls with the page and reappears small in the bar. Where the title bar ends is measured from where the
+big title lands at rest, not taken from React Navigation's header height, which didn't match the inset iOS gives the
+page; a tab iOS lays out before it's shown reads it again when it comes into view. Activity's search is a field in the
+page, so the bar has the same buttons everywhere.
 
 ### Themes
 
@@ -118,7 +126,8 @@ not inside a page, because a view placed before a page's scroll view stops iOS's
 
 ### Order and names you set
 
-The wallet's card order and Activity's filter order, names and visible accounts are kept on the phone
+The wallet's card order, Activity's filter order, names and visible accounts, and the ticker's order, symbols, shown
+items and speed are kept on the phone
 (`ios/src/design/prefs.ts`), like the theme. Dragging uses one component (`Sortable.tsx`) that runs the move on the UI
 thread and hands back the new order when the item lands.
 

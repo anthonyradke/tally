@@ -8,6 +8,38 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.10.0 (2026-12-01)
+Added
+- Themes are back from 3.x on the new design: Classic (Apple's own look) and seven colored themes (Aurora, Sunset,
+  Ocean, Citrus, Blossom, Forest, Midnight), each in light and dark, with a glow behind the top of each tab, tinted
+  backgrounds and cards, and colored titles and tab bar. Settings > Theme previews each one; choosing one washes the
+  app into it.
+- Summary's spent card reads by day, week, month or year, with arrows to step back through earlier ones, each against
+  the usual period before it (28 days, 4 weeks, 3 months or 2 years) by the same point in it.
+- Watching a month is back: "Watch December So Far" on the month card plays it as full-screen pages (where it went,
+  the biggest day, your regular place, quiet days, against last month, net worth). Tap through, hold to pause, swipe
+  down to close.
+- Activity's account chips: tap one or several accounts to narrow the list, at once. Edit Filters (the last chip, or
+  hold any chip) puts the type switcher and the chips in your own order, renames them and hides accounts.
+- Every tab shares one top: Settings, Ask and Add in the title bar, the ticker of balances pinned under them in the
+  same place on every tab, and a big title that scrolls with the page. Activity's search moved into the page.
+- Edit Ticker (hold the ticker, or Settings > Ticker): order, symbols, which items show, whether the month's change
+  and percent show, and its speed.
+- Hold a card in Accounts' wallet and drag it to put the stack in your own order. Every card shows its balance top
+  right, so cards stacked behind others show theirs too.
+- `GET /api/transactions` takes `accounts=1,3` for entries on any of several accounts.
+
+Changed
+- Search finds entries by what kind they are ("transfer" finds transfers, savings and loan payments whatever the
+  category is called; "income", "refund"), by the bank's own text for the row they came from, and by their accounts'
+  banks and kinds. A word that matches nothing as typed is tried without a plural or verb ending and allowing for a
+  slip of a letter or two ("trasnfer", "chipolte").
+- The app switcher shows Tally as it is; the blurred cover only stays up while Tally is locked.
+- The From Your Bank card on Summary fades in and the cards under it slide down, instead of the page jumping.
+
+Fixed
+- Switches in the new editors are the system's own, centered in their rows (React Native's sat off center on iOS 26).
+
 ## 4.9.2 (2026-12-01)
 Fixed
 - A connector answer that renames a merchant's past entries ("same for all") can be previewed exactly: a dry run

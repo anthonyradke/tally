@@ -43,20 +43,21 @@ flowchart LR
 **Reading your money**
 - Summary shows what a day, week, month or year has cost against a usual one, with arrows to step back in time, plus
   this month against last month day by day.
-- A month can be watched as a story: full-screen pages for where the money went, the biggest day, the place you went
-  most, quiet days, the change on last month and net worth.
+- A month can be watched as a story: full-screen pages for where the money went, the biggest day, net worth and more.
 - Insights charts spending or income over a month, six months, a year or everything, by category.
-- Activity lists every entry by day, with search, a type switcher and account filters you can rename and reorder.
+- Activity lists every entry by day, with a type switcher and account filters you can rename and reorder. Search
+  also matches the bank's own text and an entry's kind ("transfer", "refund"), and forgives plurals and typos.
 - Accounts shows net worth over time and stacks cards and bank accounts like Wallet, with real card pictures. Hold a
   card to move it in the stack.
-- A ticker of every balance and its move this month runs under the title bar on every tab.
+- A ticker of every balance and its move this month runs under the title bar on every tab, with its order, symbols
+  and speed yours to set.
 
 **Ask**
 - A chat that answers questions about the ledger ("dining in November against October") from read-only tools. Changes
   it suggests, such as renaming a merchant everywhere or adding an entry, come back as cards with Apply and Undo.
 
 **Everyday use**
-- Entries typed by hand on a keypad, with offline entries queued on the phone and sent exactly once.
+- A keypad for entries typed by hand; offline ones wait on the phone and are sent exactly once.
 - Eight themes (Classic, plus seven with a color glow and tinted backgrounds), each in light and dark, and a choice
   of app icons.
 - Face ID lock and a blurred app-switcher cover.
