@@ -8,6 +8,17 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.8.0 (2026-12-01)
+Changed
+- Ask shows what it's doing while it answers: each lookup appears as a row as it starts ("Searching entries ·
+  Chipotle, Nov 2026", "Month summary · Oct 2026"), shimmers while it runs and turns to a check with how long it took.
+  Thinking shows as its own row, the answer comes in as it's written, and "Working for 12s" counts underneath.
+- A finished answer folds its steps into one line ("Used 3 tools · 4s") that opens on tap, and past answers keep it.
+- The chat is denser and quieter: smaller answer text, questions in a gray bubble, a rounded input whose arrow lights
+  up once there's something to send and turns into a red stop while Ask answers.
+- Suggested changes are compact cards: one title line with how many entries, the entries, and Apply.
+- A new question opens on what Ask does and four questions to start from, instead of an empty page.
+
 ## 4.7.0 (2026-12-01)
 Added
 - Ask: a chat with your ledger, from the speech-bubbles button on Summary. Ask questions in plain words ("what did I
