@@ -80,6 +80,12 @@ replaced, for Undo. React Native's `fetch` can't read a streamed body, so the ap
 poll sends the last event it saw and gets back only what changed (`app/assistant_events.py`), which is how tool calls
 show live as rows. One answer runs at a time, stopped after 180 seconds or 30 seconds without a poll.
 
+A question can carry entries ("Ask about this", `app/assistant_cite.py`). The app sends only their ids (`cited`, at
+most 20); the server checks them against the ledger, stores a snapshot of each from the ledger with the question, and
+puts a line naming the ids before the question. The model reads them with the read-only `get_entries` tool, which
+adds the bank rows each entry came from; text the bank wrote is passed in `untrusted_*` fields, and the system prompt
+says to treat it as data.
+
 ## Connector API
 
 A separate service on the same machine can read the check-in and money owed, and record answers, through

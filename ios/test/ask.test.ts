@@ -17,6 +17,12 @@ test('inline markdown: bold, italic and code, the rest as typed', () => {
   assert.deepEqual(spans('**unclosed'), [{ text: '**unclosed' }])
 })
 
+test('a backslash before a markdown character shows the character itself', () => {
+  assert.deepEqual(spans('The bank wrote "SQ \\*TAQUERIA 0042" and \\*\\*not bold\\*\\*.'), [{ text: 'The bank wrote "SQ *TAQUERIA 0042" and **not bold**.' }])
+  assert.deepEqual(spans('**AMZN Mktp\\*12** paid'), [{ text: 'AMZN Mktp*12', bold: true }, { text: ' paid' }])
+  assert.deepEqual(spans('a \\_b\\_ c \\\\ d'), [{ text: 'a _b_ c \\ d' }])
+})
+
 test('blocks: paragraphs, lists and headings', () => {
   const b = blocks('## Dining\nYou spent $210.\nUp from last month.\n\n- **Pebble** · $84.10\n* Corner Cafe · $12.00\n1. First\n2) Second\n\n---\nDone.')
   assert.deepEqual(b.map((x) => [x.kind, x.bullet ?? x.number ?? null, x.spans.map((s) => s.text).join('')]), [

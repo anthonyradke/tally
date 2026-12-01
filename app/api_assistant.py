@@ -6,7 +6,7 @@ A server without the CLI or its sign-in answers /status with `ready: false` and 
 in Tally depends on Ask."""
 from __future__ import annotations
 from fastapi import APIRouter, HTTPException
-from . import assistant, assistant_store as store, db
+from . import assistant, assistant_cite as cite, assistant_store as store, db
 from .api import Body, Con
 from .inputs import bad, text, whole
 
@@ -42,11 +42,14 @@ def status():
 
 @router.post("/chat")
 def chat(b: Body, con: Con):
-    """Body: {"conversation_id"?: str, "message": str}. Starts the answer and returns {"job", "conversation_id",
-    "message"}; poll GET /jobs/{id} for the text so far. 409 while another answer is still being written."""
+    """Body: {"conversation_id"?: str, "message": str, "cited"?: [entry id, ...]}. Starts the answer and returns
+    {"job", "conversation_id", "message"}; poll GET /jobs/{id} for the text so far. 409 while another answer is
+    still being written. `cited`: the entries the question is about (at most 20, each still in the ledger); the
+    question is stored with them and the model reads them itself (assistant_cite.py)."""
     message = text(b.get("message"), "Message", MAX_MESSAGE)
     if not message:
         bad("Type a question.")
+    cited = cite.snapshot(con, cite.parse(b.get("cited")))
     if why := assistant.unready():
         raise HTTPException(501, {"errors": [why]})
     if assistant.busy():
@@ -61,15 +64,16 @@ def chat(b: Body, con: Con):
     else:
         title = " ".join(message.split())
         cid = store.create(con, title if len(title) <= 60 else title[:57].rstrip() + "…")
-    mid = store.add(con, cid, "user", message)
+    mid = store.add(con, cid, "user", message, cited=cited)
     con.commit()
-    fallback = f"Earlier in this conversation:\n\n{earlier}\n\nNow: {message}" if earlier else message
-    job = assistant.start(cid, message, session, fallback)
+    prompt = cite.preamble([e["id"] for e in cited]) + message
+    fallback = f"Earlier in this conversation:\n\n{earlier}\n\nNow: {prompt}" if earlier else prompt
+    job = assistant.start(cid, prompt, session, fallback)
     if job is None:  # another one started in between
         raise HTTPException(409, {"errors": ["Ask is still answering. Wait for it, or stop it."]})
     return {"job": job.view(), "conversation_id": cid,
             "message": {"id": mid, "role": "user", "text": message, "error": None, "proposals": [], "work": None,
-                        "created_at": store.now()}}
+                        "cited": cited, "created_at": store.now()}}
 
 
 @router.get("/jobs/{job_id}")

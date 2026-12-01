@@ -34,11 +34,14 @@ def find(con, cid: str, deleted: bool = False):
     return row
 
 
-def add(con, cid: str, role: str, text: str, error: Optional[str] = None, work: Optional[dict] = None) -> int:
-    """A message; an answer keeps its work log (`work`: its tool calls and how long it took)."""
+def add(con, cid: str, role: str, text: str, error: Optional[str] = None, work: Optional[dict] = None,
+        cited: Optional[list[dict]] = None) -> int:
+    """A message; an answer keeps its work log (`work`: its tool calls and how long it took), a question the
+    entries it was asked about (`cited`, as the ledger had them then)."""
     t = now()
-    mid = con.execute("INSERT INTO assistant_messages(conversation_id, role, text, error, created_at, work) "
-                      "VALUES(?,?,?,?,?,?)", (cid, role, text, error, t, json.dumps(work) if work else None)).lastrowid
+    mid = con.execute("INSERT INTO assistant_messages(conversation_id, role, text, error, created_at, work, cited) "
+                      "VALUES(?,?,?,?,?,?,?)", (cid, role, text, error, t, json.dumps(work) if work else None,
+                                                json.dumps(cited) if cited else None)).lastrowid
     con.execute("UPDATE assistant_conversations SET updated_at=? WHERE id=?", (t, cid))
     return mid
 
@@ -59,7 +62,8 @@ def messages(con, cid: str) -> list[dict]:
     for r in con.execute("SELECT * FROM assistant_proposals WHERE conversation_id=? ORDER BY rowid", (cid,)):
         cards.setdefault(r["message_id"], []).append(_card(r))
     return [{"id": r["id"], "role": r["role"], "text": r["text"], "error": r["error"], "created_at": r["created_at"],
-             "proposals": cards.get(r["id"], []), "work": json.loads(r["work"]) if r["work"] else None}
+             "proposals": cards.get(r["id"], []), "work": json.loads(r["work"]) if r["work"] else None,
+             "cited": json.loads(r["cited"]) if r["cited"] else []}
             for r in con.execute("SELECT * FROM assistant_messages WHERE conversation_id=? ORDER BY id", (cid,))]
 
 
@@ -96,7 +100,8 @@ def remove(con, cid: str, back: bool = False) -> None:
 def transcript(con, cid: str, limit: int = 12) -> str:
     """The conversation so far as text, for a new session when the CLI no longer has the old one."""
     rows = [r for r in messages(con, cid) if r["text"]][-limit:]
-    return "\n\n".join(f"{'Me' if r['role'] == 'user' else 'You'}: {r['text']}" for r in rows)
+    about = lambda r: f" (about entries {', '.join(str(e['id']) for e in r['cited'])})" if r["cited"] else ""
+    return "\n\n".join(f"{'Me' + about(r) if r['role'] == 'user' else 'You'}: {r['text']}" for r in rows)
 
 
 # ---------- applying a card ----------

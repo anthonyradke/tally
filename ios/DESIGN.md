@@ -53,7 +53,10 @@ a drawn checkmark. Haptics mark taps (light), commits (success) and refusals (th
 - Pending bank rows sit dimmed (55%) above the day cards in Activity and on their account's page, under "Pending"
   instead of a category. They aren't entries yet: no swipe, no menu, never counted. A tap folds out that they're
   added once the bank posts them.
-- Press and hold an entry for a preview and a menu.
+- Press and hold an entry for a preview and a menu: Edit, Ask About This, Select, Delete. Select puts a ring at the
+  start of each row of that list (a tap fills it in the tint with a check) and floats a glass bar over the bottom:
+  Cancel, how many, and Ask About These (up to 20). Leaving the page ends it. The web preview has no menu: a long
+  press starts select mode there.
 - Charts that page read on press and hold (as Health's do); a quick swipe pages.
 - Holding delete on the keypad keeps deleting, faster the longer it's held.
 
@@ -73,5 +76,11 @@ a drawn checkmark. Haptics mark taps (light), commits (success) and refusals (th
   Apply. Applied, the card says so with Undo, and a notice offers Undo too. Nothing changes until Apply.
 - The input is a rounded card on the keyboard; its arrow lights up in the tint when there's text and turns into a
   red stop while an answer is being written. Offline it says Ask needs a connection: questions are never queued.
+- Entries can come attached to a question, like a quoted message ("Ask about this"): compact chips across the top
+  of the input (a tint bar like a reply's, the name, then the day and amount), each with a small remove button, and
+  the placeholder says what it's about. Sent, they sit over the question's bubble on the right (three, then "+N
+  More"); a chip opens the entry inside the Ask sheet, where its links to other pages are left out. A new question
+  with entries starts from questions about them, and offers "Add to Conversation" for the conversation looked at in
+  the last half hour.
 - In the web preview, rows and paragraphs appear without their entering animations (Reanimated takes them out of
   the flow there), and SF Symbols are line stand-ins (`design/ui/glyphs.tsx`).

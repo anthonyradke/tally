@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 BASE = {"search_entries": "Searching entries", "month_summary": "Month summary", "list_categories": "Reading categories",
         "list_accounts": "Reading accounts", "merchant_history": "Merchant history",
-        "propose_change": "Proposing a change"}
+        "propose_change": "Proposing a change", "get_entries": "Reading the attached entries"}
 PROPOSE = {"rename_merchant": "Proposing a rename", "add_entry": "Proposing a new entry"}
 LONGEST = 64
 
@@ -81,6 +81,8 @@ def label(name: str, args: Any) -> str:
         bits = [_month(d) if d else "this month"]
     elif name == "merchant_history" and a.get("name"):
         bits = [str(a["name"]).strip()]
+    elif name == "get_entries" and isinstance(a.get("ids"), list) and len(a["ids"]) == 1:
+        head = "Reading the attached entry"
     elif name == "propose_change":
         head = PROPOSE.get(str(a.get("kind")), head)
         if a.get("kind") == "edit_entries":

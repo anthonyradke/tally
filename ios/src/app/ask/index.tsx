@@ -8,6 +8,7 @@ import Animated, { FadeOut } from 'react-native-reanimated'
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable'
 import { api, ApiError, unreachable, type AskSummary } from '@/lib/api'
 import { queryClient } from '@/lib/data'
+import { forgetConversation } from '@/design/askCite'
 import { ASK_LIST as LIST_KEY, ASK_STATUS as STATUS_KEY, STARTERS, whenLabel } from '@/design/ask'
 import { failure, thump, warning } from '@/design/haptics'
 import { SETTLE } from '@/design/motion'
@@ -26,6 +27,7 @@ function Conversation({ c }: { c: AskSummary }) {
     queryClient.setQueryData<AskSummary[]>(LIST_KEY, (xs) => xs?.filter((x) => x.id !== c.id))
     try {
       await api.assistant.remove(c.id)
+      forgetConversation(c.id)
       notify({ text: 'Deleted', symbol: 'trash.fill', hue: 'red',
         action: { label: 'Undo', run: async () => { await api.assistant.restore(c.id); await queryClient.invalidateQueries({ queryKey: LIST_KEY }) } } })
     } catch {

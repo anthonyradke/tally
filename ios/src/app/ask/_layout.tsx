@@ -34,6 +34,7 @@ export default function AskStack() {
     })}>
       <Stack.Screen name="index" options={{ title: 'Ask' }} />
       <Stack.Screen name="[id]" options={{ title: '', headerLargeTitle: false }} />
+      <Stack.Screen name="entry/[id]" options={{ title: '', headerLargeTitle: false }} />
     </Stack>
   )
 }

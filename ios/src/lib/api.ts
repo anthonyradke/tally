@@ -122,7 +122,8 @@ export type AskToolStatus = 'running' | 'done' | 'error' | 'stopped'
 /** A finished answer's work log: its steps (tool calls, and thinking as name `thinking`) and how long it took. Null
  *  on answers from before 4.8.0. */
 export interface AskWork { tools: { name: string; label: string; status: AskToolStatus; start_ms: number; end_ms: number | null }[]; duration_ms: number }
-export interface AskMessage { id: number; role: 'user' | 'assistant'; text: string; error: string | null; created_at: string; proposals: AskCard[]; work?: AskWork | null }
+/** `cited`: the entries a question was asked about ("Ask about this"), as the ledger had them then (4.11.0). */
+export interface AskMessage { id: number; role: 'user' | 'assistant'; text: string; error: string | null; created_at: string; proposals: AskCard[]; work?: AskWork | null; cited?: AskEntry[] }
 /** An answer being written: poll it until `status` isn't `running`; `tool` is what it's looking up right now.
  *  `message_id`: the stored message once it's finished. `events`: the work log, only those changed after the `after`
  *  the poll sent (`seq` is the newest); `elapsed_ms`: how long it has run. Missing from a server before 4.8.0. */
@@ -298,8 +299,9 @@ export const api = {
     conversations: () => call<AskSummary[]>('GET', '/assistant/conversations'),
     conversation: (id: string) => call<AskConversation>('GET', `/assistant/conversations/${encodeURIComponent(id)}`),
     /** Starts an answer; poll `job` for it. 501: Ask isn't set up on the server; 409: another answer is running. */
-    chat: (message: string, conversationId?: string | null) =>
-      call<{ job: AskJob; conversation_id: string; message: AskMessage }>('POST', '/assistant/chat', conversationId ? { message, conversation_id: conversationId } : { message }),
+    chat: (message: string, conversationId?: string | null, cited: number[] = []) =>
+      call<{ job: AskJob; conversation_id: string; message: AskMessage }>('POST', '/assistant/chat',
+        { message, ...(conversationId ? { conversation_id: conversationId } : {}), ...(cited.length ? { cited } : {}) }),
     /** `after`: the `seq` of the last poll, so only events changed since come back. */
     job: (id: string, after = 0) => call<AskJob>('GET', `/assistant/jobs/${encodeURIComponent(id)}?after=${after}`, undefined, 8_000),
     stop: (id: string) => call<{ ok: true }>('POST', `/assistant/jobs/${encodeURIComponent(id)}/stop`),

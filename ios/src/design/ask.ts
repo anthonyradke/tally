@@ -12,9 +12,16 @@ export interface Span { text: string; bold?: boolean; italic?: boolean; code?: b
 /** A paragraph, or a list item (`bullet` for "-", `number` for "1."). */
 export interface Block { kind: 'p' | 'li'; spans: Span[]; number?: number; bullet?: boolean }
 
-/** Bold, italic and code inside a line. Anything unmatched stays as typed. */
-export function spans(line: string): Span[] {
+// A backslash before a markdown character means the character itself ("SQ \*TAQUERIA" from bank text): held aside
+// as a private-use character while the line is matched, then put back without the backslash.
+const ESCAPED = '*_`\\#[]'
+const hide = (line: string) => line.replace(/\\([*_`\\#[\]])/g, (_, c: string) => String.fromCharCode(0xe000 + ESCAPED.indexOf(c)))
+const unhide = (s: string) => s.replace(/[\ue000-\ue007]/g, (c) => ESCAPED[c.charCodeAt(0) - 0xe000])
+
+/** Bold, italic and code inside a line. Anything unmatched stays as typed; `\*` is a plain star. */
+export function spans(raw: string): Span[] {
   const out: Span[] = []
+  const line = hide(raw)
   const re = /\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*(?!\s)(.+?)\*|(?<![\w])_(?!\s)(.+?)_(?![\w])/g
   let at = 0
   for (const m of line.matchAll(re)) {
@@ -25,6 +32,7 @@ export function spans(line: string): Span[] {
     at = m.index + m[0].length
   }
   if (at < line.length) out.push({ text: line.slice(at) })
+  for (const s of out) s.text = unhide(s.text)
   // Neighbours with the same look join up, so a line isn't split into many Text runs for nothing.
   return out.reduce<Span[]>((acc, s) => {
     const last = acc[acc.length - 1]

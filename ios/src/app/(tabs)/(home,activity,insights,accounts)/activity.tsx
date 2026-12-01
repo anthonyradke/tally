@@ -1,7 +1,7 @@
 // Activity: every entry, newest first, a day to a card, with what's still pending at the bank dimmed above them. The
 // Mail-style switcher narrows it to spending, income or moves between accounts (transfers, saving and loan payments);
 // the account chips under it narrow it to one or several accounts at a tap; the search field under the title finds
-// anything by name, note or amount.
+// anything by name, note or amount. A row's menu (Select) starts select mode, for asking about several at once.
 //
 // Switching filters: the capsule moves at once on the UI thread (Switcher). The top of the list is a screenful
 // (Screenful.tsx) rather than list cells, so the old filter's screenful and the new one are on screen together: the
@@ -30,6 +30,7 @@ import { named, usePrefs, arrange } from '@/design/prefs'
 import { Blocked, loadGate } from '@/design/ui/LoadState'
 import { DayHeader, Row, Screenful, Skeleton, type Day, type Swap } from '@/design/ui/Screenful'
 import { SearchField } from '@/design/ui/SearchField'
+import { SelectBar, SelectScope, usePageScope } from '@/design/ui/SelectBar'
 import { Switcher, type SwitchOption } from '@/design/ui/Switcher'
 import { sideOf, splitHead, SWAP_MS } from '@/design/ui/switching'
 import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
@@ -72,6 +73,7 @@ export default function Activity() {
   const L = useLedger()
   const gate = loadGate(L.q)
   const client = useQueryClient()
+  const selectScope = usePageScope()
   const [typed, setTyped] = useState('')
   const q = useDebounced(typed.trim(), 250) || undefined
   const { refreshing, refresh } = useRefresh()
@@ -201,7 +203,7 @@ export default function Activity() {
   const style = useMemo(() => ({ backgroundColor: 'transparent' }), [])
 
   return (
-    <>
+    <SelectScope.Provider value={selectScope}>
       {TAB_TOOLBAR}
       {scroll.header}
       <List
@@ -228,7 +230,8 @@ export default function Activity() {
         ListFooterComponent={footer}
       />
       <TickerBar scroll={scroll} />
-    </>
+      <SelectBar scope={selectScope} />
+    </SelectScope.Provider>
   )
 }
 

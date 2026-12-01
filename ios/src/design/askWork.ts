@@ -88,6 +88,6 @@ export function liveWork(job: LiveJob, now: number = Date.now()): AskWork {
 /** The symbol for a tool's row (SF Symbols; the web preview draws its own, design/ui/glyphs). */
 export function toolSymbol(name: string): string {
   return ({ thinking: 'brain', search_entries: 'magnifyingglass', month_summary: 'calendar', list_categories: 'tag',
-    list_accounts: 'building.columns', merchant_history: 'storefront', propose_change: 'square.and.pencil' } as Record<string, string>)[name]
+    list_accounts: 'building.columns', merchant_history: 'storefront', propose_change: 'square.and.pencil', get_entries: 'text.quote' } as Record<string, string>)[name]
     ?? 'wrench.and.screwdriver'
 }

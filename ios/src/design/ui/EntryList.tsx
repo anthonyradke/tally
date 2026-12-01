@@ -1,6 +1,6 @@
 // One account's or one category's entries under its page's own header: posted entries newest first, read a page at a
 // time as you scroll, with the scheduled ones folded into a row above them and dimmed when opened, and what's still
-// pending at the bank (`pending`) dimmed above those.
+// pending at the bank (`pending`) dimmed above those. A row's menu (Select) starts select mode here (SelectBar).
 import { useState, type ReactElement } from 'react'
 import { ActivityIndicator, FlatList, RefreshControl, View } from 'react-native'
 import type { Account, PendingTxn, Txn, TxnQuery } from '@/lib/api'
@@ -13,6 +13,7 @@ import { radius, space, usePalette } from '../theme'
 import { Empty, Row, Section, Tile } from './List'
 import { Blocked } from './LoadState'
 import { PendingRow } from './PendingRow'
+import { SelectBar, SelectScope, usePageScope } from './SelectBar'
 import { SF } from './SF'
 import { Txt } from './Txt'
 import { TxnRow } from './TxnRow'
@@ -23,6 +24,7 @@ export function EntryList({ query, header, account, title = 'Transactions', asid
 }) {
   const p = usePalette()
   const L = useLedger()
+  const scope = usePageScope()
   const { refreshing, refresh } = useRefresh()
   const end = query.end && query.end < L.today ? query.end : L.today
   const posted = usePaged({ ...query, end, sort: 'date', dir: 'desc' }, { keep: true })
@@ -67,23 +69,26 @@ export function EntryList({ query, header, account, title = 'Transactions', asid
     )
   }
   return (
-    <FlatList
-      data={posted.rows}
-      keyExtractor={(t) => String(t.id)}
-      renderItem={renderItem}
-      contentInsetAdjustmentBehavior="automatic"
-      style={{ backgroundColor: p.bg }}
-      contentContainerStyle={{ padding: space.l, paddingBottom: 120 }}
-      initialNumToRender={12}
-      maxToRenderPerBatch={12}
-      windowSize={9}
-      removeClippedSubviews={process.env.EXPO_OS === 'ios'}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
-      onEndReachedThreshold={0.6}
-      onEndReached={posted.more}
-      ListHeaderComponent={top}
-      ListEmptyComponent={state.kind !== 'ready' ? <Blocked kind={state.kind} onRetry={posted.q.refetch} /> : <Empty symbol="list.bullet.rectangle" title="No Transactions" />}
-      ListFooterComponent={posted.q.isFetchingNextPage ? <ActivityIndicator style={{ marginVertical: space.xl }} /> : null}
-    />
+    <SelectScope.Provider value={scope}>
+      <FlatList
+        data={posted.rows}
+        keyExtractor={(t) => String(t.id)}
+        renderItem={renderItem}
+        contentInsetAdjustmentBehavior="automatic"
+        style={{ backgroundColor: p.bg }}
+        contentContainerStyle={{ padding: space.l, paddingBottom: 120 }}
+        initialNumToRender={12}
+        maxToRenderPerBatch={12}
+        windowSize={9}
+        removeClippedSubviews={process.env.EXPO_OS === 'ios'}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}
+        onEndReachedThreshold={0.6}
+        onEndReached={posted.more}
+        ListHeaderComponent={top}
+        ListEmptyComponent={state.kind !== 'ready' ? <Blocked kind={state.kind} onRetry={posted.q.refetch} /> : <Empty symbol="list.bullet.rectangle" title="No Transactions" />}
+        ListFooterComponent={posted.q.isFetchingNextPage ? <ActivityIndicator style={{ marginVertical: space.xl }} /> : null}
+      />
+      <SelectBar scope={scope} />
+    </SelectScope.Provider>
   )
 }

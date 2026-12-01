@@ -1,6 +1,7 @@
 // An entry in a list: the place's logo (or the category's symbol), its name, the category and account, and the
-// amount. Tap opens it; press and hold for a preview and a menu; swipe left to delete. In one account's list
-// (`account`), the amount reads like that account's statement and a move names the other side.
+// amount. Tap opens it; press and hold for a preview and a menu (Edit, Ask About This, Select, Delete); swipe left
+// to delete. In one account's list (`account`), the amount reads like that account's statement and a move names the
+// other side. In select mode (SelectBar.tsx) a tap chooses the row instead, and a check shows at its start.
 import { memo, useRef, useState } from 'react'
 import { Pressable, StyleSheet, View } from 'react-native'
 import { Link, router } from 'expo-router'
@@ -8,12 +9,16 @@ import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeabl
 import type { Account, Txn } from '@/lib/api'
 import { dayLabel } from '@/lib/dates'
 import { deleteEntry, hideLogo } from '../actions'
-import { thump } from '../haptics'
+import { citeOf, CITE_MAX, startSelect, toggleSelect, useSelect } from '../askCite'
+import { thump, tick, warning } from '../haptics'
 import { accountOf, signFrom, useLedger } from '../ledger'
 import { amountLook, categoryLook, wantsLogo } from '../look'
 import { space, usePalette } from '../theme'
+import { askAbout } from './CiteChip'
 import { Logo } from './Logo'
+import { notify } from './Notice'
 import { Money } from './Money'
+import { useSelectScope } from './SelectBar'
 import { SF } from './SF'
 import { Txt } from './Txt'
 
@@ -26,6 +31,9 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
   const L = useLedger()
   const [found, setFound] = useState(false)
   const busy = useRef(false)
+  const scope = useSelectScope()
+  const selecting = useSelect((s) => scope !== null && s.scope === scope)
+  const chosen = useSelect((s) => scope !== null && s.scope === scope && s.rows.some((x) => x.id === t.id))
   const c = L.cat.get(t.category_id)
   const type = c?.type
   const look = categoryLook(c)
@@ -50,11 +58,21 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
     try { await deleteEntry(t) } finally { busy.current = false }
   }
 
+  const ask = () => askAbout([citeOf(t, type, c?.name)])
+  const select = () => { if (scope) { tick(); startSelect(scope, t) } }
+  const choose = () => {
+    if (!scope) return
+    const r = toggleSelect(scope, t)
+    if (r === 'full') { warning(); notify({ text: `Up to ${CITE_MAX} at a Time`, symbol: 'exclamationmark.triangle.fill', hue: 'orange' }) }
+    else tick()
+  }
+
   // The card stays opaque under a dimmed (scheduled) row, so the red delete never shows through as it slides.
   const body = (pressed: boolean) => (
     <View style={{ backgroundColor: p.card }}>
       {pressed && <View style={[StyleSheet.absoluteFill, { backgroundColor: p.fill2 }]} />}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.m, paddingHorizontal: space.l, paddingVertical: 10, minHeight: 64, opacity: future ? 0.5 : 1 }}>
+        {selecting ? <Check on={chosen} /> : null}
         <Logo name={logo ? t.what : undefined} symbol={look.symbol} color={p[look.hue]} size={42} onFound={found ? undefined : () => setFound(true)} />
         <View style={{ flex: 1, gap: 2 }}>
           <Txt v="body" numberOfLines={1}>{t.what || c?.name || 'Entry'}</Txt>
@@ -64,8 +82,17 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
       </View>
     </View>
   )
-  const row = web
-    ? <Pressable onPress={() => router.push(href)}>{({ pressed }) => body(pressed)}</Pressable>
+  const spoken = [t.what || c?.name || 'Entry', sub].filter(Boolean).join(', ')
+  const row = selecting
+    ? (
+      <Pressable onPress={choose} accessibilityRole="button" accessibilityState={{ selected: chosen }}
+        accessibilityLabel={spoken} accessibilityHint={chosen ? 'Tap to leave it out' : 'Tap to choose it'}>
+        {({ pressed }) => body(pressed)}
+      </Pressable>
+    )
+    : web
+    // The web preview has no menu: a long press starts select mode there.
+    ? <Pressable onPress={() => router.push(href)} onLongPress={scope ? select : undefined}>{({ pressed }) => body(pressed)}</Pressable>
     : (
       <Link href={href} asChild>
         <Link.Trigger>
@@ -75,6 +102,8 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
         <Link.Menu>
           {[
             <Link.MenuAction key="edit" title="Edit" icon="pencil" onPress={() => router.push({ pathname: '/add', params: { id: String(t.id) } })} />,
+            <Link.MenuAction key="ask" title="Ask About This" icon="bubble.left.and.text.bubble.right" onPress={ask} />,
+            ...(scope ? [<Link.MenuAction key="select" title="Select" icon="checkmark.circle" onPress={select} />] : []),
             ...(logo && t.what && found ? [<Link.MenuAction key="logo" title="Hide Logo" icon="eye.slash" onPress={() => hideLogo(t.what)} />] : []),
             <Link.MenuAction key="del" title="Delete" icon="trash" destructive onPress={remove} />,
           ]}
@@ -82,7 +111,7 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
       </Link>
     )
   return (
-    <ReanimatedSwipeable friction={1.6} rightThreshold={80} overshootRight={false}
+    <ReanimatedSwipeable friction={1.6} rightThreshold={80} overshootRight={false} enabled={!selecting}
       onSwipeableWillOpen={() => thump()}
       renderRightActions={() => (
         <Pressable onPress={remove} accessibilityLabel={`Delete ${t.what}`}
@@ -94,3 +123,14 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
     </ReanimatedSwipeable>
   )
 })
+
+/** Select mode's check at the start of a row: an empty ring, or filled in the tint with a check. */
+function Check({ on }: { on: boolean }) {
+  const p = usePalette()
+  return (
+    <View style={{ width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
+      backgroundColor: on ? p.tint : 'transparent', borderWidth: on ? 0 : 1.5, borderColor: p.label3 }}>
+      {on ? <SF name="checkmark" size={12} color="#FFFFFF" weight="bold" /> : null}
+    </View>
+  )
+}

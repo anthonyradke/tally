@@ -1,9 +1,10 @@
 // One entry, the way Apple Card shows a transaction: the place's logo and name, the amount large, the details in a
 // card (category and accounts open their pages), its receipt, tags and split, the other times you went there, and
-// Edit and Delete. The top of the page takes the place's brand color.
+// Edit, Ask About This and Delete. The top of the page takes the place's brand color. Opened from Ask (a cited entry,
+// app/ask/entry), it stays inside the Ask sheet: its category, accounts and other visits don't link away from it.
 import { useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native'
-import { router, Stack, useLocalSearchParams } from 'expo-router'
+import { router, Stack, useLocalSearchParams, useSegments } from 'expo-router'
 import { Image } from 'expo-image'
 import { api, ApiError, type Account } from '@/lib/api'
 import { useTransactions, useTxn } from '@/lib/data'
@@ -11,9 +12,11 @@ import { fromISO } from '@/lib/dates'
 import { formatCents } from '@/lib/money'
 import { authHeaders } from '@/lib/server'
 import { deleteEntry, hideLogo } from '@/design/actions'
+import { citeOf } from '@/design/askCite'
 import { loadOf, useLedger, visits } from '@/design/ledger'
 import { amountLook, categoryLook, KIND_LOOK, wantsLogo } from '@/design/look'
 import { space, usePalette } from '@/design/theme'
+import { askAbout } from '@/design/ui/CiteChip'
 import { BrandWash, useBrandColor } from '@/design/ui/BrandWash'
 import { Card, Empty, Row, Section, Tile } from '@/design/ui/List'
 import { Blocked } from '@/design/ui/LoadState'
@@ -30,6 +33,7 @@ export default function TxnPage() {
   const tid = Number(id)
   const p = usePalette()
   const L = useLedger()
+  const inAsk = (useSegments() as string[])[0] === 'ask'
   const [found, setFound] = useState(false)
   const q = useTxn(tid)
   const t = q.data
@@ -58,8 +62,8 @@ export default function TxnPage() {
   const lines = (split.data?.items ?? []).filter((x) => x.id !== t.id)
   const splitTotal = (split.data?.items ?? []).reduce((n, x) => n + x.amount, 0)
   const acctRow = (label: string, a: Account | undefined) => a && (
-    <Row leading={<Logo account={a.id} symbol={KIND_LOOK[a.kind].symbol} color={p[KIND_LOOK[a.kind].hue]} size={30} />} title={label} value={a.name} chevron
-      onPress={() => router.push({ pathname: '/account/[id]', params: { id: String(a.id) } })} />
+    <Row leading={<Logo account={a.id} symbol={KIND_LOOK[a.kind].symbol} color={p[KIND_LOOK[a.kind].hue]} size={30} />} title={label} value={a.name} chevron={!inAsk}
+      onPress={inAsk ? undefined : () => router.push({ pathname: '/account/[id]', params: { id: String(a.id) } })} />
   )
   return (
     <>
@@ -78,8 +82,8 @@ export default function TxnPage() {
         </View>
 
         <Section inset={62}>
-          <Row leading={<Tile symbol={look.symbol} color={p[look.hue]} size={30} />} title="Category" value={c?.name ?? 'Unknown'} chevron={!!c}
-            onPress={c ? () => router.push({ pathname: '/category/[id]', params: { id: String(c.id) } }) : undefined} />
+          <Row leading={<Tile symbol={look.symbol} color={p[look.hue]} size={30} />} title="Category" value={c?.name ?? 'Unknown'} chevron={!!c && !inAsk}
+            onPress={c && !inAsk ? () => router.push({ pathname: '/category/[id]', params: { id: String(c.id) } }) : undefined} />
           {type === 'Money in' ? acctRow('Deposited To', to) : type === 'Spending' ? acctRow(t.amount < 0 ? 'Refunded To' : 'Paid With', from) : (
             <>{acctRow('From', from)}{acctRow('To', to)}</>
           )}
@@ -106,13 +110,13 @@ export default function TxnPage() {
           )
         ) : null}
 
-        {t.split_group && lines.length > 0 && (
+        {!inAsk && t.split_group && lines.length > 0 && (
           <Section title="Part of a Split" aside={formatCents(Math.abs(splitTotal), { cents: false })} inset={70}>
             {lines.map((x) => <TxnRow key={x.id} t={x} showAccount={false} />)}
           </Section>
         )}
 
-        {others.length > 0 && (
+        {!inAsk && others.length > 0 && (
           <Section title={`More at ${t.what}`} inset={70}
             aside={[been.count === 1 ? '1 time' : `${been.count} times`, been.sum > 0 ? formatCents(been.sum, { cents: false }) : ''].filter(Boolean).join(' · ')}>
             {others.slice(0, 5).map((x) => <TxnRow key={x.id} t={x} showDate />)}
@@ -123,6 +127,12 @@ export default function TxnPage() {
           {place && found ? (
             <>
               <Row title="Hide Logo" tint onPress={() => { hideLogo(t.what); setFound(false) }} />
+              <View style={{ height: 0.5, backgroundColor: p.separator, marginLeft: space.l }} />
+            </>
+          ) : null}
+          {!inAsk ? (
+            <>
+              <Row title="Ask About This" tint onPress={() => askAbout([citeOf(t, type, c?.name)])} />
               <View style={{ height: 0.5, backgroundColor: p.separator, marginLeft: space.l }} />
             </>
           ) : null}

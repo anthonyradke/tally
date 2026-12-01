@@ -21,7 +21,8 @@ COLUMNS: dict[str, list[tuple[str, str]]] = {
                      ("slot", "TEXT")],  # the date a recurring template posted the row for (it may be moved since)
     "favorites":    [("icon", "TEXT"), ("color", "TEXT")],
     "recurring":    [("anchor_day", "INTEGER")],  # the day a monthly/yearly template aims for (31 stays 31 after Feb)
-    "assistant_messages": [("work", "TEXT")],  # an answer's work log as JSON: its tool calls and length (4.8.0)
+    "assistant_messages": [("work", "TEXT"),  # an answer's work log as JSON: its tool calls and length (4.8.0)
+                           ("cited", "TEXT")],  # the entries a question was asked about, as JSON (4.12.0)
 }
 
 TABLES = """
@@ -51,7 +52,7 @@ CREATE TABLE IF NOT EXISTS assistant_conversations(
 CREATE TABLE IF NOT EXISTS assistant_messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL DEFAULT '', error TEXT,
-  created_at TEXT NOT NULL, work TEXT);
+  created_at TEXT NOT NULL, work TEXT, cited TEXT);
 CREATE TABLE IF NOT EXISTS assistant_proposals(
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, message_id INTEGER NOT NULL, body TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'proposed', before TEXT, updated_at TEXT);

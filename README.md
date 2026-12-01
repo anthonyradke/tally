@@ -55,6 +55,8 @@ flowchart LR
 **Ask**
 - A chat that answers questions about the ledger ("dining in November against October") from read-only tools. Changes
   it suggests, such as renaming a merchant everywhere or adding an entry, come back as cards with Apply and Undo.
+- Entries can be attached to a question from a row's menu or select mode (up to 20), shown as chips like a quoted
+  message.
 
 **Everyday use**
 - A keypad for entries typed by hand; offline ones wait on the phone and are sent exactly once.

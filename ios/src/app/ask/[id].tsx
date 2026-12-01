@@ -5,6 +5,10 @@
 // and "Working for 12s" counts underneath. A finished answer folds its log into one line. Proposed changes come as
 // cards with Apply. Leaving stops the polling, and the server stops an answer nobody polls; coming back to a chat
 // whose answer is still running picks it up again.
+//
+// Opened with entries attached ("Ask about this" on a row, "Ask about these" in select mode), they sit as chips in
+// the input until the question goes; the question keeps them over its bubble, and a chip opens its entry. A new
+// question with entries offers the conversation looked at last instead, for a follow-up.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ScrollView, View } from 'react-native'
 import { router, Stack, useLocalSearchParams } from 'expo-router'
@@ -13,6 +17,7 @@ import Animated from 'react-native-reanimated'
 import { api, ApiError, type AskMessage } from '@/lib/api'
 import { queryClient } from '@/lib/data'
 import { askFailure, ASK_LIST, ASK_STATUS, landed, STARTER_SYMBOLS, STARTERS, thread, type Item } from '@/design/ask'
+import { citeFrom, citePlaceholder, citeStarters, handOff, recentConversation, sawConversation, takeHandoff, type Cite } from '@/design/askCite'
 import { absorb, liveWork, waiting, type LiveJob } from '@/design/askWork'
 import { useBusy } from '@/design/busy'
 import { failure, tap } from '@/design/haptics'
@@ -20,6 +25,7 @@ import { fadeIn, onPhone, rise } from '@/design/motion'
 import { alpha, usePalette } from '@/design/theme'
 import { AskCard } from '@/design/ui/AskCard'
 import { AskComposer } from '@/design/ui/AskComposer'
+import { openCited, QuotedEntries } from '@/design/ui/CiteChip'
 import { Answer, PROSE, Question } from '@/design/ui/AskText'
 import { LiveWork, WorkFold, Working } from '@/design/ui/AskWork'
 import { Empty } from '@/design/ui/List'
@@ -42,7 +48,15 @@ function Problem({ text }: { text: string }) {
 
 function Turn({ item, conversationId }: { item: Item; conversationId: string | null }) {
   const { message: m, live } = item
-  if (m.role === 'user') return <Animated.View entering={m.id < 0 ? onPhone(rise(0, 8)) : undefined}><Question text={m.text} faded={m.id < 0} /></Animated.View>
+  if (m.role === 'user') {
+    const cited = (m.cited ?? []).map(citeFrom).filter((c): c is Cite => c !== null)
+    return (
+      <Animated.View entering={m.id < 0 ? onPhone(rise(0, 8)) : undefined} style={{ gap: 6 }}>
+        <QuotedEntries cites={cited} onOpen={openCited} />
+        <Question text={m.text} faded={m.id < 0} />
+      </Animated.View>
+    )
+  }
   const running = live?.status === 'running'
   return (
     <Animated.View entering={live ? onPhone(fadeIn()) : undefined} style={{ gap: 8 }}>
@@ -60,29 +74,51 @@ function Turn({ item, conversationId }: { item: Item; conversationId: string | n
   )
 }
 
-/** The new-question page: what Ask does and four questions to start from, in the middle of the space. */
-function Start({ onPick }: { onPick: (q: string) => void }) {
+/** The new-question page: what Ask does and four questions to start from, in the middle of the space. With entries
+ *  attached: questions about them, and the conversation looked at last to continue instead. */
+function Start({ onPick, cited = 0, recent, onContinue }: {
+  onPick: (q: string) => void; cited?: number; recent?: { id: string; title: string } | null; onContinue?: () => void
+}) {
   const p = usePalette()
+  const starters = cited ? citeStarters(cited) : STARTERS
+  const symbols = cited === 1 ? ['magnifyingglass', 'tag', 'repeat'] as const : cited ? ['magnifyingglass', 'sum', 'tag'] as const : STARTER_SYMBOLS
   return (
     <Animated.View entering={rise(60)} style={{ flex: 1, justifyContent: 'center', gap: 8, paddingVertical: 24 }}>
       <View style={{ width: 48, height: 48, borderRadius: 15, borderCurve: 'continuous', alignSelf: 'center', alignItems: 'center',
         justifyContent: 'center', backgroundColor: alpha(p.tint, 0.14), marginBottom: 8 }}>
         <SF name="sparkles" size={24} color={p.tint} weight="medium" />
       </View>
-      <Txt v="title3" center>Ask About Your Money</Txt>
-      <Txt tone="label2" center style={[PROSE, { paddingHorizontal: 16 }]}>Answers come from your ledger. If something should change, Ask suggests it and you decide.</Txt>
+      <Txt v="title3" center>{cited === 1 ? 'Ask About This Entry' : cited ? `Ask About ${cited} Entries` : 'Ask About Your Money'}</Txt>
+      <Txt tone="label2" center style={[PROSE, { paddingHorizontal: 16 }]}>
+        {cited ? `Ask reads what the bank sent for ${cited === 1 ? 'it' : 'them'}, too. If something should change, Ask suggests it and you decide.`
+          : 'Answers come from your ledger. If something should change, Ask suggests it and you decide.'}
+      </Txt>
       <View style={{ gap: 8, marginTop: 20 }}>
-        {STARTERS.map((q, i) => (
+        {starters.map((q, i) => (
           <Animated.View key={q} entering={rise(140 + i * 50, 8)}>
             <Press onPress={() => onPick(q)} accessibilityLabel={`Ask: ${q}`}
               style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14,
                 borderCurve: 'continuous', backgroundColor: p.card }}>
-              <SF name={STARTER_SYMBOLS[i]} size={16} color={p.tint} />
+              <SF name={symbols[i]} size={16} color={p.tint} />
               <Txt numberOfLines={1} style={[PROSE, { flex: 1 }]}>{q}</Txt>
               <SF name="arrow.up" size={13} color={p.label3} weight="semibold" />
             </Press>
           </Animated.View>
         ))}
+        {recent && onContinue ? (
+          <Animated.View entering={rise(140 + starters.length * 50, 8)}>
+            <Press onPress={onContinue} accessibilityLabel={`Add to the conversation ${recent.title}`}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14,
+                borderCurve: 'continuous', borderWidth: 1, borderColor: p.separator }}>
+              <SF name="arrow.uturn.backward" size={16} color={p.tint} />
+              <View style={{ flex: 1 }}>
+                <Txt v="footnote" tone="label2">Add to Conversation</Txt>
+                <Txt numberOfLines={1} style={PROSE}>{recent.title || 'Question'}</Txt>
+              </View>
+              <SF name="chevron.right" size={13} color={p.label3} weight="semibold" />
+            </Press>
+          </Animated.View>
+        ) : null}
       </View>
     </Animated.View>
   )
@@ -90,8 +126,11 @@ function Start({ onPick }: { onPick: (q: string) => void }) {
 
 export default function AskChat() {
   const p = usePalette()
-  const params = useLocalSearchParams<{ id: string; q?: string }>()
+  const params = useLocalSearchParams<{ id: string; q?: string; cite?: string }>()
   const [cid, setCid] = useState<string | null>(params.id && params.id !== 'new' ? params.id : null)
+  // Entries handed over by "Ask about this", taken once; on a new question, the conversation to continue instead.
+  const [cites, setCites] = useState<Cite[]>(() => (params.cite ? takeHandoff() : []))
+  const [recent] = useState(() => (params.cite && !cid ? recentConversation() : null))
   const conv = useQuery({ queryKey: ['ask', 'conversation', cid], queryFn: () => api.assistant.conversation(cid!), enabled: !!cid, retry: false })
   const status = useQuery({ queryKey: ASK_STATUS, queryFn: api.assistant.status, staleTime: 30_000, retry: false })
   const [job, setJob] = useState<LiveJob | null>(null)
@@ -102,6 +141,14 @@ export default function AskChat() {
   const scroll = useRef<ScrollView>(null)
   const follow = useRef(true)
   const messages = conv.data?.messages ?? []
+
+  // Remembered as the conversation looked at last (a citation offers to continue it), as of leaving it.
+  const seenTitle = conv.data?.title
+  useEffect(() => {
+    if (!cid || seenTitle === undefined) return
+    sawConversation(cid, seenTitle)
+    return () => sawConversation(cid, seenTitle)
+  }, [cid, seenTitle])
 
   // Reopened while its answer is still being written: carry on drawing it, with the work log so far.
   const running = conv.data?.job
@@ -136,12 +183,15 @@ export default function AskChat() {
     const message = text.trim()
     if (!message || live?.status === 'running') return
     tap()
+    const attached = cites
     setProblem(null)
     setDraft('')
+    setCites([])
     follow.current = true
-    setSent({ id: -Date.now(), role: 'user', text: message, error: null, created_at: '', proposals: [] })
+    setSent({ id: -Date.now(), role: 'user', text: message, error: null, created_at: '', proposals: [],
+      cited: attached.map((c) => ({ id: c.id, date: c.date, what: c.what, amount: c.amount, type: c.type ?? 'Spending', category: c.category ?? '', from: null, to: null })) })
     try {
-      const r = await api.assistant.chat(message, cid)
+      const r = await api.assistant.chat(message, cid, attached.map((c) => c.id))
       setSent(r.message)
       if (!cid) {
         setCid(r.conversation_id)
@@ -153,10 +203,18 @@ export default function AskChat() {
       failure()
       setSent(null)
       setDraft(message)
+      setCites(attached)
       setProblem(askFailure(e).text)
     }
   })
   const stop = () => { if (live) api.assistant.stop(live.id).catch(() => {}) }
+  // Carries the entries over to the conversation looked at last, in place of this new question.
+  const carryOn = () => {
+    if (!recent) return
+    tap()
+    handOff(cites)
+    router.replace({ pathname: '/ask/[id]', params: { id: recent.id, cite: '1' } })
+  }
 
   // A question picked from the list's suggestions goes straight away.
   const asked = useRef(false)
@@ -181,12 +239,13 @@ export default function AskChat() {
         onContentSizeChange={() => { if (follow.current) scroll.current?.scrollToEnd({ animated: true }) }}>
         {gone ? <Empty symbol="bubble.left.and.text.bubble.right" title="Conversation Deleted" />
           : notReady ? <Empty symbol="bubble.left.and.text.bubble.right" title="Ask Isn’t Set Up" body={status.data?.reason ?? undefined} />
-          : !items.length && !cid ? <Start onPick={send} />
+          : !items.length && !cid ? <Start onPick={send} cited={cites.length} recent={cites.length ? recent : null} onContinue={carryOn} />
           : items.map((i) => <Turn key={i.key} item={i} conversationId={cid} />)}
         {problem ? <Problem text={problem} /> : null}
       </ScrollView>
       <AskComposer value={draft} onChange={setDraft} onSend={() => send(draft)} onStop={stop}
-        running={live?.status === 'running'} disabled={!!notReady || gone} />
+        running={live?.status === 'running'} disabled={!!notReady || gone} placeholder={citePlaceholder(cites.length)}
+        cites={cites} onRemoveCite={(id) => setCites((cs) => cs.filter((c) => c.id !== id))} onOpenCite={openCited} />
     </View>
   )
 }
