@@ -116,6 +116,7 @@ rows; `count` is the full number waiting.
   transfer, income for a charge) is 422 "answer this one in the app".
 - `same_for_all` (optional, default false): also give the merchant's past entries (the row's `same_for_all.count`)
   this name and category. More than 200 is refused (422) before anything is written.
+- `dry_run` (optional, default false) and `expect_hash` (optional): see "Dry run" below.
 - `lent_to` (optional): the money was lent. An owes-me account's exact name (any case) or id, one of
   `owes_me_accounts`. Then `name` is optional (default: what the ledger usually calls lending into that account),
   `category` is optional and must be the lending category if given, and `same_for_all` must be false. Only for money
@@ -144,8 +145,26 @@ Response (200):
 
 With `lent_to`, the response also carries `"lent_to": "<account name>"`.
 
+**Dry run** (4.9.2). `"dry_run": true` with the same fields runs every check an answer runs (under the same lock,
+after the same pairing pass as `GET /api/connector/checkin`) and writes nothing else: no entry, no rename, no action.
+It counts toward the 600 requests an hour but not toward the 60 answers an hour.
+
+```json
+{"dry_run": true, "row_id": 813, "name": "Golden Canyon Saloon", "category": "Gas",
+ "entry_ids": [3977, 3990], "count": 2, "plan_hash": "<64 hex digits>"}
+```
+
+- `entry_ids`: exactly the past entries "same for all" would rename (empty without `same_for_all`); `count` is
+  their number.
+- `plan_hash`: SHA-256 over the bank row (id and amount), the entry the answer would add (name, category, and for
+  `lent_to` its accounts) and the sorted `entry_ids`.
+- `expect_hash` (optional, on a real answer, never with `dry_run`): a dry run's `plan_hash`. When the answer's plan
+  hashes differently now (another answer, the row changed, a past entry was added, removed or moved off the
+  merchant), the answer is **409** and nothing is written. The connector service previews "same for all" with a
+  dry run and confirms with `expect_hash`, so the owner approves the exact set of entries that changes.
+
 Errors: 404 no such row (or no bank sync); 409 the row isn't waiting (already answered, skipped, pending, or its
-account isn't tracked); 422 bad input, unknown category, an entry the category can't take (a transfer needs both
+account isn't tracked), or `expect_hash` doesn't match; 422 bad input, unknown category, an entry the category can't take (a transfer needs both
 accounts: answer those in the app), or "same for all" over 200 or refused by the category's rules (nothing is
 written then), or a category that doesn't fit the row's direction; 429 over 60 answers in the last hour (an answer
 whose bank side failed still counts); 503 when the entry was saved but the bank's commit failed (see below).

@@ -2,6 +2,7 @@
 days. Also where the limits are counted, so they hold across restarts: answers (60 an hour, from the actions) and
 every connector request (600 an hour, `connector_hits`: one timestamp per request, kept an hour, nothing else)."""
 from __future__ import annotations
+import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -80,3 +81,10 @@ def find(con, action_id: Optional[str]) -> Optional[dict]:
 
 def undone(con, action_id: str) -> None:
     con.execute("UPDATE connector_actions SET undone_at=? WHERE id=?", (_iso(_now()), action_id))
+
+
+def plan_hash(row_id: int, over: dict, ids: list[int], amount: int) -> str:
+    """What an answer would do, as a hash: the bank row (and its amount), the entry's fields and the exact past
+    entries "same for all" would change. A dry run returns it; a real answer with `expect_hash` must match it."""
+    plan = {"row_id": row_id, "amount": amount, "entry": over, "same_for_all_ids": sorted(set(ids))}
+    return hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

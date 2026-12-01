@@ -133,12 +133,14 @@ def _loan(con, st, item, r, name: Optional[str], ref: Any, lent_ref: Any) -> dic
             "to_id": acct.id}
 
 
-def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, lent_ref: Any = None) -> dict:
+def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, lent_ref: Any = None,
+            dry_run: bool = False, expect: Optional[str] = None) -> dict:
     with bank.settling:  # the check-in's own lock: a sync or a tap can't add this row meanwhile
-        log.purge(con)
-        if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
-            raise HTTPException(429, {"errors": ["That's the limit of 60 answers an hour. Try again later."]},
-                                headers={"Retry-After": "600"})
+        if not dry_run:  # a dry run writes nothing and isn't an answer: only the request limit counts it
+            log.purge(con)
+            if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
+                raise HTTPException(429, {"errors": ["That's the limit of 60 answers an hour. Try again later."]},
+                                    headers={"Retry-After": "600"})
         st, items = read.waiting(b, con)
         item = next((x for x in items if x["id"] == bid), None)
         if item is None:
@@ -168,6 +170,13 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
                                                      f"stops at {SAME_MAX}. Use the app for this one."]})
             if ids:
                 names.check(st, ids, name, cat.id)  # the checks apply makes, before anything is written
+        plan = log.plan_hash(bid, {**over, "category_id": over.get("category_id", cat.id if lent_ref is None else None)},
+                             ids, item["amount"])
+        if dry_run:
+            return _dry(st, bid, over, ids, plan, cat if lent_ref is None else None)
+        if expect is not None and expect != plan:
+            raise HTTPException(409, {"errors": ["That answer would now change something else than its dry run said "
+                                                 "(the row or its past entries changed). Run the dry run again."]})
         try:  # one ledger transaction (entry, renames, action), then one bank transaction (the row's pairing)
             tid = api_bank._accept(b, service.load(con), r, over)
             made = _full(con, [tid])[0]
@@ -200,6 +209,13 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
     return out
 
 
+def _dry(st, bid: int, over: dict, ids: list[int], plan: str, cat) -> dict:
+    """What an answer would do, without doing it: the past entries "same for all" would change, by id."""
+    c = cat or st.cat.get(over.get("category_id"))
+    return {"dry_run": True, "row_id": bid, "name": over["what"], "category": c.name if c else None,
+            "entry_ids": sorted(set(ids)), "count": len(set(ids)), "plan_hash": plan}
+
+
 def _linked(b, tid: int) -> list[int]:
     return [r[0] for r in b.execute("SELECT id FROM txns WHERE txn_id=? AND status='linked' ORDER BY id", (tid,))]
 
@@ -221,7 +237,14 @@ def _after(b, con, aid: str, state: dict) -> None:
 
 @router.post("/checkin/{row_id}/answer")
 def answer(row_id: int, b: Body, con: Con):
-    _only(b, {"name", "category", "same_for_all", "lent_to"})
+    _only(b, {"name", "category", "same_for_all", "lent_to", "dry_run", "expect_hash"})
+    dry = b.get("dry_run", False)
+    if not isinstance(dry, bool):
+        bad("dry_run is true or false.")
+    expect = b.get("expect_hash")
+    if expect is not None and (dry or not isinstance(expect, str) or len(expect) != 64
+                               or not all(ch in "0123456789abcdef" for ch in expect)):
+        bad("expect_hash is the plan_hash of a dry run (64 hex digits), sent without dry_run.")
     lent = b.get("lent_to")
     name = _str(b.get("name"), "name", NAME_MAX, required=lent is None)
     same_all = b.get("same_for_all", False)
@@ -235,7 +258,7 @@ def answer(row_id: int, b: Body, con: Con):
         raise HTTPException(404, {"errors": ["No such row."]})
     bcon = _bank()
     try:
-        return _answer(bcon, con, row_id, name, b.get("category"), same_all, lent)
+        return _answer(bcon, con, row_id, name, b.get("category"), same_all, lent, dry, expect)
     finally:
         bcon.close()
 
