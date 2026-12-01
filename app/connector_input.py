@@ -9,26 +9,9 @@ from fastapi import Depends, HTTPException, Request
 from . import connector_log as log
 from .api import Con
 from .inputs import bad
+from .untrusted_text import BLANKS, REFUSED, ZWJ, emoji_selector, selector  # noqa: F401 (re-exported)
 
 MAX_BODY = 8 * 1024
-# Control, format (bidi marks, zero-width characters), private-use, surrogate and unassigned code points, and the
-# line/paragraph separators: none of them belongs in a name, and most are invisible.
-REFUSED = {"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"}
-ZWJ = "‍"
-# Characters that show as nothing (or a blank) but aren't whitespace: the Braille blank and the Hangul fillers.
-BLANKS = {"\u115f", "\u1160", "\u2800", "\u3164", "\uffa0"}
-
-
-def selector(ch: str) -> bool:
-    """A variation selector (U+FE00-FE0F, or the supplementary U+E0100-E01EF)."""
-    return 0xFE00 <= ord(ch) <= 0xFE0F or 0xE0100 <= ord(ch) <= 0xE01EF
-
-
-def emoji_selector(v: str, i: int) -> bool:
-    """U+FE00-FE0F right after a symbol (an emoji's text or picture style) is the one place a selector belongs."""
-    return 0xFE00 <= ord(v[i]) <= 0xFE0F and i > 0 and unicodedata.category(v[i - 1]) == "So"
-
-
 async def _json(request: Request) -> dict:
     """A small JSON object, read with a hard cap (bodies carry text, so it's never in a URL or an access log)."""
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":

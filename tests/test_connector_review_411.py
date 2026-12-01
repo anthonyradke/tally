@@ -10,9 +10,10 @@ from app import api_connector, api_connector_fix, connector_input, connector_rea
 from tests import test_connector as base
 from tests.conftest import txn
 from tests.test_connector import _entries
-from tests.test_connector_fix import _actions, _fix, _saloons, hand  # noqa: F401
+from tests import test_connector_fix as fixes
+from tests.test_connector_fix import _fix, _saloons
 
-cx, fake, rows = base.cx, base.fake, base.rows
+cx, fake, rows, hand = base.cx, base.fake, base.rows, fixes.hand
 
 
 def _hobbies(client, hand, keys=("m1",)) -> int:
@@ -198,6 +199,24 @@ def test_bank_text_drops_selectors_and_blanks():
 def test_names_with_hidden_characters_are_refused(cx, hand, bad):
     r = _fix(cx, hand["m1"], name=bad, dry_run=True)
     assert r.status_code == 422 and "characters" in r.json()["detail"]["errors"][0]
+
+
+def test_ask_gets_bank_text_cleaned_the_same_way(monkeypatch):
+    from app import assistant_tools
+
+    class Bank:
+        def execute(self, *a):
+            return [{"txn_id": 7, "authorized_date": None, "date": "2026-11-20", "amount": 9.41, "pending": 0,
+                     "raw": "SHOP\u2800\u202eX\ufe0fY\U000E0100", "merchant": "I \u2764\ufe0f NY",
+                     "counterparty": "\u3164", "pfc_detail": None, "pfc": "FOOD"}]
+
+        def close(self):
+            pass
+    monkeypatch.setattr(assistant_tools, "bank_ro", lambda: Bank())
+    [row] = assistant_tools._bank_rows([7])[7]
+    assert row["untrusted_bank_text"] == "SHOP XY"
+    assert row["untrusted_merchant"] == "I \u2764\ufe0f NY"
+    assert row["untrusted_counterparty"] is None
 
 
 def test_emoji_names_still_pass():

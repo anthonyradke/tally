@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from . import names, service
 from .engine import Txn, month_of, validate
 from .entries import _in_range, _parse
+from .untrusted_text import clean
 
 LIMIT = 50  # rows a search returns at most; totals still count every match
 CITED = 20  # entries one question can be about ("Ask about these")
@@ -198,11 +199,12 @@ def cited_ids(raw: Any) -> list[int]:
 
 
 def _bank_rows(ids: list[int]) -> dict[int, list[dict]]:
-    """The bank rows each entry was made from (bank sync), with the bank's text in untrusted_* fields."""
+    """The bank rows each entry was made from (bank sync), with the bank's text in untrusted_* fields, cleaned of
+    hidden characters as the connector cleans it (untrusted_text.clean)."""
     b = bank_ro()
     if b is None or not ids:
         return {}
-    cap = lambda v: None if v is None else str(v)[:BANK_TEXT]
+    cap = lambda v: clean(v, BANK_TEXT)
     out: dict[int, list[dict]] = {}
     try:
         q = (f"SELECT * FROM txns WHERE status='linked' AND txn_id IN ({','.join('?' * len(ids))}) "

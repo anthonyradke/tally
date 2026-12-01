@@ -16,7 +16,8 @@ Fixed
 - A connector preview can be applied once: the backend refuses a plan hash that was already used, and the same
   change after an Undo hashes differently, so an old preview can't apply it again.
 - Text from the bank loses invisible blanks (Hangul fillers, the Braille blank) and stray variation selectors, and
-  names sent by the connector with them are refused. An emoji keeps its style.
+  names sent by the connector with them are refused. An emoji keeps its style. Ask's read of attached entries
+  cleans the bank's text the same way (it used to pass it on as sent).
 - A fix's dry run no longer leaves out the entry asked about without saying so: when it already has the new name
   and category, the dry run flags it and lists the merchant's other entries.
 - A real fix holds the ledger's write lock from its checks to its writes, so nothing can change in between.
