@@ -1,7 +1,8 @@
-"""Ask: the in-app assistant. Each question runs the Claude Code CLI in print mode as a subprocess, signed in with
-the owner's subscription through its own environment (CLAUDE_CODE_OAUTH_TOKEN, CLAUDE_CONFIG_DIR); Tally never
-reads or handles that sign-in itself. The model gets no built-in tools: its only tools are the read-only ledger
-tools of assistant_mcp.py. Changes it suggests come back as proposals the app shows as cards (assistant_store.py).
+"""Ask: the in-app assistant. Each question runs the model's official command-line client in print mode as a
+subprocess, signed in with the owner's subscription through its own environment (an OAuth token variable and a
+config folder, below); Tally never reads or handles that sign-in itself. The model gets no built-in tools: its only
+tools are the read-only ledger tools of assistant_mcp.py. Changes it suggests come back as proposals the app shows
+as cards (assistant_store.py).
 
 The app can't read a streamed body, so a question is a job: POST starts it, GET polls the text so far. One job runs
 at a time. A job stops when it runs past TIMEOUT or when nobody has polled it for IDLE seconds (the app was closed).

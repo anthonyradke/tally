@@ -17,6 +17,14 @@ For layout work without a phone, `npx expo start --web --port 8082` plus `node s
 build and the API from one origin on `http://127.0.0.1:8090`. `API_PORT=8001` points it at a backend running on a
 copy of the database.
 
+## Ask on a server
+
+Ask runs the model's CLI (`TALLY_ASSISTANT_BIN`, default `~/.local/bin/claude`; `TALLY_ASSISTANT_MODEL`;
+`TALLY_ASSISTANT_TIMEOUT`, 180 s). It needs a sign-in in its environment: `CLAUDE_CODE_OAUTH_TOKEN` from
+`claude setup-token`, and `CLAUDE_CONFIG_DIR` pointing at a writable folder (for example under `data/`), where the
+CLI keeps its sessions. Without them `/api/assistant/status` says why and the app shows it; nothing else changes.
+The tests never run the CLI: they replay `tests/fixtures/assistant_stream.jsonl`, a recorded stream on demo data.
+
 ## Checks
 
 These run on every push to `main` (`.github/workflows/check.yml`) and should pass before a commit:

@@ -52,6 +52,9 @@ The repo has two halves:
   with the brand's color.
 - Adding by hand, for cash and money between people, uses a keypad, and entries made offline wait on the phone and
   send themselves later, exactly once.
+- Ask, a chat sheet on Summary, answers questions about the ledger in plain words ("what did I spend on dining in
+  November", "why is this month higher") from read-only tools over the same figures the app shows. Changes it
+  suggests (renames, recategorizing, a merchant's name everywhere, a new entry) arrive as cards with Apply and Undo.
 - Face ID lock, a blurred app-switcher cover, and a choice of app icons.
 
 ## Requirements
@@ -113,6 +116,14 @@ at the entry it became, and every sync re-checks those pointers, so the ledger c
 drifting apart. The webhook route skips the API login and proves itself instead: the URL carries a secret, and each
 message must carry Plaid's ES256 signature over its exact body, under five minutes old.
 
+### Ask
+
+Each question runs a language-model command-line client on the server (`TALLY_ASSISTANT_BIN`, signed in with the
+owner's own subscription through its environment) with every built-in tool turned off. Its only tools come from
+`app/assistant_mcp.py`, a small MCP server that opens the ledger read-only. `propose_change` checks a change with the
+same code as the route that would make it and returns it as a card; applying the card goes through that route. The
+app polls the answer while it's written, since React Native's `fetch` can't read a streamed body.
+
 ### The app
 
 The app is built with Expo Router, one file per screen. Pending entries live in a persisted outbox keyed by a
@@ -146,6 +157,7 @@ On a phone with Expo Go and Tailscale on, open `exp://<server's Tailscale IP>:80
 | `app/bank_names.py`, `app/bank_unclear.py` | Merchant names from bank text, and the rows the check-in asks about |
 | `app/names.py`, `app/cleanup.py`, `app/api_names.py` | Renaming a merchant everywhere, and the Cleanup suggestions |
 | `app/api_setup.py` | First-time setup from connected banks |
+| `app/assistant*.py`, `app/api_assistant.py` | Ask: the CLI runner, read-only ledger tools, conversations and cards |
 | `app/logos.py`, `app/api_logos.py` | Logos, brand colors and card faces |
 | `app/main.py` | App setup and CSV export |
 | `tests/` | Backend tests, each against a throwaway database |
@@ -168,6 +180,7 @@ Design notes are in `ios/DESIGN.md`, development notes in `docs/development.md` 
   doesn't come back.
 - Plaid checks most banks one to four times a day, so a purchase can take hours to appear even with the webhook.
 - Investment and loan accounts take their balances from the bank but not their transactions.
+- Ask needs the model's CLI installed and signed in on the server, and answers one question at a time.
 
 ## License
 

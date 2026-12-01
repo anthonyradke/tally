@@ -56,3 +56,14 @@ a drawn checkmark. Haptics mark taps (light), commits (success) and refusals (th
 - Press and hold an entry for a preview and a menu.
 - Charts that page read on press and hold (as Health's do); a quick swipe pages.
 - Holding delete on the keypad keeps deleting, faster the longer it's held.
+
+## Ask
+- A sheet like Settings, opened from the speech-bubbles button on Summary: the conversations newest first (swipe
+  left to delete, with Undo), New Question, and a few questions to start from.
+- The chat reads like Messages: the question in a tint bubble on the right, the answer as plain text on the
+  background (simple markdown: bold, lists), never a bubble. While it's being written, three dots pulse in turn with
+  what it's looking up ("Searching entries"); the text appears as it comes.
+- A change Ask suggests is a card under the answer: what it does, how many entries, a few of them, and one Apply.
+  Applied, the card says so with Undo, and a notice offers Undo too. Nothing changes until Apply.
+- The input bar sits on the keyboard; send turns into stop while an answer is being written. Offline it says Ask
+  needs a connection: questions are never queued.
