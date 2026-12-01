@@ -8,6 +8,31 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.9.0 (2026-12-01)
+Added
+- A connector API (`/api/connector/*`) for a separate service on the same machine, so an assistant can ask about the
+  bank rows waiting in the check-in and record the answers: the rows with Tally's guess and similar past entries, an
+  answer (name, category, and optionally the same for the merchant's past entries), Undo, search, a month's figures,
+  balances and categories. Contract: `docs/connector-api.md`.
+- Its own credential (`TALLY_CONNECTOR_TOKEN`): accepted only on those routes, only from this machine and never
+  through Tailscale Serve; the app's token doesn't work there and it doesn't work anywhere else. Without it set the
+  routes don't exist.
+- Answers go through the check-in's own Add and "Same for all past ones", and Undo through the check-in's own Undo,
+  only for the connector's own answers and only while nothing has changed them. At most 60 answers an hour, at most
+  200 past entries per answer, Undo for 30 days.
+- Read-only updates for the connector: recurring charges with their next date, renewals coming up, price changes,
+  unusually large charges and categories running ahead of their usual month, and the bank connections' status.
+- Money owed: what each "(owes me)" account holds with its recent lending and repayments, and check-in answers that
+  record money sent to a person as lent to one of those accounts, the same way the ledger already records lending.
+  Only existing accounts; new people are added in the app.
+- Expected monthly payments: a short list kept on the server (set with `python -m app.expected_payments`), each with
+  a due day, and whether this month's has been seen.
+- An events file (`data/events.json`) for the alert feed: a repayment recorded on an owes-me account, an expected
+  monthly payment not seen by its day. No amounts or names in it beyond account and payment labels.
+- The app sends its version and a per-build id with its requests, and the server keeps which builds it has seen
+  (`data/app-seen.json`), for reminders when the phone needs a new build. This ships with the next phone build;
+  builds already on the phone don't send it.
+
 ## 4.8.0 (2026-12-01)
 Changed
 - Ask shows what it's doing while it answers: each lookup appears as a row as it starts ("Searching entries ·
