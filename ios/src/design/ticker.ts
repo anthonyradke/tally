@@ -192,3 +192,12 @@ export function clock(): number {
   'worklet'
   return Date.now()
 }
+
+/** The ticker as you've set it up (Edit Ticker): in your order, without the items you left out, with your symbols. */
+export function customTicker(items: TickerItem[], order: readonly string[], names: Record<string, string>, hidden: readonly string[]): TickerItem[] {
+  const at = new Map(order.map((k, i) => [k, i]))
+  return items.map((t, i) => ({ t, i, s: at.get(t.key) }))
+    .sort((a, z) => (a.s ?? Infinity) - (z.s ?? Infinity) || a.i - z.i).map((x) => x.t)
+    .filter((t) => !hidden.includes(t.key))
+    .map((t) => (names[t.key]?.trim() ? { ...t, symbol: names[t.key].trim() } : t))
+}

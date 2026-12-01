@@ -6,18 +6,18 @@
 // Where the title bar ends is measured from the page itself (where its big title lands at rest), not taken from
 // React Navigation's header height: that differed from the inset iOS actually gives the page, by a different amount on
 // each tab, so the ticker sat low over the title and then jumped once the page scrolled.
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native'
 import { router, Stack, useFocusEffect } from 'expo-router'
 import Animated, { makeMutable, useAnimatedReaction, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 import type { Account } from '@/lib/api'
 import { pastMonths, useLedger } from '../ledger'
-import { usePrefs } from '../prefs'
+import { TICKER_SPEEDS, usePrefs } from '../prefs'
 import { space, usePalette } from '../theme'
-import { tickerItems } from '../ticker'
+import { customTicker, tickerItems } from '../ticker'
 import { deckOf } from '../wallet'
-import { Ticker, TICKER_HEIGHT } from './Ticker'
+import { Ticker, TICKER_HEIGHT, TICKER_RATE } from './Ticker'
 import { Txt } from './Txt'
 
 /** The buttons every tab has. Buttons sit directly in the toolbar: anything wrapped is dropped in Release builds. */
@@ -38,8 +38,8 @@ const BAR = makeMutable(-1)
 const LISTED = ['investment', 'loan'] as const
 const openAccount = (id: number) => router.push({ pathname: '/account/[id]', params: { id: String(id) } })
 
-/** The ticker's items: net worth, then the accounts in the order Accounts shows them. */
-export function useTickerItems() {
+/** Every item the ticker can show: net worth, then the accounts in the order Accounts shows them. */
+export function useTickerBase() {
   const L = useLedger()
   const saved = usePrefs((s) => s.wallet)
   return useMemo(() => {
@@ -54,6 +54,17 @@ export function useTickerItems() {
     return tickerItems(order, list, now, before)
   }, [L.b, L.today, L.month, saved])
 }
+
+/** The ticker as you've set it up: your order, your symbols, without what you left out (Edit Ticker). */
+export function useTickerItems() {
+  const base = useTickerBase()
+  const order = usePrefs((s) => s.tickerOrder)
+  const names = usePrefs((s) => s.tickerNames)
+  const hidden = usePrefs((s) => s.tickerHidden)
+  return useMemo(() => customTicker(base, order, names, hidden), [base, order, names, hidden])
+}
+
+const editTicker = () => router.push('/ticker')
 
 /** A tab's scrolling: hand `onScroll` to its scroll view (an Animated one), `title` to its PageTitle, and render
  *  `header`, which shows the title small in the bar once the big one has scrolled away. `y`: how far the page has
@@ -100,11 +111,13 @@ export function TickerBar({ scroll }: { scroll: { pull: SharedValue<number> } })
   const p = usePalette()
   const items = useTickerItems()
   const { pull } = scroll
+  const speed = usePrefs((s) => s.tickerSpeed)
+  useEffect(() => { TICKER_RATE.set(TICKER_SPEEDS[speed] ?? 1) }, [speed])
   const place = useAnimatedStyle(() => ({ opacity: BAR.get() < 0 ? 0 : 1, transform: [{ translateY: Math.max(0, BAR.get()) + GAP + pull.get() }] }))
   if (!items.length) return null
   return (
     <Animated.View pointerEvents="box-none" style={[{ position: 'absolute', top: 0, left: space.l, right: space.l }, place]}>
-      <Ticker items={items} onOpen={openAccount}
+      <Ticker items={items} onOpen={openAccount} onEdit={editTicker}
         style={{ borderRadius: TICKER_HEIGHT / 2, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderTopWidth: StyleSheet.hairlineWidth,
           borderBottomWidth: StyleSheet.hairlineWidth, borderColor: p.separator, height: TICKER_HEIGHT }} />
     </Animated.View>

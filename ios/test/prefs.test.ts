@@ -25,3 +25,13 @@ test('the wallet: bank accounts behind cards, biggest nearest the front, unless 
   assert.deepEqual(deckOf(list, at, []).map((a) => a.id), [3, 1, 2])
   assert.deepEqual(deckOf(list, at, [2, 3]).map((a) => a.id), [2, 3, 1])
 })
+
+test('the ticker in your order, with your symbols, without what you left out', async () => {
+  const { customTicker } = await import('@/design/ticker')
+  const { symbolOf } = await import('@/design/prefs')
+  const item = (key: string, symbol: string) => ({ key, id: key === 'net' ? null : Number(key), symbol, name: symbol, balance: 0, change: 0, pct: null, mood: 'flat' as const })
+  const base = [item('net', 'NET'), item('1', 'CHASE'), item('2', 'AMEX'), item('3', 'ROTH')]
+  const out = customTicker(base, ['2', 'net'], { 1: 'CHK' }, ['3'])
+  assert.deepEqual(out.map((t) => t.symbol), ['AMEX', 'NET', 'CHK'])
+  assert.equal(symbolOf(' my chk 1! '), 'MYCHK1')
+})

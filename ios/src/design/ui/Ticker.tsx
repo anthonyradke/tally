@@ -4,7 +4,8 @@
 // follows a sideways drag, coasts out of a flick and picks up speed again a moment after letting go. A tap opens the
 // account. It stands still while the screen is covered or the app is away, and with Reduce Motion or VoiceOver it's
 // an ordinary row to scroll by hand. Every tab shows the same strip in the same place, and they share one position,
-// so switching tabs never makes it jump.
+// so switching tabs never makes it jump. Holding it opens Edit Ticker: the order, the symbols, what's shown and the
+// pace (prefs.ts).
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccessibilityInfo, AppState, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { useIsFocused } from 'expo-router'
@@ -13,6 +14,7 @@ import Animated, { cancelAnimation, Easing, makeMutable, useAnimatedStyle, useFr
 import { scheduleOnRN } from 'react-native-worklets'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { tick } from '../haptics'
+import { usePrefs } from '../prefs'
 import { usePalette, type Palette } from '../theme'
 import { balanceText, clock, copiesFor, FLING_FRICTION, FLING_MAX, itemAt, itemLabel, moveText, pctText, RESUME_DELAY_MS, RESUME_RAMP_MS, stripLabel, TICKER_SPEED, wrap, type TickerItem } from '../ticker'
 import { Txt } from './Txt'
@@ -29,9 +31,11 @@ const shared = {
   starts: makeMutable<number[]>([]),
   moved: makeMutable(0), // when the finger last moved, so a flick held still before letting go doesn't coast
 }
+/** The pace you chose (Edit Ticker), as a multiple of TICKER_SPEED. */
+export const TICKER_RATE = makeMutable(1)
 
-/** `onOpen`: an account's item was tapped (net worth has no page of its own, so it isn't). */
-export const Ticker = memo(function Ticker({ items, onOpen, style }: { items: TickerItem[]; onOpen: (id: number) => void; style?: StyleProp<ViewStyle> }) {
+/** `onOpen`: an account's item was tapped (net worth has no page of its own, so it isn't). `onEdit`: it was held. */
+export const Ticker = memo(function Ticker({ items, onOpen, onEdit, style }: { items: TickerItem[]; onOpen: (id: number) => void; onEdit?: () => void; style?: StyleProp<ViewStyle> }) {
   const p = usePalette()
   const still = useStill()
   const focused = useIsFocused()
@@ -42,6 +46,7 @@ export const Ticker = memo(function Ticker({ items, onOpen, style }: { items: Ti
     tick()
     onOpen(id)
   }, [items, onOpen])
+  const edit = useCallback(() => { if (onEdit) { tick(); onEdit() } }, [onEdit])
   if (!items.length) return null
   const hair = StyleSheet.hairlineWidth
   return (
@@ -50,21 +55,21 @@ export const Ticker = memo(function Ticker({ items, onOpen, style }: { items: Ti
       {still ? (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: FADE / 2 }}>
           {items.map((t, i) => (
-            <Pressable key={t.key} onPress={() => open(i)} disabled={t.id === null}
+            <Pressable key={t.key} onPress={() => open(i)} onLongPress={edit} disabled={t.id === null && !onEdit}
               accessibilityRole={t.id === null ? 'text' : 'button'} accessibilityLabel={itemLabel(t)}>
               {({ pressed }) => <Item t={t} p={p} last={i === items.length - 1} dim={pressed} />}
             </Pressable>
           ))}
         </ScrollView>
       ) : (
-        <Moving items={items} p={p} running={focused && awake} open={open} />
+        <Moving items={items} p={p} running={focused && awake} open={open} edit={edit} />
       )}
       <Fades color={p.card} />
     </View>
   )
 })
 
-function Moving({ items, p, running, open }: { items: TickerItem[]; p: Palette; running: boolean; open: (i: number) => void }) {
+function Moving({ items, p, running, open, edit }: { items: TickerItem[]; p: Palette; running: boolean; open: (i: number) => void; edit: () => void }) {
   const [runW, setRunW] = useState(0)
   const [band, setBand] = useState(0)
   const { offset, w, speed, fling, starts, moved } = shared
@@ -73,7 +78,7 @@ function Moving({ items, p, running, open }: { items: TickerItem[]; p: Palette; 
   const frame = useFrameCallback((f) => {
     const dt = Math.min(f.timeSincePreviousFrame ?? 16, 64) / 1000
     const left = fling.get()
-    const v = left - TICKER_SPEED * speed.get()
+    const v = left - TICKER_SPEED * TICKER_RATE.get() * speed.get()
     if (v !== 0) offset.set(wrap(offset.get() + v * dt, w.get()))
     if (left !== 0) fling.set(Math.abs(left) < 2 ? 0 : left * Math.exp(-FLING_FRICTION * dt))
   }, false)
@@ -94,8 +99,9 @@ function Moving({ items, p, running, open }: { items: TickerItem[]; p: Palette; 
       const i = itemAt(e.x, offset.get(), starts.get(), w.get())
       if (i >= 0) scheduleOnRN(open, i)
     })
-    return Gesture.Race(pan, tap)
-  }, [open, offset, w, speed, fling, starts, moved])
+    const hold = Gesture.LongPress().minDuration(450).maxDistance(10).onStart(() => { scheduleOnRN(edit) })
+    return Gesture.Race(pan, hold, tap)
+  }, [open, edit, offset, w, speed, fling, starts, moved])
 
   const slide = useAnimatedStyle(() => ({ transform: [{ translateX: offset.get() }] }))
   const onRun = useCallback((e: LayoutChangeEvent) => {
@@ -147,14 +153,16 @@ const hairline = 1 / PixelRatio.get()
 
 /** Symbol, balance, the move: "CHASE  $8,358  ▲ $120 1.5%", then the hairline that parts it from the next. */
 function Item({ t, p, last, dim }: { t: TickerItem; p: Palette; last?: boolean; dim?: boolean }) {
+  const showMove = usePrefs((s) => s.tickerMove)
+  const showPct = usePrefs((s) => s.tickerPct)
   const color = t.mood === 'good' ? p.green : t.mood === 'bad' ? p.red : p.label3
-  const pct = pctText(t.pct)
+  const pct = showPct ? pctText(t.pct) : null
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', height: HEIGHT, opacity: dim ? 0.5 : 1 }}>
       <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, paddingHorizontal: 12 }}>
         <Txt v="caption" weight="700" numberOfLines={1}>{t.symbol}</Txt>
         <Txt v="footnote" weight="600" tone="label" num numberOfLines={1}>{balanceText(t.balance)}</Txt>
-        <Txt v="caption" weight="600" num numberOfLines={1} color={color}>{moveText(t.change)}</Txt>
+        {showMove && <Txt v="caption" weight="600" num numberOfLines={1} color={color}>{moveText(t.change)}</Txt>}
         {pct && <Txt v="caption" weight="500" num numberOfLines={1} color={color}>{pct}</Txt>}
       </View>
       {!last && <View style={{ width: hairline, height: 14, backgroundColor: p.separator }} />}

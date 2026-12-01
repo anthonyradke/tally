@@ -5,7 +5,7 @@ import { useRef, useState } from 'react'
 import { TextInput, View } from 'react-native'
 import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated'
 import { onPhone } from '../motion'
-import { radius, space, type as styles, usePalette } from '../theme'
+import { space, type as styles, usePalette } from '../theme'
 import { Press } from './Press'
 import { SF } from './SF'
 import { Txt } from './Txt'
@@ -18,7 +18,7 @@ export function SearchField({ value, onChange, placeholder = 'Search' }: { value
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.m }}>
       <Animated.View layout={onPhone(LinearTransition.duration(220))}
-        style={{ flex: 1, height: 38, borderRadius: radius.field, borderCurve: 'continuous', backgroundColor: p.fill3, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 6 }}>
+        style={{ flex: 1, height: 38, borderRadius: 19, borderCurve: 'continuous', backgroundColor: p.fill3, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 6 }}>
         <SF name="magnifyingglass" size={16} color={p.label2} />
         <TextInput ref={input} value={value} onChangeText={onChange} placeholder={placeholder} placeholderTextColor={p.label2}
           onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} returnKeyType="search" autoCapitalize="none" autoCorrect={false}

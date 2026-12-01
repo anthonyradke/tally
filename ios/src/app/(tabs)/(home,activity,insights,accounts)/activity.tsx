@@ -181,9 +181,7 @@ export default function Activity() {
         <Switcher key={KEYS.join()} options={filters} initial={want} onChange={choose} />
       </View>
       <AccountChips accounts={shownAccounts} on={accts} onChange={setAccts} onEdit={edit} />
-      <View style={{ paddingHorizontal: space.l, paddingTop: space.s }}>
-        {line ? <Txt v="subhead" tone="label2">{line}</Txt> : null}
-      </View>
+      {line ? <Txt v="subhead" tone="label2" style={{ paddingHorizontal: space.l, paddingTop: space.s }}>{line}</Txt> : null}
       <View>{stage}</View>
     </View>
   )

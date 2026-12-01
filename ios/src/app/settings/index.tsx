@@ -69,6 +69,8 @@ export default function Settings() {
         )}
         <Row leading={<Tile symbol="paintpalette.fill" color={p.tint} size={30} />} title="Theme" value={theme.name} chevron
           onPress={() => router.push('/settings/theme')} />
+        <Row leading={<Tile symbol="chart.line.uptrend.xyaxis" color={p.green} size={30} />} title="Ticker" chevron
+          onPress={() => router.push('/ticker')} />
         {canChangeIcon && (
           <Row leading={<Tile symbol="app.fill" color={p.indigo} size={30} />} title="App Icon" value={iconLabel(icon)} chevron
             onPress={() => router.push('/settings/icon')} />

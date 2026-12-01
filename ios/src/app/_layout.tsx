@@ -77,6 +77,7 @@ function Screens({ locked }: { locked: boolean }) {
         <Stack.Screen name="ask" options={{ presentation: 'modal', ...sheet }} />
         <Stack.Screen name="welcome" options={{ presentation: 'fullScreenModal', gestureEnabled: false, ...sheet }} />
         <Stack.Screen name="activity-filters" options={{ presentation: 'modal', headerShown: true, ...sheet }} />
+        <Stack.Screen name="ticker" options={{ presentation: 'modal', headerShown: true, ...sheet }} />
         <Stack.Screen name="story" options={{ presentation: 'fullScreenModal', animation: 'fade', contentStyle: { backgroundColor: '#000000' } }} />
       </Stack>
     </View>

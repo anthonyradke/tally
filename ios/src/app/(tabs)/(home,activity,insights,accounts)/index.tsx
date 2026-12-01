@@ -3,7 +3,7 @@
 // day by day, the week day by day), what just happened, and anything from the bank.
 import { useMemo, useState } from 'react'
 import { RefreshControl, View } from 'react-native'
-import Animated from 'react-native-reanimated'
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
 import { router } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
@@ -14,6 +14,7 @@ import { formatCents } from '@/lib/money'
 import { useRefresh } from '@/design/feed'
 import { useLedger } from '@/design/ledger'
 import { categoryLook } from '@/design/look'
+import { onPhone, SETTLE } from '@/design/motion'
 import { space, usePalette } from '@/design/theme'
 import { fetchFrom, hasEarlier, paceLines, PERIODS, ringsOf, spanOf, spanPace, spanTitle, type Period } from '@/design/period'
 import { addMonths, monthCompare, weekDays } from '@/design/trends'
@@ -105,15 +106,19 @@ export default function Summary() {
         ) : (
           <>
             {gate.note}
+            {/* The bank's card comes in softly and the cards under it glide down to make room, rather than the page
+                jumping when the bank answers a moment after it opens. */}
             {bank && (waiting > 0 || added > 0) && (
+              <Animated.View entering={onPhone(FadeIn.duration(320).delay(80))} exiting={onPhone(FadeOut.duration(200))}>
               <Card>
                 <Row leading={<Tile symbol={waiting ? 'tray.full.fill' : 'checkmark'} color={waiting ? p.tint : p.green} />}
                   title="From Your Bank" chevron onPress={() => router.push('/check-in')}
                   subtitle={[waiting ? `${waiting} to review` : '', added ? `${added} added` : ''].filter(Boolean).join(' · ')} />
               </Card>
+              </Animated.View>
             )}
 
-            <View style={{ gap: space.m }}>
+            <Animated.View layout={onPhone(SETTLE)} style={{ gap: space.m }}>
               <Segmented options={PERIODS} value={period} onChange={choosePeriod} />
               <Card pad style={{ gap: space.l, paddingTop: space.l, paddingBottom: space.xl }}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
@@ -137,8 +142,9 @@ export default function Summary() {
                   <WatchButton month={shown.start} going={offset === 0} />
                 )}
               </Card>
-            </View>
+            </Animated.View>
 
+            <Animated.View layout={onPhone(SETTLE)}>
             <Pager remember="tally.summaryPage" labels={['This Month', 'This Week']} pages={[
               <Card key="month" pad style={{ flex: 1 }}>
                 <MonthCompareChart data={compare} spent={spent} />
@@ -154,10 +160,13 @@ export default function Summary() {
                 </View>
               </Card>,
             ]} />
+            </Animated.View>
 
+            <Animated.View layout={onPhone(SETTLE)}>
             <Section title="Latest" action={{ label: 'See All', onPress: () => router.navigate('/(tabs)/(activity)/activity') }} inset={70}>
               {(latest.data?.items ?? []).map((t) => <TxnRow key={t.id} t={t} showDate />)}
             </Section>
+            </Animated.View>
             {latest.data && !latest.data.items.length && <Empty symbol="list.bullet.rectangle" title="No Transactions Yet" />}
           </>
         ))}

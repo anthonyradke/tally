@@ -1,6 +1,7 @@
 // How you've arranged things on this phone (kept here, like the theme, not on the server): the order of the cards in
 // Accounts' wallet, and Activity's filters, the type switcher's order and names and the account chips' order, names
-// and which ones show. `arrange` puts a list in a saved order; anything new keeps its own place at the end.
+// and which ones show, and the ticker: its order, the symbols you gave, what's left out, what each item shows and how
+// fast it runs. `arrange` puts a list in a saved order; anything new keeps its own place at the end.
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { create } from 'zustand'
 
@@ -14,10 +15,23 @@ export interface Prefs {
   chips: number[]
   chipNames: Record<string, string>
   chipsHidden: number[]
+  /** The ticker's items by key ('net' or an account id), your symbols for them, the ones left out, whether each
+   *  shows the month's change and its percent, and its pace. */
+  tickerOrder: string[]
+  tickerNames: Record<string, string>
+  tickerHidden: string[]
+  tickerMove: boolean
+  tickerPct: boolean
+  tickerSpeed: TickerSpeed
 }
 
+export type TickerSpeed = 'slow' | 'normal' | 'fast'
+export const TICKER_SPEEDS: Record<TickerSpeed, number> = { slow: 0.55, normal: 1, fast: 1.7 }
+
 const KEY = 'tally.prefs'
-const EMPTY: Prefs = { wallet: [], types: [], typeNames: {}, chips: [], chipNames: {}, chipsHidden: [] }
+const EMPTY: Prefs = { wallet: [], types: [], typeNames: {}, chips: [], chipNames: {}, chipsHidden: [],
+  tickerOrder: [], tickerNames: {}, tickerHidden: [], tickerMove: true, tickerPct: true, tickerSpeed: 'normal' }
+export const TICKER_DEFAULTS: Partial<Prefs> = { tickerOrder: [], tickerNames: {}, tickerHidden: [], tickerMove: true, tickerPct: true, tickerSpeed: 'normal' }
 
 export const usePrefs = create<Prefs & { set: (p: Partial<Prefs>) => void }>((set, get) => ({
   ...EMPTY,
@@ -52,3 +66,6 @@ export function moved<T>(list: readonly T[], from: number, to: number): T[] {
 
 /** A name you gave, or the default; an empty name is no name. */
 export const named = (names: Record<string, string>, key: string | number, fallback: string) => names[String(key)]?.trim() || fallback
+
+/** A ticker symbol as you typed it: capitals, letters and digits, at most six. */
+export const symbolOf = (typed: string) => typed.toUpperCase().replace(/[^A-Z0-9&.]/g, '').slice(0, 6)
