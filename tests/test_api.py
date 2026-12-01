@@ -29,12 +29,12 @@ def test_validation_and_meta(client):
 
     r = client.post("/api/transactions", json={"date": "2026-09-02", "what": "Costco", "category_id": groc["id"],
                                                "from_id": card["id"], "to_id": None, "amount": 12.34,
-                                               "note": "bulk run", "tags": ["#Camping", "lex"]})
+                                               "note": "bulk run", "tags": ["#Camping", "pat"]})
     assert r.status_code == 201
     t = r.json()
-    assert t["amount"] == 1234 and t["tags"] == ["camping", "lex"] and t["note"] == "bulk run"
+    assert t["amount"] == 1234 and t["tags"] == ["camping", "pat"] and t["note"] == "bulk run"
     assert client.get("/api/transactions?q=camping").json()["total"] == 1
-    assert client.get("/api/transactions?tag=lex").json()["total"] == 1
+    assert client.get("/api/transactions?tag=pat").json()["total"] == 1
     assert client.get("/api/transactions?q=12.34").json()["total"] == 1
 
 

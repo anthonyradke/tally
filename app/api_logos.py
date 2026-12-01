@@ -132,6 +132,15 @@ def _carry_hidden(con, kind: str, ident: str, account: Optional[int]) -> None:
             logos.hide(kind, ident)
 
 
+def _people(con) -> set[str]:
+    """The names of people money is lent to: the words of every "(owes me)" account's name, apart from that phrase.
+    A name made of them alone ("Pat", "Pat payback") is a person, never looked up as a website."""
+    out: set[str] = set()
+    for (n,) in con.execute("SELECT name FROM accounts WHERE lower(name) LIKE '%owes me%'"):
+        out.update(logos.norm(re.sub(r"(?i)\(?\s*owes me\s*\)?", " ", n)).split())
+    return out
+
+
 def _sources(con, name: Optional[str], account: Optional[int], item: Optional[int]):
     """Where to look, as a function: logos.resolve only calls it when the cache has no answer, so a cached logo no
     longer reads the bank's tables first."""
@@ -139,7 +148,12 @@ def _sources(con, name: Optional[str], account: Optional[int], item: Optional[in
         return lambda: _item_sources(item)
     if account is not None:
         return lambda: _account_sources(con, account)
-    return lambda: _bank_sources(con, name or "") + [("domain", d) for d in logos.domains_for(name or "")]
+
+    def by_name():
+        words = logos.norm(name or "").split()
+        person = bool(words) and all(w in _people(con) or w in logos.GENERIC for w in words)
+        return _bank_sources(con, name or "") + ([] if person else [("domain", d) for d in logos.domains_for(name or "")])
+    return by_name
 
 
 @router.get("")

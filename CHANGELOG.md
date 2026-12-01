@@ -8,6 +8,11 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## Unreleased
+Fixed
+- A name that belongs to someone you lend to (the name of a "(owes me)" account) is never looked up as a company's
+  logo. The logo word list used to carry one such name by hand.
+
 ## 4.10.0 (2026-12-01)
 Added
 - Themes are back from 3.x on the new design: Classic (Apple's own look) and seven colored themes (Aurora, Sunset,

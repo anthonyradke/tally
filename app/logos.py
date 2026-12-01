@@ -38,7 +38,7 @@ rent paycheck payroll salary income interest dividend transfer payment payments 
 atm fee fees tax taxes tip tips gift gifts groceries grocery gas fuel charging dinner lunch breakfast coffee drinks
 parking toll tolls utilities utility bill bills insurance mortgage loan loans savings saving checking credit debit
 card home phone internet water sewer trash electric power haircut doctor dentist vet pharmacy medicine misc other
-mom dad lex reimbursement repayment paid back owed lent borrowed allowance bonus contract freelance liquor store
+mom dad reimbursement repayment paid back owed lent borrowed allowance bonus contract freelance liquor store
 mobile dining out online to autopay pmt eleven
 """.split())
 # The name a ledger or a bank uses, where the brand's site isn't simply the name with ".com".
@@ -110,7 +110,7 @@ def domains_for(name: str) -> list[str]:
     if len(words) > 1 and words[-1] in ("usa", "us"):  # "Spotify USA", "AMZN Mktp US"
         words = words[:-1]
     n = " ".join(words)
-    for w in WALLETS:  # "Venmo to Lex", "Zelle from Jon": the logo is the wallet's
+    for w in WALLETS:  # "Venmo to Pat", "Zelle from Jon": the logo is the wallet's
         if n == w or n.startswith(w + " "):
             return [DOMAINS.get(w, _slug(w) + ".com")]
     if n in DOMAINS:

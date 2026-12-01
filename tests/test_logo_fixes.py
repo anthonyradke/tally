@@ -197,3 +197,15 @@ def test_an_oversized_upload_is_refused_before_it_is_read(client, world, monkeyp
     assert r.status_code == 413 and r.json()["detail"]["errors"]
     r = client.put(f"/api/accounts/{world['card']}/art", files={"file": ("c.jpg", big, "image/jpeg")})
     assert r.status_code == 413
+
+
+def test_a_person_lent_to_is_never_looked_up_as_a_website(client, world, monkeypatch):
+    from app import api_logos, db
+    client.post("/api/accounts", json={"name": "Pat (owes me)", "kind": "cash"})
+    con = db.connect()
+    try:
+        assert api_logos._people(con) == {"pat"}
+        assert api_logos._sources(con, "Pat", None, None)() == []
+        assert ("domain", "patagonia.com") in api_logos._sources(con, "Patagonia", None, None)()
+    finally:
+        con.close()

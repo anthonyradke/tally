@@ -100,7 +100,7 @@ def test_left_out_accounts_are_not_tracked(fresh):
 
 def test_domains_for_names():
     assert logos.domains_for("Costco (groceries)") == ["costco.com"]
-    assert logos.domains_for("Venmo to Lex") == ["venmo.com"]
+    assert logos.domains_for("Venmo to Pat") == ["venmo.com"]
     assert logos.domains_for("Paycheck") == []
     assert logos.domains_for("Gas") == []
     assert logos.domains_for("Tesla Insurance") == ["teslainsurance.com", "tesla.com"]
