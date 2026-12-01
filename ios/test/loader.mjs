@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = new URL('../', import.meta.url)
 const STUBS = {
   '@react-native-async-storage/async-storage': 'storage.mjs',
+  'expo-constants': 'constants.mjs',
   'expo-haptics': 'noop.mjs',
   'expo-local-authentication': 'local-auth.mjs',
   'expo-secure-store': 'secure-store.mjs',

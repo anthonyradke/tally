@@ -4,6 +4,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import * as SecureStore from 'expo-secure-store'
 import { create } from 'zustand'
+import { buildHeaders } from './build'
 
 const KEY = 'tally.server'
 const TOKEN_KEY = 'tally.token'
@@ -58,10 +59,10 @@ export function cleanServer(url: string): string {
 export const getServer = () => useServer.getState().url
 export const defaultServer = () => DEFAULT
 
-/** The Authorization header for a request, or none before a token is saved. */
+/** The Authorization header for a request (none before a token is saved), with the build's version and id. */
 export const authHeaders = (): Record<string, string> => {
   const t = useServer.getState().token
-  return t ? { Authorization: `Bearer ${t}` } : {}
+  return t ? { ...buildHeaders(), Authorization: `Bearer ${t}` } : buildHeaders()
 }
 
 /** Load the address and token before the first request. Tally Lab, a second server while bank sync was tried

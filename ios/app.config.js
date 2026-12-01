@@ -10,4 +10,13 @@ const alternates = fs.readdirSync(path.join(__dirname, 'assets/app-icons'))
   .sort()
   .map((f) => ({ name: pascal(f.replace('.png', '')), ios: `./assets/app-icons/${f}` }));
 
-module.exports = ({ config }) => ({ ...config, plugins: [...config.plugins, ['expo-alternate-app-icons', alternates]] });
+// A new id for every build (the UTC time it was made), sent with each request so the server can tell which build is on
+// the phone (src/lib/build.ts). expo-constants reads this config into a Release build while Xcode builds it, so every
+// build gets its own.
+const buildId = process.env.TALLY_BUILD_ID || new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+
+module.exports = ({ config }) => ({
+  ...config,
+  extra: { ...config.extra, buildId },
+  plugins: [...config.plugins, ['expo-alternate-app-icons', alternates]],
+});
