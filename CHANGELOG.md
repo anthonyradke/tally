@@ -8,7 +8,7 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
-## Unreleased
+## 4.9.1 (2026-12-01)
 Fixed
 - Adding a bank no longer connects a bank a second time. Plaid Link offers a returning user the banks they signed in
   to before, and signing in to one again made a second connection whose accounts and transactions arrived as copies
@@ -16,6 +16,25 @@ Fixed
   institution and the accounts' last four digits) before using it. A repeat is not exchanged at all; a bank added
   one at a time that turns out to be a repeat is removed at Plaid again. Another login at the same bank with
   different accounts is still connected. Settings > Banks says which banks were already connected.
+- Phone builds are recorded only for requests let in by the app's own token. Requests to the bank webhook path,
+  which is reachable without the token, could write fake builds into `app-seen.json` and push out the real ones. At
+  most five new builds are taken an hour, the file is written off the request loop, and a damaged file is read
+  field by field instead of failing.
+- The connector's search matches only entry names, categories, accounts and amounts. Notes and tags no longer take
+  part, so its totals can't reveal what they contain, and a tag shortcut is refused.
+- Connector requests are limited to 600 an hour, all routes together.
+- Text sent through the connector is normalized and refused when it holds control, formatting, bidirectional,
+  zero-width, private-use or unassigned characters (a joiner inside an emoji is still allowed).
+- A connector answer must use a category that fits the bank row's direction: spending, saving or a loan payment for
+  money out; income or a refund for money in. Anything else is answered in the app.
+- A connector answer or undo is now saved in one transaction per database, after every check has passed. A failure
+  partway through leaves nothing half done; if only the bank side fails, the answer is logged and still counts
+  toward the hourly limit.
+- The connector credential is refused outside the connector whatever the case of `Bearer`.
+- The server's access log no longer records query strings, such as search text and merchant names.
+- The connector contract now states that an answer can trigger the same follow-up pass as the app's Add (adding
+  other sure rows, adjusting starting balances on a bank-kept ledger) and that Undo doesn't reverse it, and how to
+  generate the connector token.
 
 ## 4.9.0 (2026-12-01)
 Added
