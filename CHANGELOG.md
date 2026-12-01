@@ -8,6 +8,17 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.7.0 (2026-12-01)
+Added
+- Ask: a chat with your ledger, from the speech-bubbles button on Summary. Ask questions in plain words ("what did I
+  spend on dining in November", "why is this month higher", "find all the Costco entries") and get short answers
+  that cite the entries by date, name and amount. Answers appear as they're written, with what it's looking up.
+- When a change would help, Ask suggests it as a card instead of making it: renaming or recategorizing entries,
+  giving every entry from a merchant one name, or adding an entry. Apply makes the change with the same checks as
+  editing it yourself, and Undo puts it back.
+- Conversations are kept, newest first; swipe one left to delete it, with Undo. Offline, Ask says it needs a
+  connection instead of queueing the question.
+
 ## 4.6.0 (2026-11-30)
 Added
 - The check-in asks about bank rows it can't file safely instead of adding them: Venmo, Zelle, Cash App and PayPal
