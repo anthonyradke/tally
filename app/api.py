@@ -3,13 +3,14 @@ Amounts are integer cents on the wire except request bodies, which carry dollars
 Companion routers: api_ops (reconcile, month end), api_admin (settings CRUD), api_recurring, api_files (receipts).
 Every route takes `con: Con`, a connection that lives exactly as long as the request (db.session)."""
 from __future__ import annotations
+import os
 import sqlite3
 import uuid
 from dataclasses import replace
 from datetime import date
 from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from . import bulk as bulk_edit, db, recurring, search, service
+from . import bank, bulk as bulk_edit, db, recurring, search, service
 from .engine import validate
 from .entries import META_COLS, _client_id, _full, _in_range, _landed, _parse, _remove, _sent, _txn, _write
 from .inputs import bad, body, day, ids as id_list, money, opt_id, tag_set, whole
@@ -131,12 +132,24 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
     if s.text:
         # Every word has to match somewhere, not necessarily in the same field: "trader groceries" finds Trader
         # Joe's in Groceries. Rows whose amount is the number typed come first.
+        # Besides its own words: what kind of entry it is, its accounts' banks and kinds, and (for the app's search,
+        # not the connector's) the bank's own text for the row it came from.
         ws, kept = search.words(s.text), []
-        for t in items:
+        said = _bank_words() if notes else {}
+
+        def names_of(t) -> list[str]:
             m = meta.get(t.id, {})
-            names = [t.what, *((m.get("note") or "", m.get("tags") or "") if notes else ()), st.cat[t.category_id].name]
-            names += [st.acct[a].name for a in (t.from_id, t.to_id) if a in st.acct]
-            if level := search.match(ws, names, t.amount):
+            out = [t.what, *((m.get("note") or "", m.get("tags") or "") if notes else ()), st.cat[t.category_id].name,
+                   search.kind_words(st.cat[t.category_id].type, t.amount), said.get(t.id or 0, "")]
+            for a in (t.from_id, t.to_id):
+                if a in st.acct:
+                    acc = st.acct[a]
+                    out += [acc.name, acc.bank or "", search.KIND_WORDS.get(acc.kind, "")]
+            return out
+        rows = [(t, names_of(t)) for t in items]
+        guess = search.unmatched(ws, [(n, t.amount) for t, n in rows])
+        for t, names in rows:
+            if level := search.match(ws, names, t.amount, guess):
                 kept.append(t)
                 if level == search.EXACT:
                     exact.add(t.id)
@@ -177,6 +190,25 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
     return {"total": len(items), "sum": sum(t.amount for t in items), "by_type": by_type,
             "exact": sum(t.id in exact for t in items),
             "items": [_txn(t, meta.get(t.id)) for t in items[offset:offset + limit]]}
+
+
+def _bank_words() -> dict[int, str]:
+    """The bank's text (raw line, merchant, counterparty) for every entry a bank row became; nothing without bank
+    sync (the bank's database is never created just to search it)."""
+    path = os.environ.get("TALLY_BANK_DB", "data/bank.db")
+    if not os.path.exists(path):
+        return {}
+    try:
+        b = bank.connect(path)
+    except Exception:  # noqa: BLE001
+        return {}
+    try:
+        out: dict[int, str] = {}
+        for r in b.execute("SELECT txn_id, raw, merchant, counterparty FROM txns WHERE txn_id IS NOT NULL"):
+            out[r[0]] = " ".join(x for x in (out.get(r[0]), r[1], r[2], r[3]) if x)
+        return out
+    finally:
+        b.close()
 
 
 # ---------- write (helpers in entries.py) ----------

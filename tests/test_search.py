@@ -95,3 +95,33 @@ def test_search_exact_means_to_the_cent_and_punctuation_alone_matches_as_typed(c
     # Punctuation on its own matches where it's written, not every entry.
     assert names("&") == ["A&W"]
     assert names("$") == [] and names("...") == [] and names("-") == []
+
+
+def test_search_finds_entries_by_kind_bank_text_and_near_misses(client, world):
+    from app import bank
+    between = client.post("/api/categories", json={"name": "Between Accounts", "type": "Transfer"}).json()["id"]
+    move = client.post("/api/transactions", json=txn(world, "move", what="Online move", category_id=between)).json()["id"]
+    client.post("/api/transactions", json=txn(world, "save", what="Roth contribution"))
+    client.post("/api/transactions", json=txn(world, what="Chipotle", amount=12))
+    client.post("/api/transactions", json=txn(world, what="Chipotle", amount=-12))
+    client.post("/api/transactions", json=txn(world, what="Rest stop", amount=3))
+    rent = client.post("/api/transactions", json=txn(world, what="Rent", amount=1400)).json()["id"]
+    # The bank's own line for the rent, as Plaid sent it.
+    b = bank.connect()
+    b.execute("INSERT INTO items(item_id, access_token, institution) VALUES('i', 't', 'Juniper Bank')")
+    b.execute("INSERT INTO accounts(item_id, plaid_id, name) VALUES(1, 'a', 'Checking')")
+    b.execute("INSERT INTO txns(plaid_id, account_id, date, raw, merchant, amount, status, txn_id) "
+              "VALUES('p', 1, '2026-09-01', 'ACH DEBIT PARKVIEW PROPERTY MGMT', 'Parkview', 140000, 'linked', ?)", (rent,))
+    b.commit()
+    b.close()
+    whats = lambda q: sorted(t["what"] for t in client.get("/api/transactions", params={"q": q}).json()["items"])
+    # A transfer whatever its category is called, and saving and loan payments with it, as Activity's Transfers.
+    assert whats("transfer") == ["Online move", "Roth contribution"]
+    assert whats("transfers") == ["Online move", "Roth contribution"]  # a plural that matches nothing as typed
+    assert whats("trasnfer") == ["Online move", "Roth contribution"]   # a slip
+    assert whats("refund") == ["Chipotle"]
+    assert whats("chipolte") == ["Chipotle", "Chipotle"]
+    assert whats("parkview") == ["Rent"]  # the bank's text
+    # A word that matches as typed is never guessed at: "rent" isn't also "rest".
+    assert whats("rent") == ["Rent"]
+    assert move
