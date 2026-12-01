@@ -6,9 +6,9 @@
 // Where the title bar ends is measured from the page itself (where its big title lands at rest), not taken from
 // React Navigation's header height: that differed from the inset iOS actually gives the page, by a different amount on
 // each tab, so the ticker sat low over the title and then jumped once the page scrolled.
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native'
-import { router, Stack } from 'expo-router'
+import { router, Stack, useFocusEffect } from 'expo-router'
 import Animated, { makeMutable, useAnimatedReaction, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 import type { Account } from '@/lib/api'
@@ -32,8 +32,9 @@ export const TAB_TOOLBAR = (
 const GAP = 6
 /** What a tab's content leaves free above itself for the ticker. */
 export const TOP_SPACE = GAP + TICKER_HEIGHT + space.m
-/** The last title bar bottom any tab measured, so a tab opened for the first time puts its ticker there at once. */
-const LAST_BAR = makeMutable(-1)
+/** Where the title bar ends, in screen points (-1 until measured): the same on every tab, since they share one top,
+ *  so whichever tab reads it first places every tab's ticker. */
+const BAR = makeMutable(-1)
 const LISTED = ['investment', 'loan'] as const
 const openAccount = (id: number) => router.push({ pathname: '/account/[id]', params: { id: String(id) } })
 
@@ -55,45 +56,51 @@ export function useTickerItems() {
 }
 
 /** A tab's scrolling: hand `onScroll` to its scroll view (an Animated one), `title` to its PageTitle, and render
- *  `header`, which shows the title small in the bar once the big one has scrolled away. `options`: the screen's other
- *  header options (Activity's search), kept steady. `y`: how far the page has scrolled from rest. */
-export function useTabScroll(title: string, options?: object) {
-  const bar = useSharedValue(LAST_BAR.get()) // where the title bar ends, in screen points; -1 until measured
+ *  `header`, which shows the title small in the bar once the big one has scrolled away. `y`: how far the page has
+ *  scrolled from rest. `rest`: the scroll offset at rest. */
+export function useTabScroll(title: string) {
   const y = useSharedValue(0)
   const pull = useSharedValue(0)
-  const moved = useSharedValue(false)
+  const away = useSharedValue(false) // scrolled from rest, so the title isn't where the bar can be read from
   const [scrolled, setScrolled] = useState(false)
   const onScroll = useAnimatedScrollHandler((e) => {
-    if (bar.get() < 0) return
-    const down = e.contentOffset.y + bar.get() // at rest the offset is minus the inset iOS gives the page
-    moved.set(true)
+    if (BAR.get() < 0) return
+    const down = e.contentOffset.y + BAR.get() // at rest the offset is minus the inset iOS gives the page
+    away.set(Math.abs(down) > 0.5)
     y.set(down)
     pull.set(Math.max(0, -down))
   })
   useAnimatedReaction(() => y.get() > 44, (now, was) => { if (now !== was) scheduleOnRN(setScrolled, now) })
-  // Measured at rest only: twice, since iOS applies the page's inset a moment after the first layout.
-  const measure = useCallback((e: LayoutChangeEvent) => {
-    const view = e.currentTarget as unknown as View
-    const read = () => view.measureInWindow((_x, wy) => {
+  // Read where the title lands while the page is at rest. A tab iOS lays out before it's shown can't be read then, so
+  // it's read again whenever the tab comes into view.
+  const view = useRef<View | null>(null)
+  const read = useCallback(() => {
+    view.current?.measureInWindow((_x, wy) => {
       const b = wy - TOP_SPACE
-      if (moved.get() || b < 40) return
-      bar.set(b)
-      LAST_BAR.set(b)
+      if (!away.get() && b >= 40) BAR.set(b)
     })
+  }, [away])
+  const measure = useCallback((e: LayoutChangeEvent) => {
+    view.current = e.currentTarget as unknown as View
     requestAnimationFrame(() => requestAnimationFrame(read))
-    setTimeout(read, 400)
-  }, [bar, moved])
-  const header = useMemo(() => <Stack.Screen options={{ ...options, title: scrolled ? title : '' }} />, [options, scrolled, title])
-  return { onScroll, header, pull, y, bar, title: measure }
+    setTimeout(read, 400) // iOS applies the page's inset a moment after the first layout
+  }, [read])
+  useFocusEffect(useCallback(() => {
+    const id = setTimeout(read, 60)
+    return () => clearTimeout(id)
+  }, [read]))
+  const header = useMemo(() => <Stack.Screen options={{ title: scrolled ? title : '' }} />, [scrolled, title])
+  const rest = useCallback(() => -BAR.get(), [])
+  return { onScroll, header, pull, y, rest, title: measure }
 }
 
 /** The ticker, held under the title bar. Place it after the scroll view, so the scroll view is the screen's first
  *  view (the title bar follows the first one) and the ticker is drawn over the page. */
-export function TickerBar({ scroll }: { scroll: { bar: SharedValue<number>; pull: SharedValue<number> } }) {
+export function TickerBar({ scroll }: { scroll: { pull: SharedValue<number> } }) {
   const p = usePalette()
   const items = useTickerItems()
-  const { bar, pull } = scroll
-  const place = useAnimatedStyle(() => ({ opacity: bar.get() < 0 ? 0 : 1, transform: [{ translateY: Math.max(0, bar.get()) + GAP + pull.get() }] }))
+  const { pull } = scroll
+  const place = useAnimatedStyle(() => ({ opacity: BAR.get() < 0 ? 0 : 1, transform: [{ translateY: Math.max(0, BAR.get()) + GAP + pull.get() }] }))
   if (!items.length) return null
   return (
     <Animated.View pointerEvents="box-none" style={[{ position: 'absolute', top: 0, left: space.l, right: space.l }, place]}>

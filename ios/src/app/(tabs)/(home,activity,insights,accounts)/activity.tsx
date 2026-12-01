@@ -1,6 +1,6 @@
 // Activity: every entry, newest first, a day to a card, with what's still pending at the bank dimmed above them. The
 // Mail-style switcher narrows it to spending, income or moves between accounts (transfers, saving and loan payments);
-// the account chips under it narrow it to one or several accounts at a tap; the search field in the title bar finds
+// the account chips under it narrow it to one or several accounts at a tap; the search field under the title finds
 // anything by name, note or amount.
 //
 // Switching filters: the capsule moves at once on the UI thread (Switcher). The top of the list is a screenful
@@ -29,6 +29,7 @@ import { Empty } from '@/design/ui/List'
 import { named, usePrefs, arrange } from '@/design/prefs'
 import { Blocked, loadGate } from '@/design/ui/LoadState'
 import { DayHeader, Row, Screenful, Skeleton, type Day, type Swap } from '@/design/ui/Screenful'
+import { SearchField } from '@/design/ui/SearchField'
 import { Switcher, type SwitchOption } from '@/design/ui/Switcher'
 import { sideOf, splitHead, SWAP_MS } from '@/design/ui/switching'
 import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
@@ -118,21 +119,17 @@ export default function Activity() {
   const shown = useRef({ head, empty, q, faces })
   useLayoutEffect(() => { shown.current = { head, empty, q, faces } })
   const list = useRef<SectionList<Txn, Day>>(null)
-  const search = useMemo(() => ({
-    headerSearchBarOptions: { placeholder: 'Search', autoCapitalize: 'none' as const, placement: 'integratedButton' as const, allowToolbarIntegration: false,
-      onChangeText: (e: { nativeEvent: { text: string } }) => setTyped(e.nativeEvent.text), onCancelButtonPress: () => setTyped('') },
-  }), [])
-  const scroll = useTabScroll('Activity', search)
+  const scroll = useTabScroll('Activity')
 
   // A new screenful under the old one (hidden until the move starts), from the top of the list as Mail does.
   const begin = useCallback((f: Filter, side: number, kind: Face['kind']) => {
-    if (scroll.y.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: -scroll.bar.get(), animated: false })
+    if (scroll.y.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: scroll.rest(), animated: false })
     dir.set(side)
     setFaces((fs) => {
       const c = fs[fs.length - 1]
       return [{ ...c, days: c.kind === 'rows' ? shown.current.head : undefined, empty: shown.current.empty }, { gen: c.gen + 1, filter: f, kind }]
     })
-  }, [dir, scroll.y, scroll.bar])
+  }, [dir, scroll.y, scroll.rest])
   const finish = useCallback((gen: number) => setFaces((fs) => fs.filter((x) => x.gen >= gen)), [])
   // Once the new screenful is laid out and a frame has been drawn with it (hidden), both ride the move on the UI
   // thread, then the old one goes. Started any sooner, a slow first frame of the new rows ate the start of the move.
@@ -177,6 +174,7 @@ export default function Activity() {
     <View>
       <View style={{ paddingHorizontal: space.l, paddingTop: TOP_SPACE, paddingBottom: space.s, gap: space.m }}>
         <PageTitle at={scroll.title}>Activity</PageTitle>
+        <SearchField value={typed} onChange={setTyped} />
         {gate.note}
         {/* A new order starts the switcher afresh, on the filter you're on. */}
         <Switcher key={KEYS.join()} options={filters} initial={want} onChange={choose} />
