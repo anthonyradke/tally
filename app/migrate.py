@@ -3,7 +3,8 @@
 Nothing here changes how the engine reads rows: new transaction columns are metadata the engine ignores. The one
 engine input is `accounts.opened`, and an empty one (every account before 2026-10) means "since the start month".
 Split transactions are ordinary rows sharing a `split_group`; budgets/recurring/saved_views are new tables, and
-`name_dismissed` holds the Cleanup suggestions you dismissed (cleanup.py)."""
+`name_dismissed` holds the Cleanup suggestions you dismissed (cleanup.py). The `assistant_*` tables keep Ask's
+conversations, messages and the change cards it proposed (assistant_store.py)."""
 from __future__ import annotations
 import re
 import sqlite3
@@ -41,6 +42,17 @@ CREATE TABLE IF NOT EXISTS saved_views(
   sort INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS name_dismissed(
   id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS assistant_conversations(
+  id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', session TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT);
+CREATE TABLE IF NOT EXISTS assistant_messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL DEFAULT '', error TEXT,
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS assistant_proposals(
+  id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, message_id INTEGER NOT NULL, body TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'proposed', before TEXT, updated_at TEXT);
+CREATE INDEX IF NOT EXISTS assistant_msg_conv ON assistant_messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS tx_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS tx_split ON transactions(split_group);
 CREATE INDEX IF NOT EXISTS tx_recurring ON transactions(recurring_id);

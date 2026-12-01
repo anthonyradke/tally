@@ -88,17 +88,16 @@ def same(con, bcon, st, txn_id: int) -> dict:
     return {"ids": ids, "count": len(ids), "label": label(rows.get(txn_id, []), t.what)}
 
 
-def apply(con, raw_ids, what, category_id) -> dict:
-    """Give every entry in `raw_ids` the name `what` and/or the category `category_id`, in one transaction. Each row
-    is checked against the category's From/To rules first, like a bulk recategorize. Returns `before` (each row's
-    name and category as they were) for `revert`."""
+def check(st, raw_ids, what, category_id) -> tuple[list, Optional[str], object]:
+    """The entries `apply` would change, the new name and the new category, after the checks it makes: each row is
+    checked against the category's From/To rules, like a bulk recategorize. Writes nothing (the assistant's
+    proposals use it on a read-only connection)."""
     if not isinstance(raw_ids, list) or not raw_ids:
         bad("Pick some entries.")
     want = {whole(i, "id") for i in raw_ids[:5000]}
     name = text(what, "Name") if what is not None else None
     if what is not None and not name:
         bad("Type a name.")
-    st = service.load(con)
     c = st.cat.get(opt_id(category_id, "Category") or 0) if category_id not in (None, "") else None
     if category_id not in (None, "") and c is None:
         bad("Pick a category.")
@@ -112,6 +111,13 @@ def apply(con, raw_ids, what, category_id) -> dict:
         if errs:
             raise HTTPException(422, {"errors": [f"Can't move {'that entry' if len(rows) == 1 else 'these'} to "
                                                  f"{c.name} ({c.type}).", *errs]})
+    return rows, name, c
+
+
+def apply(con, raw_ids, what, category_id) -> dict:
+    """Give every entry in `raw_ids` the name `what` and/or the category `category_id`, in one transaction (checked
+    first by `check`). Returns `before` (each row's name and category as they were) for `revert`."""
+    rows, name, c = check(service.load(con), raw_ids, what, category_id)
     before = [{"id": t.id, "what": t.what, "category_id": t.category_id} for t in rows]
     for t in rows:
         con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?",
