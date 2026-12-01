@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from . import bank, bulk as bulk_edit, db, recurring, search, service
+from . import bank, bulk as bulk_edit, db, provenance, recurring, search, service
 from .engine import validate
 from .entries import META_COLS, _client_id, _full, _in_range, _landed, _parse, _remove, _sent, _txn, _write
 from .inputs import bad, body, day, ids as id_list, money, opt_id, tag_set, whole
@@ -221,6 +221,7 @@ def create_txn(b: Body, con: Con):
     t, meta = _parse(b)
     try:
         tid = _write(st, t, {**meta, "client_id": cid})
+        provenance.mark(con, [tid], provenance.OWNER)
     except sqlite3.IntegrityError:  # the same entry arrived twice at once and the other one won
         con.rollback()
         if cid and (done := _landed(con, cid)):
@@ -254,6 +255,7 @@ def create_split(b: Body, con: Con):
     try:
         ids = [_write(st, t, {**m, "split_group": group, "client_id": f"{cid}:{i}" if cid else None})
                for i, (t, m) in enumerate(lines)]
+        provenance.mark(con, ids, provenance.OWNER)
     except sqlite3.IntegrityError:  # the same split arrived twice at once and the other one won
         con.rollback()
         if cid and (done := _landed(con, f"{cid}:%")):
@@ -280,6 +282,7 @@ def update_txn(txn_id: int, b: Body, con: Con):
         raise HTTPException(404)
     t, meta = _parse(b, txn_id)
     _write(st, t, _sent(b, meta))
+    provenance.mark(con, [txn_id], provenance.OWNER)
     con.commit()
     return _full(con, [txn_id])[0]
 
@@ -373,6 +376,7 @@ def bulk(b: Body, con: Con):
             raise HTTPException(422, {"errors": [f"Can't move {'that entry' if len(rows) == 1 else 'these'} to "
                                                  f"{c.name} ({c.type}).", *errs]})
         con.execute(f"UPDATE transactions SET category_id=? WHERE id IN ({marks})", [c.id, *ids])
+        provenance.mark(con, [r["id"] for r in before], provenance.OWNER)
     elif b.get("action") == "tag":
         add = tag_set(b.get("tags"))
         if not add:

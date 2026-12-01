@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Iterable, Optional
 from fastapi import HTTPException
 
-from . import bank, service
+from . import bank, provenance, service
 from .bank_names import keys, weak
 from .engine import validate
 from .inputs import bad, opt_id, text, whole
@@ -128,6 +128,7 @@ def apply(con, raw_ids, what, category_id, commit: bool = True, identify: bool =
     for t in rows:
         con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?",
                     (name if name is not None else t.what, c.id if c is not None else t.category_id, t.id))
+    provenance.mark(con, [t.id for t in rows], provenance.OWNER)
     if commit:
         con.commit()
     return {"ok": True, "count": len(rows), "before": before}

@@ -14,7 +14,8 @@ How a row becomes an entry, best first:
      every entry you confirm or type yourself teaches it.
   3. A transfer: a row of the opposite sign and the same size on another connected account within a few days (a
      card payment shows on the checking account and on the card); see bank_moves. A merchant whose history is a
-     transfer looks for its other side first, so both sides become one entry.
+     transfer looks for its other side first, so both sides become one entry. Only an obvious pair (both rows say
+     it's a move) is filed by itself; the rest are asked about (bank_unclear).
   4. Plaid's own category, mapped onto yours by what your history did with it, else by name.
 """
 from __future__ import annotations
@@ -30,7 +31,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from . import plaid
-from .bank_moves import PAIR_DAYS, SURE_PFC, looks_like_move, pairs
+from .bank_moves import PAIR_DAYS, SURE_PFC, app, maybe, obvious, pairs
+from .bank_nameless import nameless
 from .bank_names import _generic, _title, clean, keys, name_for  # noqa: F401 - bank.clean, bank.keys, ... for callers
 from .engine import Txn, balances
 
@@ -570,6 +572,13 @@ def link(bcon, st) -> int:
         for t in sorted(entries.values(), key=lambda t: (t.date, t.id)):
             for a in {t.from_id, t.to_id} - {None}:
                 index.setdefault((a, abs(t.amount)), []).append(t)
+    connected = set(mapped.values())
+
+    def mine(r, t: Txn) -> bool:
+        """Text that names no one, or a payment app, never stands for a move between two connected accounts: money
+        from a person isn't the transfer from savings that happens to be the same size."""
+        return not (t.from_id in connected and t.to_id in connected and (app(r) or nameless(r)))
+
     n, done = 0, set()
     # Exact dates first, so a daily $4.50 coffee pairs with its own day. A transfer's two sides can post up to
     # PAIR_DAYS apart, so an entry with both accounts waits that long for its other side.
@@ -579,7 +588,7 @@ def link(bcon, st) -> int:
                 continue
             acct, day = mapped[r["account_id"]], _day(r)
             hit = next((t for t in index.get((acct, abs(r["amount"])), ())
-                        if (acct, t.id) not in taken and fits(t, acct, r["amount"])
+                        if (acct, t.id) not in taken and fits(t, acct, r["amount"]) and mine(r, t)
                         and abs((t.date - day).days) == gap and (gap <= WINDOW or (t.from_id and t.to_id))), None)
             if hit:
                 bcon.execute("UPDATE txns SET status='linked', txn_id=?, how='matched', decided_at=? WHERE id=?",
@@ -719,43 +728,68 @@ def shape(st, cat_id: Optional[int], acct: int, other: Optional[int], plaid_amou
     return other, acct, -plaid_amount
 
 
+def banks(bcon) -> dict[int, str]:
+    """bank account id -> its institution's name, for telling which bank a transfer's text names."""
+    return {r[0]: r[1] or "" for r in bcon.execute(
+        "SELECT a.id, i.institution FROM accounts a JOIN items i ON i.id=a.item_id")}
+
+
 def moves(bcon, st, mapped=None) -> dict:
     """Each waiting posted row -> the waiting row on the other side of the same move (bank_moves.pairs)."""
     mapped = mapped if mapped is not None else _mapped(bcon, st)
     rows = bcon.execute("SELECT * FROM txns WHERE status='new' AND pending=0 ORDER BY date, id").fetchall()
-    return pairs(rows, mapped, {a.id: a.kind for a in st.accounts})
+    return pairs(rows, mapped, {a.id: a.kind for a in st.accounts}, banks(bcon))
 
 
-def _move(st, r, pair, mapped, learned=None) -> Optional[Guess]:
+def taught(seen, st, row, other: int) -> bool:
+    """Your history files this row's text the same way every time (twice or more) as a move with ledger account
+    `other`: the text names that account as plainly as a bank's name would ("CROSS RIVER BANK" on savings is always
+    the transfer from the X Money card's bank)."""
+    for k in keys(row):
+        if c := seen.get(k):
+            total = sum(c.values())
+            (_, cat, acct), n = c.most_common(1)[0]
+            return (total >= 2 and n / total >= 0.8 and acct == other and cat in st.cat
+                    and st.cat[cat].type in MOVES)
+    return False
+
+
+def _move(st, r, pair, mapped, learned=None, inst=None, seen=None) -> Optional[Guess]:
     """The guess for one side of a move whose other side `pair` is waiting too. `learned`: (what, category, other
-    account, times) when your history files this merchant as a transfer."""
+    account, times) when your history files this merchant as a transfer. "likely" (filed by itself) only when the
+    pair is obvious (bank_moves.obvious, where text your history always files as this very move counts as saying
+    so); a pair that only matches by size is a "guess" the check-in asks about."""
     acct, other = mapped[r["account_id"]], mapped[pair["account_id"]]
     why = f"Matches {abs(r['amount']) / 100:,.2f} on {st.acct[other].name}"
     if learned and learned[2] == other and learned[1] in st.cat:
-        what, cat, sure = learned[0], learned[1], True
+        what, cat = learned[0], learned[1]
         why = f"Seen {learned[3]} time{'s' * (learned[3] > 1)} before as {what}; {why[0].lower()}{why[1:]}"
     else:
         cat = _transfer_category(st, acct, other)
         if cat is None:
             return None
-        what, sure = st.cat[cat].name, looks_like_move(r) and looks_like_move(pair)
+        what = st.cat[cat].name
+    told = {x["id"] for x, y in ((r, other), (pair, acct)) if taught(seen or {}, st, x, y)}
+    sure = obvious(r, pair, inst, told)
     f, t, amt = shape(st, cat, acct, other, r["amount"])
     return Guess(what, cat, f, t, amt, "likely" if sure else "guess", "transfer", why, pair["id"])
 
 
 def guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, ctx=None) -> Guess:
     """The entry a waiting row most likely is, marked unclear where Tally should ask (bank_unclear). `ctx`: the
-    inbox's bank_unclear.Context, for towns learned from the bank's lines and the entries each merchant has."""
+    inbox's bank_unclear.Context, for towns learned from the bank's lines, the entries each merchant has and the
+    transfer a payment-app row could have been."""
     from . import bank_unclear
-    g = _guess(bcon, st, r, seen, pfc, mapped, paired)
+    g = _guess(bcon, st, r, seen, pfc, mapped, paired, ctx.banks if ctx is not None else None)
     return bank_unclear.mark(g, r, st, ctx)
 
 
-def _guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None) -> Guess:
+def _guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, inst=None) -> Guess:
     if seen is None:
         seen, pfc = history(bcon, st)
     mapped = mapped if mapped is not None else _mapped(bcon, st)
     paired = paired if paired is not None else moves(bcon, st, mapped)
+    inst = inst if inst is not None else banks(bcon)
     acct = mapped.get(r["account_id"])
     pair = paired.get(r["id"]) if acct else None
     name = name_for(r)
@@ -772,13 +806,13 @@ def _guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None) -> Guess:
         conf = "sure" if total >= 2 and share >= 0.8 else "likely" if share >= 0.6 else "guess"
         if pair is not None and cat in st.cat and st.cat[cat].type in MOVES:
             # A transfer you've filed before, with its other side waiting: one entry for both.
-            if (g := _move(st, r, pair, mapped, (what, cat, other, total))) is not None:
+            if (g := _move(st, r, pair, mapped, (what, cat, other, total), inst, seen)) is not None:
                 return g
         f, t, amt = shape(st, cat, acct, other, r["amount"])
         return Guess(what, cat, f, t, amt, conf, "history",
                      f"Seen {total} time{'s' * (total > 1)} before as {what} ({st.cat[cat].name})"
                      if cat in st.cat else f"Seen {total} times before")
-    if pair is not None and (g := _move(st, r, pair, mapped)) is not None:
+    if pair is not None and (g := _move(st, r, pair, mapped, None, inst, seen)) is not None:
         return g
     for code in (r["pfc_detail"], r["pfc"]):
         c = (pfc or {}).get(code or "")
@@ -830,7 +864,10 @@ def inbox(bcon, st) -> list[dict]:
     ctx = bank_unclear.context(bcon, st, mapped)
     names = {r["id"]: r for r in bcon.execute("SELECT id, name, mask, tally_account_id, since FROM accounts")}
     rows = bcon.execute("SELECT * FROM txns WHERE status='new' ORDER BY pending, date DESC, id DESC").fetchall()
-    paired = pairs([r for r in rows if not r["pending"]], mapped, {a.id: a.kind for a in st.accounts})
+    posted = [r for r in rows if not r["pending"]]
+    kinds = {a.id: a.kind for a in st.accounts}
+    paired = pairs(posted, mapped, kinds, ctx.banks)
+    ctx.maybe = maybe(posted, mapped, kinds)
     out = []
     for r in rows:
         if r["account_id"] not in mapped or _before(r, names[r["account_id"]]["since"]):

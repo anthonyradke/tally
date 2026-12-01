@@ -99,7 +99,8 @@ rows; `count` is the full number waiting.
 ```
 
 - `asks`: whether the check-in asks about the row instead of filing it by itself (4.6.0 unclear rows);
-  `ask_kind` is `rail`, `name`, `category` or `unsure` (`app/bank_unclear.py`), null when it doesn't ask.
+  `ask_kind` is `rail`, `name`, `category`, `unsure`, `nameless` (bank text that names no shop or person, 4.13.0) or
+  `move` (a transfer that only matches by size, 4.13.0) (`app/bank_unclear.py`), null when it doesn't ask.
 - `guess.category` is null when Tally has no guess. `confidence`: `sure`, `likely`, `guess` or `unknown`.
 - `same_for_all`: present when the merchant has past entries filed the way the guess is; `count` is how many an
   answer with `same_for_all: true` would also change. Null otherwise.

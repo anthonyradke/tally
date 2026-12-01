@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Optional
 
+from .bank_nameless import nameless, sender
 from .name_words import WORDS
 
 _PREFIX = re.compile(
@@ -43,14 +44,20 @@ def _generic(text: str) -> bool:
 
 def keys(r) -> list[str]:
     """Ways to recognise the same merchant, most specific first. A generic line or merchant (a check, Venmo, an ATM)
-    is no merchant at all: nothing is learned from it, so one check filed as rent doesn't make every check rent."""
+    is no merchant at all: nothing is learned from it, so one check filed as rent doesn't make every check rent. Nor
+    is text that names nobody (bank_nameless: "AplPay STORE <town>", a bare deposit, a processor alone). A wire or
+    real-time payment is known by its sender, never by the words every such line starts with."""
+    if nameless(r):
+        return []
     out = []
     merchant = clean(r["merchant"]) if r["merchant"] else ""
     if r["entity"] and not _generic(merchant):
         out.append("e:" + r["entity"])
     if r["merchant"] and not _generic(merchant):
         out.append("m:" + merchant)
-    if (c := clean(r["raw"])) and not _generic(c):
+    if who := sender(r["raw"]):
+        out.append("s:" + who.upper())
+    elif (c := clean(r["raw"])) and not _generic(c):
         out.append("d:" + c)
     return out
 
@@ -60,7 +67,8 @@ def _title(s: str) -> str:
 
 
 def name_for(r) -> str:
-    return r["merchant"] or r["counterparty"] or _title(clean(r["raw"])) or r["raw"][:60] or "Bank entry"
+    return (r["merchant"] or r["counterparty"] or sender(r["raw"]) or _title(clean(r["raw"])) or r["raw"][:60]
+            or "Bank entry")
 
 
 # ---------- names that still read like the bank's text ----------

@@ -67,8 +67,10 @@ export interface BankStatus { env: 'sandbox' | 'production'; items: BankItem[]; 
 export type Confidence = 'sure' | 'likely' | 'guess' | 'unknown'
 /** Why Tally asks about a bank row instead of filing it by itself (app/bank_unclear.py): a payment rail like Venmo
  *  (`rail`), a name that reads like the bank's text (`name`), a catch-all category for a new merchant (`category`),
- *  or a row the bank isn't sure of (`unsure`). `question` is what the check-in asks; `reason` says why. */
-export interface BankUnclear { kind: 'rail' | 'name' | 'category' | 'unsure'; reason: string; question: string }
+ *  a row the bank isn't sure of (`unsure`), text that names no shop or person (`nameless`, 4.13.0: "Apple Pay
+ *  purchase", "Deposit"), or a transfer that only matches by size (`move`, 4.13.0). `question` is what the check-in
+ *  asks; `reason` says why. */
+export interface BankUnclear { kind: 'rail' | 'name' | 'category' | 'unsure' | 'nameless' | 'move'; reason: string; question: string }
 /** Tally's best guess at the entry a bank row stands for, shaped like an entry (`amount` signed as the entry).
  *  `unclear`/`suggest` are missing from servers before 4.6.0; `suggest` is a cleaner name than `what`. */
 export interface BankGuess { what: string; category_id: number | null; from_id: number | null; to_id: number | null; amount: number; confidence: Confidence; source: 'history' | 'transfer' | 'plaid' | 'none' | 'default'; why: string; pair_id: number | null; unclear?: BankUnclear | null; suggest?: string | null }
@@ -81,7 +83,7 @@ export interface NameBefore { id: number; what: string; category_id: number }
 /** A Settings › Cleanup suggestion (app/cleanup.py): one merchant under several names, a name that reads like the
  *  bank's text, or a merchant split across categories. `ids`: the entries the fix changes; `raw`: an example of
  *  the bank's text; `fix.what` is null when no better name could be worked out (type one). */
-export interface CleanupItem { id: string; kind: 'names' | 'weak' | 'split'; title: string; detail: string; count: number; ids: number[]; raw: string | null; fix: { what?: string | null; category_id?: number }; names?: { what: string; count: number }[] }
+export interface CleanupItem { id: string; kind: 'names' | 'weak' | 'split'; title: string; detail: string; count: number; ids: number[]; raw: string | null; fix: { what?: string | null; category_id?: number }; names?: { what: string; count: number }[]; kept?: number }
 /** A pending bank row (GET /bank/pending), shaped like the entry it would most likely become. `amount`: cents signed
  *  as an entry of `type` carries it (spending positive and a refund negative, money in positive, a move positive),
  *  so `amountLook(type, amount)` and `signFrom` read it like any entry. `from_id`/`to_id`: that entry's accounts;

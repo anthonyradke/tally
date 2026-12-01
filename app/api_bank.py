@@ -6,7 +6,7 @@ import asyncio, hmac, json, logging, os, sqlite3, threading
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from . import bank, bank_dupes, bank_pending, db, plaid, service
+from . import bank, bank_dupes, bank_pending, db, plaid, provenance, service
 from .api import Con
 from .engine import Txn, month_of
 from .entries import _full, _write
@@ -103,6 +103,7 @@ def auto_add(b, con, passes: int = 2) -> int:
             except HTTPException:
                 continue  # doesn't fit (a date before the ledger starts, a shape the category refuses): it waits
             bank.decide(b, r["id"], tid, "auto")
+            provenance.mark(con, [tid], provenance.AUTO)
             _claim(b, st, pair, t, tid)
             n += 1
         con.commit()
@@ -537,6 +538,9 @@ def _accept(b, st, r, over: dict, g: Optional[bank.Guess] = None) -> int:
     entry = Txn(None, when, what, cat, f, t, amt)
     tid = _write(st, entry, meta)
     bank.decide(b, r["id"], tid, "added")
+    # Tally's guess added as it was is yours to keep but still Tally's wording; any change makes it your answer.
+    changed = any(k in over for k in ("what", "category_id", "from_id", "to_id", "amount"))
+    provenance.mark(st.con, [tid], provenance.OWNER if changed else provenance.ACCEPTED)
     if g.pair_id:
         _claim(b, st, b.execute("SELECT * FROM txns WHERE id=?", (g.pair_id,)).fetchone(), entry, tid)
     return tid

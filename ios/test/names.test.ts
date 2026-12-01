@@ -29,6 +29,7 @@ test('an unclear row starts from the cleaner name, never from a rail', () => {
   assert.equal(prefill({ guess: guess({ unclear: rail, suggest: 'Zelle to Pat Lee' }) }), 'Zelle to Pat Lee')
   assert.equal(prefill({ guess: guess({ what: 'Www.goldencanyon.com', suggest: 'Golden Canyon', unclear: { ...rail, kind: 'name' } }) }), 'Golden Canyon')
   assert.equal(prefill({ guess: guess({ what: 'Pebble Goods', unclear: { ...rail, kind: 'category' } }) }), 'Pebble Goods')
+  assert.equal(prefill({ guess: guess({ what: 'Apple Pay purchase', unclear: { ...rail, kind: 'nameless' } }) }), '')
   assert.equal(prefill({ guess: null }), '')
 })
 

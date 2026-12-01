@@ -44,6 +44,13 @@ A row becomes an entry, best match first:
 
 Rows Tally is sure of are added on their own; the rest wait in the check-in. Payments to people (Venmo, Zelle), names
 that are still the bank's raw text and new merchants under a catch-all category always ask (`app/bank_unclear.py`).
+So does text that names no shop or person (`app/bank_nameless.py`: an Apple Pay line with only "STORE" and a town, a
+bare deposit or check, a payment processor alone): such a row gets a neutral name ("Apple Pay purchase") and teaches
+nothing, so one answer is never reused for the next row with the same text. A wire or real-time payment is known by
+its sender. A transfer is filed by itself only when both rows say so in their own text, name the other side's bank,
+or are text the owner's history always files as that move (`bank_moves.obvious`); a pair that only matches by size
+is asked about ("was this a transfer from Savings, or money from someone?"), and a payment-app row is never paired
+with a transfer between the owner's own accounts.
 A row points at the entry it became, and every sync checks those pointers, so the ledger can be replaced without the
 two drifting apart. Each connected cash or card account is anchored to the bank's balance.
 
@@ -60,7 +67,9 @@ categories.
 
 `app/bank_names.py` turns bank text ("PURCHASE AUTHORIZED ON 09/12 TRADER JOE S #123") into a merchant's name.
 Renaming an entry can rename every entry of that merchant (`app/names.py`), with Undo, and `app/cleanup.py` lists
-merchants filed under several names or split across categories.
+merchants filed under several names or split across categories. `app/provenance.py` records who set each entry's
+name and category (Tally by itself, the owner adding a guess as it was, or the owner by hand); Cleanup leaves the
+owner's own entries out of every fix, and nothing it suggests applies without a tap.
 
 Logos come from Plaid's logo for the merchant or bank first, then from logo.dev by the merchant's website
 (`LOGO_DEV_KEY`), never by a fuzzy name search. They're cached in `TALLY_LOGOS` (default `data/logos`), a miss is

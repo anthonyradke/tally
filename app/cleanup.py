@@ -7,13 +7,18 @@ fix that names.apply carries out in one tap.
   weak   A name that reads like the bank's own text (bank_names.weak), with a cleaner one where it can be worked out.
   split  One merchant's entries spread over categories of the same type, most of them in one: the rest move there.
 
-A dismissed suggestion (its `id`) stays out until you bring it back."""
+A dismissed suggestion (its `id`) stays out until you bring it back.
+
+Cleanup never overrides you: entries whose name and category you set yourself (provenance.py: typed, answered,
+edited, renamed) are left out of every fix and counted in `kept`; a suggestion with nothing else left is dropped.
+Nothing here applies by itself: each suggestion waits for a tap."""
 from __future__ import annotations
 from collections import Counter
 from typing import Iterable, Optional
 
 from .bank_names import JARGON, WHY, alike, norm, tidy, towns, vocabulary, weak
 from .names import NAMED, dismissed, label, linked, move_name
+from .provenance import by_owner
 
 MAX_NAMES = 8  # a group with more names than this is several merchants joined by accident: left out
 LIMIT = 150
@@ -28,7 +33,22 @@ def cleanup(con, bcon, st) -> list[dict]:
     names, covered = _names(st, named, by_key, rows, places)
     out = names + _weak(st, named, rows, places, vocab, covered) + _split(st, named, by_key, rows)
     skip = dismissed(con)
-    return [s for s in out if s["id"] not in skip][:LIMIT]
+    return [s for s in _leave_yours(out, by_owner(con, bcon)) if s["id"] not in skip][:LIMIT]
+
+
+def _leave_yours(items: list[dict], yours: set[int]) -> list[dict]:
+    """Each suggestion without the entries you set yourself; the ones with nothing left go."""
+    out = []
+    for s in items:
+        ids = [i for i in s["ids"] if i not in yours]
+        kept = len(s["ids"]) - len(ids)
+        if not ids:
+            continue
+        if kept:
+            s = {**s, "ids": ids, "count": len(ids),
+                 "detail": f"{s['detail']} Leaves {kept} you set yourself as {'it is' if kept == 1 else 'they are'}."}
+        out.append({**s, "kept": kept})
+    return out
 
 
 def _raw(rows: dict[int, list], ids: Iterable[int]) -> Optional[str]:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from datetime import date
 import pytest
-from app import plaid
+from app import db, plaid
 from tests.conftest import freeze, txn
 from tests.test_bank import FakePlaid
 from tests.test_bank_review import _mapped_world
@@ -94,6 +94,14 @@ def test_same_without_bank_sync(client, world):
     assert not os.path.exists(os.environ["TALLY_BANK_DB"])
 
 
+def _as_tallys():
+    """The entries so far stand for ones Tally filed by itself: Cleanup leaves the ones you set alone (provenance)."""
+    con = db.connect()
+    con.execute("UPDATE entry_source SET source='auto'")
+    con.commit()
+    con.close()
+
+
 def test_cleanup_suggests_and_fixes(client, world):
     for what in ("Skyline Cafe", "Skyline Cafe", "Skyline Cafe, LLC", "skyline cafe"):
         _add(client, world, what=what)
@@ -103,6 +111,7 @@ def test_cleanup_suggests_and_fixes(client, world):
     for _ in range(3):
         _add(client, world, what="Toast House")
     odd = _add(client, world, what="Toast House", category_id=world["gas"])["id"]
+    _as_tallys()
     got = {s["kind"]: s for s in client.get("/api/names/cleanup").json()}
     assert set(got) == {"names", "weak", "split"}
     names = got["names"]
@@ -122,6 +131,7 @@ def test_cleanup_suggests_and_fixes(client, world):
 def test_cleanup_dismiss_and_bring_back(client, world):
     _add(client, world, what="Skyline Cafe")
     _add(client, world, what="Skyline Cafe GmbH")
+    _as_tallys()
     sid = client.get("/api/names/cleanup").json()[0]["id"]
     assert client.post("/api/names/cleanup/dismiss", json={"id": sid}).status_code == 200
     assert client.post("/api/names/cleanup/dismiss", json={"id": sid}).status_code == 200  # twice is fine
@@ -144,6 +154,7 @@ def test_cleanup_joins_one_merchant_by_its_bank_rows(client, world, fake, monkey
         cat = world["move"] if what.startswith("Zelle") else world["food"]
         body = {"what": what, "category_id": cat, **({"to_id": world["sav"]} if what.startswith("Zelle") else {})}
         assert client.post(f"/api/bank/inbox/{b['id']}/accept", json=body).status_code == 201
+    _as_tallys()
     got = client.get("/api/names/cleanup").json()
     assert [(s["kind"], s["title"], s["count"]) for s in got] == [("names", "Zephyr Bakery", 1)]
     assert got[0]["raw"] == "ZEPHYR BAKERY 0412"  # two Zelle payments to one person are not one merchant

@@ -19,11 +19,12 @@ export function spreadOf(before: { what: string; category_id: number }, after: {
 }
 
 /** What the name field of an unclear row starts with: Tally's cleaner name, else its guess, except for a payment
- *  rail, whose guess ("Venmo") is how the money moved, not what it was for. */
+ *  rail or text that names nobody, whose guess ("Venmo", "Apple Pay purchase") is how the money moved, not what it
+ *  was for. */
 export function prefill(r: Pick<BankRow, 'guess'>): string {
   const g = r.guess
   if (!g) return ''
-  return g.suggest ?? (g.unclear?.kind === 'rail' ? '' : g.what)
+  return g.suggest ?? (g.unclear?.kind === 'rail' || g.unclear?.kind === 'nameless' ? '' : g.what)
 }
 
 /** The answer to an unclear row: the picks' body plus a typed name and note. A name left as guessed isn't sent. */
