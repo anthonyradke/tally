@@ -10,7 +10,7 @@ the last poll. One job runs at a time. A job stops when it runs past TIMEOUT or 
 seconds (the app was closed).
 
 Settings (environment): TALLY_ASSISTANT_BIN (the CLI, default ~/.local/bin/claude), TALLY_ASSISTANT_MODEL,
-TALLY_ASSISTANT_TIMEOUT (seconds)."""
+TALLY_ASSISTANT_EFFORT (low/medium/high/xhigh/max), TALLY_ASSISTANT_TIMEOUT (seconds)."""
 from __future__ import annotations
 import json
 import os
@@ -47,7 +47,15 @@ def binary() -> str:
 
 
 def model() -> str:
-    return os.environ.get("TALLY_ASSISTANT_MODEL") or "claude-sonnet-5-5"
+    return os.environ.get("TALLY_ASSISTANT_MODEL") or "claude-haiku-5-5"
+
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def effort() -> str:
+    value = (os.environ.get("TALLY_ASSISTANT_EFFORT") or "").strip().lower()
+    return value if value in EFFORTS else "high"
 
 
 def timeout() -> float:
@@ -84,7 +92,7 @@ def mcp_config() -> str:
 
 def argv(session: Optional[str]) -> list[str]:
     return [binary(), "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            "--model", model(), "--tools", "", "--allowedTools", ",".join(ALLOWED),
+            "--model", model(), "--effort", effort(), "--tools", "", "--allowedTools", ",".join(ALLOWED),
             "--disallowedTools", ",".join(DENIED), "--mcp-config", mcp_config(), "--strict-mcp-config",
             "--system-prompt", system_prompt(), "--permission-mode", "dontAsk", "--setting-sources", "",
             "--disable-slash-commands", *(["--resume", session] if session else [])]
