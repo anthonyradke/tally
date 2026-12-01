@@ -8,6 +8,26 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.12.0 (2026-12-01)
+Added
+- Ask about an entry: press and hold a row in Activity, or on an account's or category's page, and pick Ask About
+  This, or use Ask About This on the entry's own page. Ask opens on a new question with the entry attached as a chip
+  above the input (name, day and amount, removable), the way a chat app quotes a message, and a few questions to
+  start from. If you were in a conversation in the last half hour, Add to Conversation continues that one instead.
+- Select mode: Select in a row's menu checks rows with a tap, and a bar at the bottom asks about up to 20 of them at
+  once (Ask About These).
+- The question keeps its entries: they show above it in the conversation, and tapping one opens the entry inside
+  Ask.
+- Ask reads the attached entries itself from the ledger, with what the bank sent for each, so it can explain an odd
+  name or category and suggest a fix as an Apply card.
+- `POST /api/assistant/chat` takes `cited`: up to 20 entry ids, each checked against the ledger. Each message carries
+  `cited` (the entries as they were when asked). The assistant has a read-only `get_entries` tool that returns the
+  entries with their bank rows; the bank's text is in `untrusted_*` fields.
+
+Fixed
+- An answer that writes a backslash before a star or underscore (as in bank text like "SQ \*SHOP") shows the
+  character without the backslash.
+
 ## 4.11.0 (2026-12-01)
 Added
 - The connector can fix entries that are already filed: `POST /api/connector/entries/{id}/fix` gives an entry
