@@ -120,16 +120,17 @@ export default function Activity() {
   useLayoutEffect(() => { shown.current = { head, empty, q, faces } })
   const list = useRef<SectionList<Txn, Day>>(null)
   const scroll = useTabScroll('Activity')
+  const { y: scrolledBy, rest } = scroll
 
   // A new screenful under the old one (hidden until the move starts), from the top of the list as Mail does.
   const begin = useCallback((f: Filter, side: number, kind: Face['kind']) => {
-    if (scroll.y.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: scroll.rest(), animated: false })
+    if (scrolledBy.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: rest(), animated: false })
     dir.set(side)
     setFaces((fs) => {
       const c = fs[fs.length - 1]
       return [{ ...c, days: c.kind === 'rows' ? shown.current.head : undefined, empty: shown.current.empty }, { gen: c.gen + 1, filter: f, kind }]
     })
-  }, [dir, scroll.y, scroll.rest])
+  }, [dir, scrolledBy, rest])
   const finish = useCallback((gen: number) => setFaces((fs) => fs.filter((x) => x.gen >= gen)), [])
   // Once the new screenful is laid out and a frame has been drawn with it (hidden), both ride the move on the UI
   // thread, then the old one goes. Started any sooner, a slow first frame of the new rows ate the start of the move.
