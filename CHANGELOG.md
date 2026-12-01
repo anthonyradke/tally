@@ -8,6 +8,15 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.9.2 (2026-12-01)
+Fixed
+- A connector answer that renames a merchant's past entries ("same for all") can be previewed exactly: a dry run
+  (`"dry_run": true`) lists the ids of the entries it would change and a hash of the whole change, and writes
+  nothing. A real answer that carries that hash (`expect_hash`) is refused (409) when the change it would make is no
+  longer the previewed one, for example after a past entry was deleted or another one joined the merchant. Before,
+  the connector could only check that the number of entries was unchanged. A dry run counts toward the hourly
+  request limit, not the answer limit.
+
 ## 4.9.1 (2026-12-01)
 Fixed
 - Adding a bank no longer connects a bank a second time. Plaid Link offers a returning user the banks they signed in
