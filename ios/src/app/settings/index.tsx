@@ -14,7 +14,6 @@ import { space, usePalette, useThemeChoice } from '@/design/theme'
 import { themeById } from '@/design/themes'
 import { Row, Section, Tile } from '@/design/ui/List'
 import { FaceIdRow } from '@/design/ui/FaceIdRow'
-import { Glow } from '@/design/ui/Glow'
 import { Txt } from '@/design/ui/Txt'
 
 /** Same question and cache as the frame's check on launch (app/_layout.tsx): does this ledger still need setup? */
@@ -40,7 +39,6 @@ export default function Settings() {
   const cleanup = useCleanup(accounts.length > 0) // 404 on a server before 4.6.0: no row
   return (
     <>
-    <Glow />
     <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 60 }}>
       {setup.data && (
         <Section inset={62} footer="Tally hasn’t been set up from your banks yet.">

@@ -23,12 +23,15 @@ test('toolbar items are direct children of Stack.Toolbar', () => {
   assert.deepEqual(bad, [])
 })
 
-test('Summary and Accounts open Settings from a button straight in their header toolbar', () => {
-  for (const name of ['index.tsx', 'accounts.tsx']) {
+test('every tab opens Settings from a button straight in the shared header toolbar', () => {
+  const bar = readFileSync(join(src, 'design/ui/TopBar.tsx'), 'utf8')
+  const header = /export const TAB_TOOLBAR = \(\s*<Stack\.Toolbar placement="right">([\s\S]*?)<\/Stack\.Toolbar>\s*\)/.exec(bar)
+  assert.ok(header, 'TAB_TOOLBAR is a Stack.Toolbar itself, not one wrapped in something')
+  assert.match(header[1], /<Stack\.Toolbar\.Button icon="gearshape"[^\n]*router\.push\('\/settings'\)/)
+  for (const name of ['index.tsx', 'activity.tsx', 'insights.tsx', 'accounts.tsx']) {
     const text = readFileSync(join(src, 'app/(tabs)/(home,activity,insights,accounts)', name), 'utf8')
-    const header = /const HEADER = \(\s*<Stack\.Toolbar placement="right">([\s\S]*?)<\/Stack\.Toolbar>\s*\)/.exec(text)
-    assert.ok(header, `${name}: HEADER is a Stack.Toolbar itself, not one wrapped in something`)
-    assert.match(header[1], /<Stack\.Toolbar\.Button icon="gearshape"[^\n]*router\.push\('\/settings'\)/, name)
+    assert.match(text, /\{TAB_TOOLBAR\}/, name)
+    assert.match(text, /<TickerBar pull=\{scroll\.pull\} \/>/, name)
   }
 })
 

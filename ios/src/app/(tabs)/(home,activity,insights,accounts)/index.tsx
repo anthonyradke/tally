@@ -2,8 +2,9 @@
 // through earlier ones, and a month can be watched as a story), then pages of charts (this month against last month
 // day by day, the week day by day), what just happened, and anything from the bank.
 import { useMemo, useState } from 'react'
-import { RefreshControl, ScrollView, View } from 'react-native'
-import { router, Stack } from 'expo-router'
+import { RefreshControl, View } from 'react-native'
+import Animated from 'react-native-reanimated'
+import { router } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '@/lib/api'
 import { useBank } from '@/lib/bank'
@@ -26,20 +27,10 @@ import { Press } from '@/design/ui/Press'
 import { SF } from '@/design/ui/SF'
 import { WatchButton } from '@/design/ui/WatchButton'
 import { Rings } from '@/design/ui/Ring'
-import { Glow } from '@/design/ui/Glow'
+import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
 import { Txt } from '@/design/ui/Txt'
 import { TxnRow } from '@/design/ui/TxnRow'
 import { WeekChart, type Day } from '@/design/ui/WeekChart'
-
-// Settings where iOS keeps an account button, beside the +. Buttons sit directly in the toolbar: anything wrapped is
-// dropped in Release builds.
-const HEADER = (
-  <Stack.Toolbar placement="right">
-    <Stack.Toolbar.Button icon="gearshape" accessibilityLabel="Settings" onPress={() => router.push('/settings')} />
-    <Stack.Toolbar.Button icon="bubble.left.and.text.bubble.right" accessibilityLabel="Ask" onPress={() => router.push('/ask')} />
-    <Stack.Toolbar.Button icon="plus" accessibilityLabel="Add a transaction" onPress={() => router.push('/add')} />
-  </Stack.Toolbar>
-)
 
 const weekday = (iso: string) => fromISO(iso).toLocaleDateString('en-US', { weekday: 'long' })
 const monthDay = (iso: string) => fromISO(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
@@ -54,6 +45,7 @@ export default function Summary() {
   const bank = useBank().data
   const recent = useQuery({ queryKey: ['bank', 'recent'], queryFn: () => api.bank.recent(7), enabled: !!bank })
   const { refreshing, refresh } = useRefresh()
+  const scroll = useTabScroll('Summary')
   const [picked, setPicked] = useState<number | null>(null)
 
   // The week so far: posted spending only, refunds netted out as the month's figure nets them.
@@ -102,11 +94,12 @@ export default function Summary() {
 
   return (
     <>
-      {HEADER}
-      <Glow />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }}
-        contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 120 }}
+      {TAB_TOOLBAR}
+      {scroll.header}
+      <Animated.ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} onScroll={scroll.onScroll} scrollEventThrottle={16}
+        contentContainerStyle={{ padding: space.l, paddingTop: TOP_SPACE, gap: space.xxl, paddingBottom: 120 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
+        <PageTitle>Summary</PageTitle>
         {gate.block ?? (L.b && !L.b.accounts.length ? (
           <Empty symbol="building.columns" title="No Accounts" body={bank ? 'Connect a bank in Settings.' : undefined} />
         ) : (
@@ -168,7 +161,8 @@ export default function Summary() {
             {latest.data && !latest.data.items.length && <Empty symbol="list.bullet.rectangle" title="No Transactions Yet" />}
           </>
         ))}
-      </ScrollView>
+      </Animated.ScrollView>
+      <TickerBar pull={scroll.pull} />
     </>
   )
 }

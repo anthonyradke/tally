@@ -3,12 +3,13 @@
 // twice or more, and the offset folds back by one run's width). A finger takes hold of it: it stops at the touch,
 // follows a sideways drag, coasts out of a flick and picks up speed again a moment after letting go. A tap opens the
 // account. It stands still while the screen is covered or the app is away, and with Reduce Motion or VoiceOver it's
-// an ordinary row to scroll by hand.
+// an ordinary row to scroll by hand. Every tab shows the same strip in the same place, and they share one position,
+// so switching tabs never makes it jump.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AccessibilityInfo, AppState, PixelRatio, Platform, Pressable, ScrollView, StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native'
 import { useIsFocused } from 'expo-router'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
-import Animated, { cancelAnimation, Easing, useAnimatedStyle, useFrameCallback, useSharedValue, withDelay, withTiming } from 'react-native-reanimated'
+import Animated, { cancelAnimation, Easing, makeMutable, useAnimatedStyle, useFrameCallback, withDelay, withTiming } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import { tick } from '../haptics'
@@ -16,8 +17,18 @@ import { usePalette, type Palette } from '../theme'
 import { balanceText, clock, copiesFor, FLING_FRICTION, FLING_MAX, itemAt, itemLabel, moveText, pctText, RESUME_DELAY_MS, RESUME_RAMP_MS, stripLabel, TICKER_SPEED, wrap, type TickerItem } from '../ticker'
 import { Txt } from './Txt'
 
-const HEIGHT = 38
+export const TICKER_HEIGHT = 32
+const HEIGHT = TICKER_HEIGHT
 const FADE = 20
+
+// One strip's worth of motion, shared by the strip on every tab (only the one on screen runs).
+const shared = {
+  offset: makeMutable(0), w: makeMutable(0),
+  speed: makeMutable(1), // 0 while held, back to 1 after; the drift is TICKER_SPEED × this
+  fling: makeMutable(0), // what's left of a flick, points per second, fading out
+  starts: makeMutable<number[]>([]),
+  moved: makeMutable(0), // when the finger last moved, so a flick held still before letting go doesn't coast
+}
 
 /** `onOpen`: an account's item was tapped (net worth has no page of its own, so it isn't). */
 export const Ticker = memo(function Ticker({ items, onOpen, style }: { items: TickerItem[]; onOpen: (id: number) => void; style?: StyleProp<ViewStyle> }) {
@@ -56,12 +67,7 @@ export const Ticker = memo(function Ticker({ items, onOpen, style }: { items: Ti
 function Moving({ items, p, running, open }: { items: TickerItem[]; p: Palette; running: boolean; open: (i: number) => void }) {
   const [runW, setRunW] = useState(0)
   const [band, setBand] = useState(0)
-  const offset = useSharedValue(0)
-  const w = useSharedValue(0)
-  const speed = useSharedValue(1) // 0 while held, back to 1 after; the drift is TICKER_SPEED × this
-  const fling = useSharedValue(0) // what's left of a flick, points per second, fading out
-  const starts = useSharedValue<number[]>([])
-  const moved = useSharedValue(0) // when the finger last moved, so a flick held still before letting go doesn't coast
+  const { offset, w, speed, fling, starts, moved } = shared
   const measured = useRef<number[]>([])
 
   const frame = useFrameCallback((f) => {
@@ -145,11 +151,11 @@ function Item({ t, p, last, dim }: { t: TickerItem; p: Palette; last?: boolean; 
   const pct = pctText(t.pct)
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', height: HEIGHT, opacity: dim ? 0.5 : 1 }}>
-      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, paddingHorizontal: 14 }}>
-        <Txt v="footnote" weight="700" numberOfLines={1}>{t.symbol}</Txt>
-        <Txt v="subhead" weight="500" tone="label" num numberOfLines={1}>{balanceText(t.balance)}</Txt>
-        <Txt v="footnote" weight="600" num numberOfLines={1} color={color}>{moveText(t.change)}</Txt>
-        {pct && <Txt v="footnote" weight="500" num numberOfLines={1} color={color}>{pct}</Txt>}
+      <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, paddingHorizontal: 12 }}>
+        <Txt v="caption" weight="700" numberOfLines={1}>{t.symbol}</Txt>
+        <Txt v="footnote" weight="600" tone="label" num numberOfLines={1}>{balanceText(t.balance)}</Txt>
+        <Txt v="caption" weight="600" num numberOfLines={1} color={color}>{moveText(t.change)}</Txt>
+        {pct && <Txt v="caption" weight="500" num numberOfLines={1} color={color}>{pct}</Txt>}
       </View>
       {!last && <View style={{ width: hairline, height: 14, backgroundColor: p.separator }} />}
     </View>

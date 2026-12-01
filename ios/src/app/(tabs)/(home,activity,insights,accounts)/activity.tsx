@@ -12,10 +12,10 @@
 // rest of the list, below the screenful, is mounted once a move is over. Every filter's first page is fetched up
 // front, so a placeholder is rare.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ActivityIndicator, RefreshControl, SectionList, View, type NativeScrollEvent, type NativeSyntheticEvent, type SectionListRenderItem } from 'react-native'
-import { router, Stack } from 'expo-router'
+import { ActivityIndicator, RefreshControl, SectionList, View, type SectionListRenderItem } from 'react-native'
+import { router } from 'expo-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { Easing, useSharedValue, withTiming } from 'react-native-reanimated'
+import Animated, { Easing, useSharedValue, withTiming } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 import type { Txn, TxnQuery } from '@/lib/api'
 import { usePending } from '@/lib/bank'
@@ -26,11 +26,12 @@ import { pendingFor } from '@/design/pending'
 import { space } from '@/design/theme'
 import { AccountChips } from '@/design/ui/AccountChips'
 import { Empty } from '@/design/ui/List'
-import { Glow } from '@/design/ui/Glow'
+import { named, usePrefs, arrange } from '@/design/prefs'
 import { Blocked, loadGate } from '@/design/ui/LoadState'
 import { DayHeader, Row, Screenful, Skeleton, type Day, type Swap } from '@/design/ui/Screenful'
 import { Switcher, type SwitchOption } from '@/design/ui/Switcher'
 import { sideOf, splitHead, SWAP_MS } from '@/design/ui/switching'
+import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
 import { Txt } from '@/design/ui/Txt'
 
 const FILTERS: SwitchOption<Filter>[] = [
@@ -39,7 +40,7 @@ const FILTERS: SwitchOption<Filter>[] = [
   { key: 'Money in', label: 'Income', symbol: 'arrow.down.circle.fill', hue: 'green' },
   { key: 'Transfer', label: 'Transfers', symbol: 'arrow.left.arrow.right', hue: 'indigo' },
 ]
-const KEYS = FILTERS.map((f) => f.key)
+const List = Animated.createAnimatedComponent(SectionList<Txn, Day>)
 const TYPES: Record<Filter, TxnQuery['type']> = { all: undefined, Spending: 'Spending', 'Money in': 'Money in', Transfer: 'Transfer,Loan,Saving' }
 // Newest first, and a search's exact-amount matches kept in date order, so a day never splits in two. `accounts`:
 // the chosen accounts, in a steady order so the same choice is the same cached list.
@@ -74,7 +75,12 @@ export default function Activity() {
   const q = useDebounced(typed.trim(), 250) || undefined
   const { refreshing, refresh } = useRefresh()
   const [accts, setAccts] = useState<number[]>([])
-  const shownAccounts = useMemo(() => (L.b?.accounts ?? []).filter((a) => a.active), [L.b])
+  // Your own order and names for the switcher and the chips, and the chips you left out (Edit Filters).
+  const prefs = usePrefs()
+  const filters = useMemo(() => arrange(FILTERS, prefs.types, (f) => f.key).map((f) => ({ ...f, label: named(prefs.typeNames, f.key, f.label) })), [prefs.types, prefs.typeNames])
+  const KEYS = useMemo(() => filters.map((f) => f.key), [filters])
+  const shownAccounts = useMemo(() => arrange((L.b?.accounts ?? []).filter((a) => a.active && !prefs.chipsHidden.includes(a.id)), prefs.chips, (a) => a.id)
+    .map((a) => ({ ...a, name: named(prefs.chipNames, a.id, a.name) })), [L.b, prefs.chips, prefs.chipNames, prefs.chipsHidden])
   const cachedFor = useCallback((query: string | undefined, f: Filter) => client.getQueryData(pagedQuery(feedQuery(query, f, accts)).queryKey) !== undefined, [client, accts])
 
   // The switcher's choice; the list follows it a move at a time.
@@ -112,18 +118,21 @@ export default function Activity() {
   const shown = useRef({ head, empty, q, faces })
   useLayoutEffect(() => { shown.current = { head, empty, q, faces } })
   const list = useRef<SectionList<Txn, Day>>(null)
-  const top = useRef<number | null>(null)
-  const y = useRef(0)
+  const search = useMemo(() => ({
+    headerSearchBarOptions: { placeholder: 'Search', autoCapitalize: 'none' as const, placement: 'integratedButton' as const, allowToolbarIntegration: false,
+      onChangeText: (e: { nativeEvent: { text: string } }) => setTyped(e.nativeEvent.text), onCancelButtonPress: () => setTyped('') },
+  }), [])
+  const scroll = useTabScroll('Activity', search)
 
   // A new screenful under the old one (hidden until the move starts), from the top of the list as Mail does.
   const begin = useCallback((f: Filter, side: number, kind: Face['kind']) => {
-    if (top.current !== null && y.current > top.current + 4) list.current?.getScrollResponder()?.scrollTo({ y: top.current, animated: false })
+    if (scroll.y.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: -scroll.top, animated: false })
     dir.set(side)
     setFaces((fs) => {
       const c = fs[fs.length - 1]
       return [{ ...c, days: c.kind === 'rows' ? shown.current.head : undefined, empty: shown.current.empty }, { gen: c.gen + 1, filter: f, kind }]
     })
-  }, [dir])
+  }, [dir, scroll.y, scroll.top])
   const finish = useCallback((gen: number) => setFaces((fs) => fs.filter((x) => x.gen >= gen)), [])
   // Once the new screenful is laid out and a frame has been drawn with it (hidden), both ride the move on the UI
   // thread, then the old one goes. Started any sooner, a slow first frame of the new rows ate the start of the move.
@@ -145,24 +154,14 @@ export default function Activity() {
     if (moving) return
     if (want !== cur.filter) begin(want, sideOf(KEYS, cur.filter, want), cachedFor(shown.current.q, want) ? 'rows' : 'skeleton')
     else if (cur.kind === 'skeleton' && settled) begin(want, 0, 'rows')
-  }, [moving, want, cur.filter, cur.kind, settled, begin, cachedFor])
+  }, [moving, want, cur.filter, cur.kind, settled, begin, cachedFor, KEYS])
   // A choice with nothing moving starts its move in the same render, not one effect later.
   const choose = useCallback((f: Filter) => {
     setWant(f)
     const fs = shown.current.faces
     if (fs.length === 1 && fs[0].filter !== f) begin(f, sideOf(KEYS, fs[0].filter, f), cachedFor(shown.current.q, f) ? 'rows' : 'skeleton')
-  }, [begin, cachedFor])
-
-  const header = useMemo(() => (
-    <Stack.Screen options={{
-      headerSearchBarOptions: { placeholder: 'Search', autoCapitalize: 'none', onChangeText: (e) => setTyped(e.nativeEvent.text), onCancelButtonPress: () => setTyped('') },
-    }} />
-  ), [])
-  const toolbar = useMemo(() => (
-    <Stack.Toolbar placement="right">
-      <Stack.Toolbar.Button icon="plus" accessibilityLabel="Add a transaction" onPress={() => router.push('/add')} />
-    </Stack.Toolbar>
-  ), [])
+  }, [begin, cachedFor, KEYS])
+  const edit = useCallback(() => router.push('/activity-filters'), [])
   const line = q && feed.first && !moving && cur.kind === 'rows' ? searchLine(feed.first, filter) : null
 
   const stage = faces.map((f, k) => {
@@ -176,11 +175,13 @@ export default function Activity() {
   })
   const listHeader = (
     <View>
-      <View style={{ paddingHorizontal: space.l, paddingTop: space.s, paddingBottom: space.s, gap: space.m }}>
+      <View style={{ paddingHorizontal: space.l, paddingTop: TOP_SPACE, paddingBottom: space.s, gap: space.m }}>
+        <PageTitle>Activity</PageTitle>
         {gate.note}
-        <Switcher options={FILTERS} initial="all" onChange={choose} />
+        {/* A new order starts the switcher afresh, on the filter you're on. */}
+        <Switcher key={KEYS.join()} options={filters} initial={want} onChange={choose} />
       </View>
-      <AccountChips accounts={shownAccounts} on={accts} onChange={setAccts} />
+      <AccountChips accounts={shownAccounts} on={accts} onChange={setAccts} onEdit={edit} />
       <View style={{ paddingHorizontal: space.l, paddingTop: space.s }}>
         {line ? <Txt v="subhead" tone="label2">{line}</Txt> : null}
       </View>
@@ -200,17 +201,14 @@ export default function Activity() {
   const more = useRef(feed.more)
   useEffect(() => { more.current = feed.more })
   const onEndReached = useCallback(() => more.current(), [])
-  const onScrollBeginDrag = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => { top.current ??= e.nativeEvent.contentOffset.y }, [])
-  const onScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => { y.current = e.nativeEvent.contentOffset.y }, [])
   const style = useMemo(() => ({ backgroundColor: 'transparent' }), [])
 
   return (
     <>
-      {header}
-      {toolbar}
-      <Glow />
-      <SectionList
-        ref={list}
+      {TAB_TOOLBAR}
+      {scroll.header}
+      <List
+        ref={list as never}
         sections={sections as (Day & { data: Txn[] })[]}
         keyExtractor={keyOf}
         contentInsetAdjustmentBehavior="automatic"
@@ -222,9 +220,8 @@ export default function Activity() {
         windowSize={7}
         removeClippedSubviews={process.env.EXPO_OS === 'ios'}
         keyboardDismissMode="on-drag"
-        scrollEventThrottle={64}
-        onScrollBeginDrag={onScrollBeginDrag}
-        onScroll={onScroll}
+        scrollEventThrottle={16}
+        onScroll={scroll.onScroll}
         refreshControl={refresher}
         onEndReachedThreshold={0.6}
         onEndReached={moving ? undefined : onEndReached}
@@ -233,6 +230,7 @@ export default function Activity() {
         renderItem={renderItem}
         ListFooterComponent={footer}
       />
+      <TickerBar pull={scroll.pull} />
     </>
   )
 }

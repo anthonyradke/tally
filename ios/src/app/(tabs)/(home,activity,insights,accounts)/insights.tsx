@@ -3,7 +3,8 @@
 // in one sentence, and each category's share with how it changed from the period before. Averages and comparisons
 // use full months only: a month still going, or the ledger's partial first one, would read low.
 import { useMemo, useState } from 'react'
-import { RefreshControl, ScrollView, View } from 'react-native'
+import { RefreshControl, View } from 'react-native'
+import Animated from 'react-native-reanimated'
 import { router } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import { api, type MonthRow, type TxnQuery } from '@/lib/api'
@@ -21,7 +22,7 @@ import { Rolling } from '@/design/ui/Money'
 import { Choice } from '@/design/ui/native/Choice'
 import { Segmented } from '@/design/ui/native/Segmented'
 import { SF } from '@/design/ui/SF'
-import { Glow } from '@/design/ui/Glow'
+import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
 import { Txt } from '@/design/ui/Txt'
 
 const RANGES: [Range, string][] = [['M', 'M'], ['6M', '6M'], ['Y', 'Y'], ['All', 'All']]
@@ -33,6 +34,7 @@ export default function Insights() {
   const L = useLedger()
   const gate = loadGate(L.q)
   const { refreshing, refresh } = useRefresh()
+  const scroll = useTabScroll('Insights')
   const [range, setRange] = useState<Range>('6M')
   const [metric, setMetric] = useState<Metric>('spent')
   const [offset, setOffset] = useState(0)
@@ -106,10 +108,12 @@ export default function Insights() {
   const empty = L.b && !L.b.months.some((m) => m.spent || m.money_in)
   return (
     <>
-    <Glow />
-    <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }}
-      contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 120 }}
+    {TAB_TOOLBAR}
+    {scroll.header}
+    <Animated.ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} onScroll={scroll.onScroll} scrollEventThrottle={16}
+      contentContainerStyle={{ padding: space.l, paddingTop: TOP_SPACE, gap: space.xxl, paddingBottom: 120 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
+      <PageTitle>Insights</PageTitle>
       {gate.block ?? (empty ? <Empty symbol="chart.bar" title="No History Yet" /> : (
         <>
           {gate.note}
@@ -157,7 +161,8 @@ export default function Insights() {
           )}
         </>
       ))}
-    </ScrollView>
+    </Animated.ScrollView>
+    <TickerBar pull={scroll.pull} />
     </>
   )
 }

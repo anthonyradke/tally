@@ -1,10 +1,11 @@
-// Accounts: net worth over time (drag across the line to read any month), a ticker of every balance and its move this
-// month, your cards and bank accounts stacked like Wallet (tap one and it zooms open into its page), then investments
-// and loans with their banks' logos. A hidden
-// account that still holds money (or owes it) stays here, in its own section, since net worth counts it.
+// Accounts: net worth over time (drag across the line to read any month), your cards and bank accounts stacked like
+// Wallet (tap one and it zooms open into its page; hold one and drag it to put the stack in your own order), then
+// investments and loans with their banks' logos. A hidden account that still holds money (or owes it) stays here, in
+// its own section, since net worth counts it. The ticker of every balance is in the top every tab shares (TopBar).
 import { useMemo, useState } from 'react'
-import { Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native'
-import { Link, router, Stack } from 'expo-router'
+import { Pressable, RefreshControl, useWindowDimensions, View } from 'react-native'
+import { Link, router } from 'expo-router'
+import Animated from 'react-native-reanimated'
 import type { Account, Kind } from '@/lib/api'
 import { useBank } from '@/lib/bank'
 import { fromISO } from '@/lib/dates'
@@ -12,25 +13,21 @@ import { formatCents } from '@/lib/money'
 import { useRefresh } from '@/design/feed'
 import { pastMonths, useLedger } from '@/design/ledger'
 import { bankName, KIND_LOOK } from '@/design/look'
-import { tickerItems } from '@/design/ticker'
+import { usePrefs } from '@/design/prefs'
+import { deckOf } from '@/design/wallet'
 import { space, usePalette } from '@/design/theme'
 import { Card, Empty, Row, Section, Tile } from '@/design/ui/List'
 import { LineChart } from '@/design/ui/LineChart'
 import { loadGate } from '@/design/ui/LoadState'
 import { Logo } from '@/design/ui/Logo'
 import { Rolling } from '@/design/ui/Money'
-import { Ticker } from '@/design/ui/Ticker'
-import { Glow } from '@/design/ui/Glow'
+import { Sortable } from '@/design/ui/Sortable'
+import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
 import { Txt } from '@/design/ui/Txt'
 import { CARD_RATIO, useCardFaces, WalletCard } from '@/design/ui/WalletCard'
 
 const LISTED: Kind[] = ['investment', 'loan']
 const PEEK = 62 // how much of each card shows above the next, as in Wallet
-const HEADER = (
-  <Stack.Toolbar placement="right">
-    <Stack.Toolbar.Button icon="gearshape" accessibilityLabel="Settings" onPress={() => router.push('/settings')} />
-  </Stack.Toolbar>
-)
 const longMonth = (iso: string) => fromISO(iso).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })
 const whole = (c: number) => formatCents(c, { cents: false })
 const openAccount = (id: number) => router.push({ pathname: '/account/[id]', params: { id: String(id) } })
@@ -42,6 +39,10 @@ export default function Accounts() {
   const bank = useBank().data
   const faces = useCardFaces().data
   const { refreshing, refresh } = useRefresh()
+  const scroll = useTabScroll('Accounts')
+  const [dragging, setDragging] = useState(false)
+  const saved = usePrefs((s) => s.wallet)
+  const setPrefs = usePrefs((s) => s.set)
   const [scrub, setScrub] = useState<number | null>(null)
   // Balances carry over: the latest month up to today holds today's. "This month" only once its row is there.
   const months = useMemo(() => pastMonths(L.b, L.today), [L.b, L.today])
@@ -49,35 +50,29 @@ export default function Accounts() {
   const shown = scrub !== null ? months[scrub] : now
   const change = L.month && months.length > 1 ? L.month.net_worth - months[months.length - 2].net_worth : 0
   const trend = months.length > 1 ? months[months.length - 1].net_worth - months[0].net_worth : 0
-  const before = L.month && months.length > 1 ? months[months.length - 2] : undefined
   const balance = (a: Account) => now?.balances[a.id] ?? 0
   const all = L.b?.accounts ?? []
   const { width } = useWindowDimensions()
   const cardW = width - space.l * 2
-  // Bank accounts at the back and cards in front, like Wallet's payment cards; within each, the biggest balance
-  // nearest the front. The front card shows everything; the ones behind show their name in the strip that peeks out.
-  // The ticker runs through them in the order the screen shows them.
-  const { accounts, hidden, deck, ticker } = useMemo(() => {
+  // The wallet's cards, back to front (wallet.ts). The front card shows everything; the ones behind show their name
+  // and balance in the strip that peeks out.
+  const { accounts, hidden, deck } = useMemo(() => {
     const list = L.b?.accounts ?? []
     const at = (a: Account) => now?.balances[a.id] ?? 0
-    const accounts = list.filter((a) => a.active)
-    const hidden = list.filter((a) => !a.active && at(a) !== 0)
-    const deck = accounts.filter((a) => a.kind === 'card' || a.kind === 'cash')
-      .sort((x, y) => (x.kind === y.kind ? Math.abs(at(x)) - Math.abs(at(y)) : x.kind === 'card' ? 1 : -1))
-    const order = [...deck, ...LISTED.flatMap((k) => accounts.filter((a) => a.kind === k)), ...hidden]
-    return { accounts, hidden, deck, ticker: tickerItems(order, list, now, before) }
-  }, [L.b, now, before])
+    return { accounts: list.filter((a) => a.active), hidden: list.filter((a) => !a.active && at(a) !== 0), deck: deckOf(list, at, saved) }
+  }, [L.b, now, saved])
   // The Wallet's totals add up the cards it shows (a hidden account's money is under Hidden, not here).
   const sum = (list: Account[], kind: Account['kind']) => list.filter((a) => a.kind === kind).reduce((n, a) => n + balance(a), 0)
   const strip = (a: Account) => { const mask = faces?.[String(a.id)]?.mask; return mask ? `${a.name} •• ${mask}` : a.name }
 
   return (
     <>
-      {HEADER}
-      <Glow />
-      <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }}
-        contentContainerStyle={{ padding: space.l, gap: space.xxl, paddingBottom: 120 }}
+      {TAB_TOOLBAR}
+      {scroll.header}
+      <Animated.ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} onScroll={scroll.onScroll} scrollEventThrottle={16}
+        scrollEnabled={!dragging} contentContainerStyle={{ padding: space.l, paddingTop: TOP_SPACE, gap: space.xxl, paddingBottom: 120 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
+        <PageTitle>Accounts</PageTitle>
         {gate.block ?? (L.b && !all.length ? <Empty symbol="building.columns" title="No Accounts" body={bank ? 'Connect a bank in Settings.' : undefined} /> : (
           <>
             {gate.note}
@@ -94,7 +89,6 @@ export default function Accounts() {
                 </View>
               )}
             </Card>
-            <Ticker items={ticker} onOpen={openAccount} style={{ marginHorizontal: -space.l, marginTop: -space.l }} />
 
             {deck.length > 0 && (
               <View style={{ gap: space.s }}>
@@ -104,19 +98,17 @@ export default function Accounts() {
                     {[deck.some((a) => a.kind === 'cash') ? `${whole(sum(deck, 'cash'))} cash` : '', deck.some((a) => a.kind === 'card') ? `${whole(sum(deck, 'card'))} on cards` : ''].filter(Boolean).join(' · ')}
                   </Txt>
                 </View>
-                <View style={{ height: cardW / CARD_RATIO + (deck.length - 1) * PEEK }}>
-                  {deck.map((a, i) => (
-                    <View key={a.id} style={{ position: 'absolute', top: i * PEEK, left: 0 }}>
-                      <Link href={{ pathname: '/account/[id]', params: { id: String(a.id) } }} asChild>
-                        <Link.Trigger withAppleZoom>
-                          <Pressable accessibilityLabel={`${a.name}, ${formatCents(balance(a))}`}>
-                            <WalletCard a={a} balance={balance(a)} width={cardW} title={i < deck.length - 1 ? strip(a) : undefined} />
-                          </Pressable>
-                        </Link.Trigger>
-                      </Link>
-                    </View>
-                  ))}
-                </View>
+                <Sortable items={deck} keyOf={(a) => String(a.id)} step={PEEK} height={cardW / CARD_RATIO + (deck.length - 1) * PEEK}
+                  onDrag={setDragging} onMove={(keys) => setPrefs({ wallet: keys.map(Number) })}
+                  render={(a) => (
+                    <Link href={{ pathname: '/account/[id]', params: { id: String(a.id) } }} asChild>
+                      <Link.Trigger withAppleZoom>
+                        <Pressable accessibilityLabel={`${a.name}, ${formatCents(balance(a))}`} accessibilityHint="Hold and drag to move the card">
+                          <WalletCard a={a} balance={balance(a)} width={cardW} title={a.id !== deck[deck.length - 1]?.id ? strip(a) : undefined} />
+                        </Pressable>
+                      </Link.Trigger>
+                    </Link>
+                  )} />
               </View>
             )}
 
@@ -145,7 +137,8 @@ export default function Accounts() {
             )}
           </>
         ))}
-      </ScrollView>
+      </Animated.ScrollView>
+      <TickerBar pull={scroll.pull} />
     </>
   )
 }

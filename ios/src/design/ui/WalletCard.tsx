@@ -1,6 +1,7 @@
 // An account as a card, the way Wallet shows them: the real card's picture when one was added (Account, Card Image),
 // otherwise a face made for it in its bank's colors, with the bank's logo, the account's name and last four digits,
-// and its balance. Card proportions, continuous corners and a soft shadow, as Wallet draws them.
+// and its balance. Card proportions, continuous corners and a soft shadow, as Wallet draws them. The balance sits top
+// right, in the strip that still shows when the card is stacked behind others.
 import { View, type StyleProp, type ViewStyle } from 'react-native'
 import { BlurView } from 'expo-blur'
 import { Image } from 'expo-image'
@@ -96,25 +97,20 @@ export function WalletCard({ a, balance, width, style, compact, title }: {
               <Logo account={a.id} symbol={a.bank || face?.institution ? KIND_LOOK[a.kind].symbol : 'person.fill'}
                 color={light ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.22)'} ink={ink} size={28} />
               <Txt v="subhead" weight="600" color={ink} numberOfLines={1} style={{ flex: 1 }}>{title ?? face?.institution ?? bankName(a) ?? a.name}</Txt>
+              {!compact && <Txt v="headline" color={ink} num numberOfLines={1}>{formatCents(balance)}</Txt>}
             </View>
             {!compact && (
-              <View style={{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space.m }}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Txt v="headline" color={ink} numberOfLines={1}>{a.name}</Txt>
-                  {face?.mask ? <Txt v="footnote" color={ink2} num>•••• {face.mask}</Txt> : null}
-                </View>
-                <View style={{ alignItems: 'flex-end' }}>
-                  <Txt v="caption" color={ink2}>Balance</Txt>
-                  <Txt v="title3" weight="600" color={ink} num>{formatCents(balance)}</Txt>
-                </View>
+              <View style={{ gap: 2 }}>
+                <Txt v="headline" color={ink} numberOfLines={1}>{a.name}</Txt>
+                {face?.mask ? <Txt v="footnote" color={ink2} num>•••• {face.mask}</Txt> : null}
               </View>
             )}
           </View>
         )}
-        {/* A picture of the real card keeps its printing clear: the balance sits where Wallet prints the last four
-            digits (bottom left, the same place on every card), on frosted glass. */}
+        {/* On a picture of the real card the balance sits on frosted glass, top right like the others, so it shows
+            in the strip of a card stacked behind. */}
         {face?.art && !compact && (
-          <BlurView intensity={40} tint="dark" style={{ position: 'absolute', left: space.m, bottom: space.m, borderRadius: 12, overflow: 'hidden',
+          <BlurView intensity={40} tint="dark" style={{ position: 'absolute', right: space.m, top: space.m, borderRadius: 12, overflow: 'hidden',
             paddingHorizontal: 10, paddingVertical: 5, backgroundColor: 'rgba(0,0,0,0.25)' }}>
             <Txt v="subhead" weight="600" color="#FFFFFF" num>{formatCents(balance)}</Txt>
           </BlurView>

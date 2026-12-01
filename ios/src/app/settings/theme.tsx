@@ -5,7 +5,6 @@ import Svg, { Defs, RadialGradient, Rect, Stop } from 'react-native-svg'
 import { success } from '@/design/haptics'
 import { THEMES, type ThemeSpec } from '@/design/themes'
 import { paletteFor, space, usePalette, useThemeChoice } from '@/design/theme'
-import { Glow } from '@/design/ui/Glow'
 import { Press } from '@/design/ui/Press'
 import { SF } from '@/design/ui/SF'
 import { Txt } from '@/design/ui/Txt'
@@ -70,7 +69,6 @@ export default function ThemePicker() {
   const id = useThemeChoice((s) => s.id)
   return (
     <>
-      <Glow />
       <ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} contentContainerStyle={{ padding: space.s, paddingBottom: 60 }}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
           {THEMES.map((t) => <Preview key={t.id} spec={t} on={t.id === id} />)}
