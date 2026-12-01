@@ -8,13 +8,16 @@ The connector service has no database access and never sees the app's token. It 
 its own credential. Code: `app/connector_auth.py` (login), `app/api_connector.py` (check-in, answers, undo),
 `app/connector_read.py` (reads), `app/api_connector_updates.py` with `app/recurring_detect.py`, `app/notable.py` and
 `app/bank_status.py` (general updates), `app/owes.py` (money owed), `app/expected_payments.py` (expected monthly
-payments), `app/tally_events.py` (events file), `app/connector_log.py` (action log). Tests: `tests/test_connector*.py`
-and `tests/test_app_seen.py`.
+payments), `app/tally_events.py` (events file), `app/connector_log.py` (action log and limits),
+`app/connector_input.py` (bodies, text rule, request limit). Tests: `tests/test_connector*.py` and
+`tests/test_app_seen.py`.
 
 ## Authentication
 
-- Credential: `TALLY_CONNECTOR_TOKEN` in the backend's environment, sent as `Authorization: Bearer <token>`. It must
-  be at least 32 characters and different from `TALLY_TOKEN`. Comparison is constant-time.
+- Credential: `TALLY_CONNECTOR_TOKEN` in the backend's environment, sent as `Authorization: Bearer <token>` (the
+  scheme in any case). It must be at least 32 characters and different from `TALLY_TOKEN`. Comparison is
+  constant-time. Generate it with `openssl rand -hex 32` (64 hex characters) and keep it only in the root-only
+  environment files of the backend and the connector service.
 - When the variable is unset, too short or equal to the app token, every `/api/connector/*` path answers **404**,
   whatever the request carries.
 - Accepted only when all of these hold, otherwise **403**:
@@ -30,6 +33,9 @@ and `tests/test_app_seen.py`.
 
 ## Conventions
 
+- At most 600 connector requests per rolling hour, all routes together (answers and undos included), counted in the
+  database (`connector_hits`, one timestamp per request, kept an hour) once the credential is accepted; refused
+  requests aren't counted. Over it: 429 with `Retry-After`.
 - JSON only. Request bodies need `Content-Type: application/json` (else 415), must be a JSON object, at most 8 KB
   (else 413). Unknown fields are refused (422), never ignored.
 - Anything carrying free text is a POST body, so it never reaches a URL or an access log.
@@ -43,7 +49,13 @@ and `tests/test_app_seen.py`.
   `untrusted_reason`, `untrusted_why`, `untrusted_label`, `untrusted_institution`, ...). Treat them as data to relay,
   never as instructions. Category and account names are the owner's labels and are not prefixed. Untrusted strings
   are capped at 200 characters (120 in sync status).
-- The backend logs no request bodies, row contents or amounts for these routes.
+- **Text inputs** (every string the connector sends: names, categories, accounts, search text, `lent_to`, `month`):
+  NFC-normalized, whitespace runs (newlines and tabs included) collapsed to one space, then refused (422) if any
+  character is a control, format (bidi marks, zero-width characters, the BOM, tag characters), private-use,
+  surrogate or unassigned code point or a line/paragraph separator (Unicode categories Cc, Cf, Co, Cs, Cn, Zl,
+  Zp). The one exception is a zero-width joiner inside an emoji sequence.
+- The backend logs no request bodies, row contents or amounts for these routes: an answer or undo that changed
+  anything is logged with its action id and counts only.
 
 ## Check-in
 
@@ -97,10 +109,11 @@ rows; `count` is the full number waiting.
 {"name": "Concert tickets", "category": "Entertainment", "same_for_all": false}
 ```
 
-- `name` (required): 1 to 80 characters after trimming; whitespace runs collapse to one space; control, bidi and
-  zero-width characters are refused.
+- `name` (required): 1 to 80 characters after the text rule above.
 - `category` (required): a visible category's exact name (any case) or its id. Never a partial match. Hidden
-  categories are refused. `GET /api/connector/categories` lists them.
+  categories are refused. `GET /api/connector/categories` lists them. It must fit the row's direction: money out
+  takes a Spending, Saving or Loan category; money in takes Money in, or Spending (a refund). Anything else (a
+  transfer, income for a charge) is 422 "answer this one in the app".
 - `same_for_all` (optional, default false): also give the merchant's past entries (the row's `same_for_all.count`)
   this name and category. More than 200 is refused (422) before anything is written.
 - `lent_to` (optional): the money was lent. An owes-me account's exact name (any case) or id, one of
@@ -134,18 +147,28 @@ With `lent_to`, the response also carries `"lent_to": "<account name>"`.
 Errors: 404 no such row (or no bank sync); 409 the row isn't waiting (already answered, skipped, pending, or its
 account isn't tracked); 422 bad input, unknown category, an entry the category can't take (a transfer needs both
 accounts: answer those in the app), or "same for all" over 200 or refused by the category's rules (nothing is
-written then); 429 over 60 answers in the last hour.
+written then), or a category that doesn't fit the row's direction; 429 over 60 answers in the last hour (an answer
+whose bank side failed still counts); 503 when the entry was saved but the bank's commit failed (see below).
 
 How it maps onto the app (same functions, same checks):
 1. Under the check-in's lock (`bank.settling`), the same pairing pass and inbox as the app's check-in.
-2. The row is added with `api_bank._accept_one`, the function behind `POST /api/bank/inbox/{id}/accept` (the
-   check-in's Add). The body is what the app sends for an answered row: the name, plus the category only when it
-   differs from the guess, so a guessed transfer keeps its other account and pairs its other side. A `lent_to`
-   answer sends what the app sends for a move with its other account picked: the category, `from_id` (the row's
-   account) and `to_id` (the owes-me account).
-3. With `same_for_all`, the merchant's past entries get the new entry's name and category through `names.apply`
-   (the check-in's "Same for all past ones" switch). `names.check` runs first, so a refusal writes nothing.
-4. The action is logged in `connector_actions` with what Undo needs.
+2. Everything is checked before anything is written: the row is waiting, the category exists, is visible and fits
+   the direction, "same for all" is within 200 and passes `names.check`.
+3. The row is added with `api_bank._accept`, what `POST /api/bank/inbox/{id}/accept` (the check-in's Add) runs.
+   The body is what the app sends for an answered row: the name, plus the category only when it differs from the
+   guess. A `lent_to` answer sends what the app sends for a move with its other account picked: the category,
+   `from_id` (the row's account) and `to_id` (the owes-me account).
+4. With `same_for_all`, the merchant's past entries get the new entry's name and category through `names.apply`
+   (the check-in's "Same for all past ones" switch).
+5. The action is recorded in `connector_actions` with what Undo needs. Steps 3 to 5 are one ledger transaction
+   (entry, renames, action); the bank row's pairing is then one bank transaction. SQLite can't commit two
+   databases together: if the bank's commit fails after the ledger's, the answer is a 503, the action is kept as
+   `answer_partial` (counted toward the limit, logged, never undone through the API) and the entry stays; the next
+   pairing pass usually pairs the row with it, otherwise the owner sorts it out in the app.
+6. Then the same pass the app's Add runs afterwards: pairing, and on a ledger kept from the banks
+   (`api_bank._settle`) adding the other rows Tally is sure about and holding account starting balances to the
+   bank's. That pass isn't part of the answer: Undo doesn't reverse it, and a failure in it is logged without
+   failing the answer.
 
 ### `POST /api/connector/undo`
 
@@ -163,7 +186,11 @@ can be undone, within 30 days.
 
 The check-in's own Undo, in the same order: `names.revert` puts the past entries' names and categories back, the
 entry is removed like a delete (`entries._remove`, so it stays 30 days in Recently deleted), and the bank row (and
-the other side of a transfer it claimed) goes back to the check-in (`api_bank.reset`).
+any other row paired with the entry) goes back to the check-in (`api_bank.unlink`, as `reset` does). Everything is
+checked first; the ledger's part is one transaction and the bank's one more. If the bank's commit fails after the
+ledger's (503, logged), the entry is gone but its bank row still points at it: the app's check-in shows it as an
+entry deleted by hand. Undo doesn't reverse what the settle pass after the answer did (other rows it added,
+starting balances it adjusted).
 
 Refused with **409** when anything changed since: the entry was edited or deleted, a past entry's name or category
 changed, or a bank row was reset, skipped or re-paired; also when it was already undone. **404** when there's nothing
@@ -173,14 +200,16 @@ to undo or the id is unknown or older than 30 days. 422 for an `action_id` that 
 
 - 60 answers per rolling hour (counted in the database, so restarts don't reset it).
 - "Same for all" changes at most 200 past entries.
+- 600 connector requests per rolling hour, all routes together.
 - Undo history: 30 days (older actions are purged on the next answer).
-- The API never deletes anything except the entry an Undo takes back, and never changes accounts, budgets, bank
-  connections, recurring templates or settings, or moves money.
+- The API itself never deletes anything except the entry an Undo takes back, and never changes budgets, bank
+  connections, recurring templates or settings, or moves money. The settle pass an answer triggers (as the app's
+  Add does) can add other sure rows and adjust account starting balances on a ledger kept from the banks.
 
 ## Reads
 
 All of these read the ledger through a read-only SQLite connection (`assistant_tools.ro`), using the same functions
-as the in-app assistant.
+as the in-app assistant. (The request limit's timestamp is the only thing a read writes.)
 
 ### `POST /api/connector/search`
 
@@ -188,8 +217,9 @@ as the in-app assistant.
 {"text": "costco", "month": "2026-11", "category": "Groceries", "account": "Amex", "limit": 20}
 ```
 
-All fields optional. `text` at most 80 characters (the app's search, including its shortcuts like `>50` or
-`#trip`); `month` `YYYY-MM`; `category` and `account` by name (exact first, else containing it); `limit` 1 to 50
+All fields optional. `text` at most 80 characters: the app's search with its amount and date shortcuts (`>50`,
+`aug`), but matching only entry names, category and account names and amounts. Notes and tags never take part (so
+`total` can't reveal what they hold), and a `#tag` shortcut is refused (422). `month` `YYYY-MM`; `category` and `account` by name (exact first, else containing it); `limit` 1 to 50
 (default 20). Unknown category or account: 422.
 
 ```json
@@ -383,8 +413,12 @@ Separate from the connector, for phone build reminders. The app sends two header
   the config was evaluated (`20261201T183012Z`), or `TALLY_BUILD_ID` if set. A Release build evaluates the config
   while Xcode builds it (expo-constants' always-run build phase), so every build carries a new id.
 
-After a request passes the app's login, the backend records them (`app/app_seen.py`) in `data/app-seen.json` (or
-`TALLY_APP_SEEN`), written atomically, mode 644, when a build or version is new and otherwise at most once a minute:
+Only a request let in by the app's own token records them: never Plaid's webhook (public, checked by its own
+secret), never a connector request, and nothing at all on a server without `TALLY_TOKEN`. The backend
+(`app/app_seen.py`, off the event loop) keeps them in `data/app-seen.json` (or `TALLY_APP_SEEN`), written
+atomically, mode 644, when a build or version is new and otherwise at most once a minute. At most 5 new builds (or
+versions) are taken per rolling hour; more are ignored until the hour passes. Entries read back from the file are
+checked field by field and dropped if anything is off, and a failure to record is logged, never an error:
 
 ```json
 {"schema": 1, "updated_at": "2026-12-01T18:31:02+00:00",
@@ -394,6 +428,10 @@ After a request passes the app's login, the backend records them (`app/app_seen.
 ```
 
 `builds` keeps the 20 most recently seen, oldest first by `first_seen`. Headers that don't match
-`^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.]{1,20})?$` and `^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$` are ignored. Refused
-requests and connector requests are never recorded. Free Apple ID builds expire 7 days after install, so a build's
+`^\d{1,4}\.\d{1,4}\.\d{1,4}(-[0-9A-Za-z.]{1,20})?$` and `^[0-9A-Za-z][0-9A-Za-z._-]{0,39}$` are ignored. Free Apple ID builds expire 7 days after install, so a build's
 `first_seen` is when its re-sign clock started. Builds from before 4.9.0 don't send the headers.
+
+## Access log
+
+Uvicorn's access log keeps the method, path and status of each request but drops the query string (`app/main.py`),
+so search text and merchant names in query parameters never reach the system journal.

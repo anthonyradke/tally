@@ -63,13 +63,15 @@ def _entry(st, t: Txn | dict) -> dict:
 
 def search_entries(con, text: str = "", category: Any = None, account: Any = None, type: str = "",
                    start: str = "", end: str = "", min_amount: Optional[float] = None,
-                   max_amount: Optional[float] = None, sort: str = "date", limit: int = 25) -> dict:
-    from .api import transactions
+                   max_amount: Optional[float] = None, sort: str = "date", limit: int = 25,
+                   notes: bool = True) -> dict:
+    """`notes=False` matches only names, categories and accounts (the remote connector: api.listing)."""
+    from .api import listing
     st = service.load(con)
     c, a = _find(st.cat, category, "category"), _find(st.acct, account, "account")
-    page = transactions(con, q=text or "", category=c.id if c else None, account=a.id if a else None, type=type or "",
-                        start=start or "", end=end or "", amount_min=min_amount, amount_max=max_amount,
-                        sort="amount" if sort == "amount" else "date", limit=max(1, min(int(limit), LIMIT)))
+    page = listing(con, q=text or "", category=c.id if c else None, account=a.id if a else None, type=type or "",
+                   start=start or "", end=end or "", amount_min=min_amount, amount_max=max_amount,
+                   sort="amount" if sort == "amount" else "date", limit=max(1, min(int(limit), LIMIT)), notes=notes)
     return {"total": page["total"], "sum": usd(page["sum"]), "by_type": {k: usd(v) for k, v in page["by_type"].items()},
             "shown": len(page["items"]), "entries": [_entry(st, x) for x in page["items"]]}
 

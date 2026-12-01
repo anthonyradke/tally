@@ -8,6 +8,7 @@ from datetime import date
 from typing import Any, Optional
 
 from . import assistant_tools as tools, bank, bank_unclear, names, owes, service
+from . import search as search_text
 from .api_bank import _link
 from .bank_names import keys
 from .inputs import bad
@@ -109,11 +110,16 @@ def month_range(ym: Optional[str]) -> Optional[tuple[str, str]]:
 
 
 def search(text: str, ym: Optional[str], category: Optional[str], account: Optional[str], limit: int) -> dict:
+    """The app's search, but matching only entry names, categories and accounts (and amounts and its date
+    shortcuts): notes and tags never take part, so `total` can't tell what they hold."""
     span = month_range(ym)
+    if search_text.parse(text, date.today()).tags:
+        bad("The connector doesn't search tags.")
 
     def run(con):
         page = tools.search_entries(con, text=text, category=category, account=account,
-                                    start=span[0] if span else "", end=span[1] if span else "", limit=limit)
+                                    start=span[0] if span else "", end=span[1] if span else "", limit=limit,
+                                    notes=False)
         out = [{"entry_id": e["id"], "date": e["date"], "untrusted_name": cap(e["what"]), "category": e["category"],
                 "type": e["type"], "from": e["from"], "to": e["to"], "amount": e["amount"],
                 **({"scheduled": True} if e.get("scheduled") else {})} for e in page["entries"]]

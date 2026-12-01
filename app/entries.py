@@ -94,9 +94,10 @@ def _full(con, ids: list[int]) -> list[dict]:
             for r in con.execute(f"SELECT * FROM transactions WHERE id IN ({marks}) ORDER BY date, id", ids)]
 
 
-def _remove(con, ids: list[int]) -> list[dict]:
+def _remove(con, ids: list[int], commit: bool = True) -> list[dict]:
     """Delete rows and return them as they were, for Undo. Receipt files stay on disk (marked as just orphaned)
-    so Undo can bring them back; the sweep in api_files removes them a day later."""
+    so Undo can bring them back; the sweep in api_files removes them a day later. `commit=False` leaves the commit
+    to the caller (the connector's undo commits once)."""
     from .api_files import orphaned
     gone = _full(con, ids)
     marks = ",".join("?" * len(ids))
@@ -114,6 +115,7 @@ def _remove(con, ids: list[int]) -> list[dict]:
     con.executemany("INSERT OR REPLACE INTO deleted(txn_id,row,deleted_at) VALUES(?,?,?)",
                     [(t["id"], json.dumps({**t, "slot": slots.get(t["id"]), "batch": batch}), now)
                      for t in gone])  # for 30 days
-    con.commit()
+    if commit:
+        con.commit()
     orphaned([t["receipt"] for t in gone if t["receipt"]])
     return gone

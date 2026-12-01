@@ -94,12 +94,22 @@ def transactions(con: Con, q: str = "", category: Optional[int] = None, account:
                  amount_max: Optional[float] = None, tag: str = "", group: str = "",
                  sort: str = "date", dir: str = "desc", limit: int = 200, offset: int = 0,
                  what: Optional[str] = None, exact_first: int = 1):
+    return listing(con, q, category, account, type, start, end, amount_min, amount_max, tag, group, sort, dir, limit,
+                   offset, what, exact_first)
+
+
+def listing(con, q: str = "", category: Optional[int] = None, account: Optional[int] = None, type: str = "",
+            start: str = "", end: str = "", amount_min: Optional[float] = None, amount_max: Optional[float] = None,
+            tag: str = "", group: str = "", sort: str = "date", dir: str = "desc", limit: int = 200, offset: int = 0,
+            what: Optional[str] = None, exact_first: int = 1, notes: bool = True):
     """Filtered list. Search matches description, note, tags, category, account names and the amount, and takes the
     shortcuts in search.py (>100, aug, last week, #trip). `by_type` sums the matches per category type, so the client
     can show a real net across types. `exact`: how many rows have the very amount the search typed; they come first
     unless `exact_first=0`, which keeps the plain sort.
     `what`: entries with exactly this description (any case), with `q` left out: the other times at one place. Search
-    took "May Market" as May and a word. `type` takes one category type or several, comma separated."""
+    took "May Market" as May and a word. `type` takes one category type or several, comma separated.
+    `notes=False` (the connector's search) leaves notes and tags out of the match entirely: words match only the
+    name, category and account names (and the amount), and a `#tag` shortcut or `tag` filter is ignored."""
     first, last = day(start, "Start") if start else None, day(end, "End") if end else None
     st = service.load(con)
     meta = _meta(st.con)
@@ -114,7 +124,7 @@ def transactions(con: Con, q: str = "", category: Optional[int] = None, account:
         items = [t for t in items if abs(t.amount) <= s.max]
     if s.first:
         items = [t for t in items if s.first <= t.date <= s.last]
-    for tg in s.tags:
+    for tg in (s.tags if notes else ()):
         items = [t for t in items if tg in (meta.get(t.id, {}).get("tags") or "").split()]
     exact: set[int] = set()
     if s.text:
@@ -123,7 +133,7 @@ def transactions(con: Con, q: str = "", category: Optional[int] = None, account:
         ws, kept = search.words(s.text), []
         for t in items:
             m = meta.get(t.id, {})
-            names = [t.what, m.get("note") or "", m.get("tags") or "", st.cat[t.category_id].name]
+            names = [t.what, *((m.get("note") or "", m.get("tags") or "") if notes else ()), st.cat[t.category_id].name]
             names += [st.acct[a].name for a in (t.from_id, t.to_id) if a in st.acct]
             if level := search.match(ws, names, t.amount):
                 kept.append(t)
@@ -144,7 +154,7 @@ def transactions(con: Con, q: str = "", category: Optional[int] = None, account:
         items = [t for t in items if abs(t.amount) >= money(amount_min, "Minimum")]
     if amount_max is not None:
         items = [t for t in items if abs(t.amount) <= money(amount_max, "Maximum")]
-    if tag:
+    if tag and notes:
         items = [t for t in items if tag.lower().lstrip("#") in (meta.get(t.id, {}).get("tags") or "").split()]
     if group:
         items = [t for t in items if meta.get(t.id, {}).get("split_group") == group]

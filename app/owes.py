@@ -1,8 +1,8 @@
 """Money owed to the owner (docs/connector-api.md, "Money owed"). The ledger records lending with ordinary
 accounts and entries, so the engine needs nothing new: an account named "<Who> (owes me)" (any kind that keeps a
-balance from its entries, cash on the live ledger) holds what that person owes. Lending is a transfer into it from
-the account the money left; a repayment is a transfer out of it back to one of yours. Both use the category the
-ledger already uses for them (Lent / Paid Back on the live ledger), found from the entries, never assumed by name."""
+balance from its entries, usually cash) holds what that person owes. Lending is a transfer into it from the account
+the money left; a repayment is a transfer out of it back to one of yours. Both use the categories the ledger already
+uses for them, found from the entries, never assumed by name."""
 from __future__ import annotations
 from collections import Counter
 from datetime import timedelta

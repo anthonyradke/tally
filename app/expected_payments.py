@@ -1,5 +1,5 @@
 """Expected monthly payments (docs/connector-api.md): payments the owner makes by hand each month that should show up
-at the bank by a given day, such as a monthly transfer to a relative for a shared bill. The list lives in the
+at the bank by a given day, such as a monthly transfer for a shared bill. The list lives in the
 ledger's `settings` table under `expected_payments`, on the server only: the app's settings route doesn't accept
 that key, the connector only reads it, and it is set with this module's command, never from the repo:
 

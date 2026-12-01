@@ -2,7 +2,7 @@
 The web apps were retired: Jinja + HTMX on 2026-09-18, the React PWA on 2026-09-24 (see git history).
 Run: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 from __future__ import annotations
-import asyncio, contextlib, csv, decimal, io, sqlite3
+import asyncio, contextlib, csv, decimal, io, logging, sqlite3
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from . import app_seen, auth, connector_auth, service, tally_events
@@ -30,6 +30,20 @@ async def _lifespan(app):
     events.cancel()
 
 
+class _NoQuery(logging.Filter):
+    """Uvicorn's access log keeps method, path and status but not the query string: Activity's search text (`?q=`)
+    and the merchant names in `/api/logo?...` don't belong in journald."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        a = record.args
+        if isinstance(a, tuple) and len(a) >= 3 and isinstance(a[2], str) and "?" in a[2]:
+            record.args = (*a[:2], a[2].split("?", 1)[0], *a[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_NoQuery())
+
+
 app = FastAPI(title="Tally", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 
 
@@ -40,7 +54,9 @@ async def _login(request: Request, call_next):
     refused = connector_auth.foreign(request) or auth.refuse(request) or oversize(request)
     if refused:
         return refused
-    app_seen.note(request)  # which phone build asked, for build reminders (app_seen)
+    got = app_seen.headers(request) if auth.app_login(request) else None
+    if got is not None:  # which phone build asked, for build reminders; only after the app's own token passed
+        await asyncio.to_thread(app_seen.note, *got)  # file I/O off the event loop
     return await call_next(request)
 
 

@@ -37,8 +37,10 @@ def is_connector(request: Request) -> bool:
 
 
 def _bearer(request: Request) -> Optional[bytes]:
-    got = request.headers.get("authorization", "")
-    return got[7:].strip().encode() if got.startswith("Bearer ") else None
+    """The credential of an `Authorization: Bearer ...` header, the scheme matched in any case (RFC 9110), so
+    `bearer <connector token>` is refused outside the connector like `Bearer` is."""
+    scheme, _, rest = request.headers.get("authorization", "").strip().partition(" ")
+    return rest.strip().encode() if scheme.lower() == "bearer" and rest.strip() else None
 
 
 def _loopback_addr(request: Request) -> bool:

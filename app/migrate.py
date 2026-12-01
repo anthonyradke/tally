@@ -5,7 +5,8 @@ engine input is `accounts.opened`, and an empty one (every account before 2026-1
 Split transactions are ordinary rows sharing a `split_group`; budgets/recurring/saved_views are new tables, and
 `name_dismissed` holds the Cleanup suggestions you dismissed (cleanup.py). The `assistant_*` tables keep Ask's
 conversations, messages and the change cards it proposed (assistant_store.py). `connector_actions` is the
-connector's answers with what Undo needs, kept 30 days (connector_log.py)."""
+connector's answers with what Undo needs, kept 30 days; `connector_hits` times its requests for the hourly limit,
+kept an hour (connector_log.py)."""
 from __future__ import annotations
 import re
 import sqlite3
@@ -57,6 +58,8 @@ CREATE TABLE IF NOT EXISTS assistant_proposals(
 CREATE TABLE IF NOT EXISTS connector_actions(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL, undone_at TEXT);
 CREATE INDEX IF NOT EXISTS connector_actions_at ON connector_actions(created_at);
+CREATE TABLE IF NOT EXISTS connector_hits(at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS connector_hits_at ON connector_hits(at);
 CREATE INDEX IF NOT EXISTS assistant_msg_conv ON assistant_messages(conversation_id, id);
 CREATE INDEX IF NOT EXISTS tx_date ON transactions(date);
 CREATE INDEX IF NOT EXISTS tx_split ON transactions(split_group);

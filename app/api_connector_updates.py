@@ -1,15 +1,17 @@
 """/api/connector/* general updates (docs/connector-api.md): recurring charges, renewals, price changes, what stands
 out lately and how the bank connections are doing. Read only: every route reads through read-only connections
-(assistant_tools.ro), and the connector's own login applies (connector_auth, by path)."""
+(assistant_tools.ro; the request limit's timestamp is the only write), and the connector's own login applies
+(connector_auth, by path)."""
 from __future__ import annotations
 from typing import Annotated
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from . import assistant_tools as tools, bank_status, expected_payments as expected, notable as spot, owes, plaid
 from . import recurring_detect as rd, service
+from .connector_input import metered
 from .connector_read import cap, usd
 
-router = APIRouter(prefix="/api/connector")
+router = APIRouter(prefix="/api/connector", dependencies=[Depends(metered)])
 
 
 def _ledger(fn):

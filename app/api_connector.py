@@ -1,74 +1,39 @@
 """/api/connector/*: the narrow API the assistant's connector service calls on this machine (docs/connector-api.md).
 Login is connector_auth's (its own credential, loopback only); main.py sends these paths nowhere else.
 
-Answers go through the same functions the app's check-in uses: the row is added by api_bank._accept_one (the
-route behind the check-in's Add), and "same for all" changes the merchant's past entries with names.apply (the
-check-in's switch). Undo is the check-in's Undo: names.revert, the entry removed like a delete (kept 30 days in
-Recently deleted) and the bank row put back in the check-in (api_bank.reset), and only for an action the connector
-made, while nothing has changed it since. Nothing here deletes, moves money or touches accounts, budgets, banks,
-recurring templates or settings."""
+Answers go through the same functions the app's check-in uses: the row is added by api_bank._accept (what the
+check-in's Add runs), and "same for all" changes the merchant's past entries with names.apply (the check-in's
+switch). Undo is the check-in's Undo: names.revert, the entry removed like a delete (kept 30 days in Recently
+deleted) and the bank row put back in the check-in (api_bank.unlink, as reset), and only for an action the connector
+made, while nothing has changed it since.
+
+Each answer and each undo is one transaction per database: everything is checked first, the ledger's changes (the
+entry, the renames, the action record) commit together, then the bank's (the row's pairing). SQLite can't commit two
+databases at once; if the bank's commit fails after the ledger's, the action is marked `answer_partial` (still
+counted, not undoable) and the error is logged. After an answer, the same pairing and settle pass as the app's Add
+runs (api_bank._settle: on a ledger kept from the banks it may add other sure rows and hold starting balances to the
+bank's); Undo doesn't reverse that pass."""
 from __future__ import annotations
-import json
-from typing import Annotated, Any, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
+from typing import Any, Optional
+from fastapi import APIRouter, Depends, HTTPException
 
 from . import api_bank, bank, bank_unclear, connector_log as log, connector_read as read, names, owes, plaid, service
 from .api import Con
+from .connector_input import Body, metered, only as _only, text as _str
 from .entries import _full, _remove
 from .inputs import bad
 
-router = APIRouter(prefix="/api/connector")
+router = APIRouter(prefix="/api/connector", dependencies=[Depends(metered)])
+logger = logging.getLogger("tally.connector")
 
-MAX_BODY = 8 * 1024
 NAME_MAX = 80
 CATEGORY_MAX = 60
 SEARCH_MAX = 80
 SAME_MAX = 200
-
-
-async def _json(request: Request) -> dict:
-    """A small JSON object, read with a hard cap (bodies carry text, so it's never in a URL or an access log)."""
-    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-        raise HTTPException(415, {"errors": ["Send the request as JSON (Content-Type: application/json)."]})
-    size = request.headers.get("content-length")
-    if size is not None and (not size.isdigit() or int(size) > MAX_BODY):
-        raise HTTPException(413, {"errors": ["The request is too large."]})
-    buf = bytearray()
-    async for chunk in request.stream():
-        buf += chunk
-        if len(buf) > MAX_BODY:
-            raise HTTPException(413, {"errors": ["The request is too large."]})
-    try:
-        b = json.loads(buf or b"{}")
-    except ValueError:
-        bad("The request wasn't valid JSON.")
-    if not isinstance(b, dict):
-        bad("The request should be a JSON object.")
-    return b
-
-
-Body = Annotated[dict, Depends(_json)]
-
-
-def _only(b: dict, allowed: set[str]) -> None:
-    extra = sorted(set(b) - allowed)
-    if extra:
-        bad(f"Unknown field: {extra[0][:40]}.")
-
-
-def _str(v: Any, what: str, limit: int, required: bool = False) -> Optional[str]:
-    if v is None and not required:
-        return None
-    if not isinstance(v, str):
-        bad(f"{what} must be text.")
-    v = " ".join(v.split())  # one line: no newlines, tabs or runs of spaces
-    if any(ord(ch) < 32 or 0x7F <= ord(ch) < 0xA0 or ch in "  ‮‭​﻿" for ch in v):
-        bad(f"{what} has characters that can't go in a name.")
-    if len(v) > limit:
-        bad(f"{what} is too long (at most {limit} characters).")
-    if required and not v:
-        bad(f"{what} is empty.")
-    return v or None
+# What a connector answer may file a row under, by the row's direction: money out is spending, saving or a loan
+# payment; money in is income or a refund in a Spending category. Anything else (a transfer) is answered in the app.
+FITS = {"out": ("Spending", "Saving", "Loan"), "in": ("Money in", "Spending")}
 
 
 def _bank():
@@ -182,15 +147,18 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
             raise HTTPException(409, {"errors": ["That row isn't waiting for an answer any more."]})
         g = item["guess"] or {}
         ids: list[int] = []
+        r = api_bank._bank_row(b, bid)
         if lent_ref is not None:
             if same_all:
                 bad("same_for_all doesn't go with lent_to.")
-            r = b.execute("SELECT * FROM txns WHERE id=?", (bid,)).fetchone()
             over = _loan(con, st, item, r, name, ref, lent_ref)
         else:
             if name is None or ref is None:
                 bad("An answer needs a name and a category (or lent_to).")
             cat = _category(con, st, ref)
+            way = "out" if item["amount"] > 0 else "in"
+            if cat.type not in FITS[way]:
+                bad(f"{cat.name} ({cat.type}) doesn't fit money going {way}. Answer this one in the app.")
             over = {"what": name}  # as the check-in's Add sends it: the category only when it isn't the guess
             if cat.id != g.get("category_id"):
                 over["category_id"] = cat.id
@@ -200,20 +168,55 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
                                                      f"stops at {SAME_MAX}. Use the app for this one."]})
             if ids:
                 names.check(st, ids, name, cat.id)  # the checks apply makes, before anything is written
-        made = api_bank._accept_one(b, con, bid, over)
-        before = names.apply(con, ids, made["what"], made["category_id"])["before"] if ids else []
-        rows = [r[0] for r in b.execute("SELECT id FROM txns WHERE txn_id=? AND status='linked'", (made["id"],))]
-        aid = log.record(con, "answer", {"txn_id": made["id"], "row_id": bid, "entry": made, "bank_rows": rows,
-                                         "before": before,
-                                         "after": {"what": made["what"], "category_id": made["category_id"]}})
-        con.commit()
+        try:  # one ledger transaction (entry, renames, action), then one bank transaction (the row's pairing)
+            tid = api_bank._accept(b, service.load(con), r, over)
+            made = _full(con, [tid])[0]
+            before = names.apply(con, ids, made["what"], made["category_id"], commit=False)["before"] if ids else []
+            rows = _linked(b, tid)
+            state = {"txn_id": tid, "row_id": bid, "entry": made, "bank_rows": rows, "before": before,
+                     "after": {"what": made["what"], "category_id": made["category_id"]}}
+            aid = log.record(con, "answer", state)
+            con.commit()
+        except BaseException:
+            con.rollback()
+            b.rollback()
+            raise
+        try:
+            b.commit()
+        except Exception as e:
+            b.rollback()
+            log.partial(con, aid)
+            logger.error("connector answer %s: entry saved, bank row not marked (%s)", aid, type(e).__name__)
+            raise HTTPException(503, {"errors": ["The entry was saved but its bank row wasn't marked. Check the "
+                                                 "check-in in the app."]})
+        logger.info("connector answer %s: entry added, %d past entries changed", aid, len(before))
+        _after(b, con, aid, state)
         st = service.load(con)
-        now = _full(con, [made["id"], *[x["id"] for x in before]])
-    changed = _changed(st, sorted(now, key=lambda t: t["id"] != made["id"]), {x["id"]: x for x in before})
-    out = {"action_id": aid, "entry_id": made["id"], "changed": changed, "count": len(changed)}
+        now = _full(con, [tid, *[x["id"] for x in before]])
+    changed = _changed(st, sorted(now, key=lambda t: t["id"] != tid), {x["id"]: x for x in before})
+    out = {"action_id": aid, "entry_id": tid, "changed": changed, "count": len(changed)}
     if lent_ref is not None:
         out["lent_to"] = st.acct[made["to_id"]].name
     return out
+
+
+def _linked(b, tid: int) -> list[int]:
+    return [r[0] for r in b.execute("SELECT id FROM txns WHERE txn_id=? AND status='linked' ORDER BY id", (tid,))]
+
+
+def _after(b, con, aid: str, state: dict) -> None:
+    """The pass the check-in's Add runs after adding a row: pair what can be paired, then (on a ledger kept from the
+    banks) add sure rows and hold balances to the bank's. The answer is already whole; a failure here is logged."""
+    try:
+        bank.link(b, service.load(con))
+        api_bank._settle(b, con)
+        rows = _linked(b, state["txn_id"])
+        if rows != state["bank_rows"]:  # the pass paired another row with the entry: Undo puts it back too
+            log.set_state(con, aid, {**state, "bank_rows": rows})
+    except Exception as e:
+        con.rollback()
+        b.rollback()
+        logger.warning("connector answer %s: the pairing pass after it failed (%s)", aid, type(e).__name__)
 
 
 @router.post("/checkin/{row_id}/answer")
@@ -247,8 +250,10 @@ def _undo(b, con, action_id: Optional[str]) -> dict:
         if a["undone_at"]:
             raise HTTPException(409, {"errors": ["That was undone already."]})
         s = a["state"]
-        tid = s["txn_id"]
         changed = HTTPException(409, {"errors": ["It changed since (in the app or the bank). Undo it in the app."]})
+        if a["kind"] != "answer":
+            raise changed  # an answer whose bank side never saved
+        tid = s["txn_id"]
         cur = _full(con, [tid])
         if not cur or cur[0] != s["entry"]:
             raise changed
@@ -264,12 +269,26 @@ def _undo(b, con, action_id: Optional[str]) -> dict:
             want = (s["after"]["what"], s["after"]["category_id"])
             if any(now.get(x["id"]) != want for x in before):
                 raise changed
-            names.revert(con, before)
-        _remove(con, [tid])
-        for bid in s["bank_rows"]:
-            api_bank.reset(bid, b)
-        log.undone(con, a["id"])
-        con.commit()
+        try:  # everything checked: one ledger transaction, then one bank transaction
+            if before:
+                names.revert(con, before, commit=False)
+            _remove(con, [tid], commit=False)
+            log.undone(con, a["id"])
+            for bid in s["bank_rows"]:
+                api_bank.unlink(b, bid)
+            con.commit()
+        except BaseException:
+            con.rollback()
+            b.rollback()
+            raise
+        try:
+            b.commit()
+        except Exception as e:
+            b.rollback()
+            logger.error("connector undo %s: entry taken back, bank rows not reset (%s)", a["id"], type(e).__name__)
+            raise HTTPException(503, {"errors": ["The entry was taken back but its bank row wasn't put back in the "
+                                                 "check-in. Check the app."]})
+        logger.info("connector undo %s: entry removed, %d past entries restored", a["id"], len(before))
     return {"undone": {"action_id": a["id"], "entry_id": tid, "entry_removed": True, "restored": len(before),
                        "back_in_checkin": s["bank_rows"]}}
 

@@ -114,21 +114,23 @@ def check(st, raw_ids, what, category_id) -> tuple[list, Optional[str], object]:
     return rows, name, c
 
 
-def apply(con, raw_ids, what, category_id) -> dict:
+def apply(con, raw_ids, what, category_id, commit: bool = True) -> dict:
     """Give every entry in `raw_ids` the name `what` and/or the category `category_id`, in one transaction (checked
-    first by `check`). Returns `before` (each row's name and category as they were) for `revert`."""
+    first by `check`). Returns `before` (each row's name and category as they were) for `revert`. `commit=False`
+    leaves the commit to the caller (the connector's answer commits once)."""
     rows, name, c = check(service.load(con), raw_ids, what, category_id)
     before = [{"id": t.id, "what": t.what, "category_id": t.category_id} for t in rows]
     for t in rows:
         con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?",
                     (name if name is not None else t.what, c.id if c is not None else t.category_id, t.id))
-    con.commit()
+    if commit:
+        con.commit()
     return {"ok": True, "count": len(rows), "before": before}
 
 
-def revert(con, raw) -> dict:
+def revert(con, raw, commit: bool = True) -> dict:
     """Undo for `apply`: each row's name and category back as `before` had them. A row deleted since, or edited so
-    that its old category no longer fits, is left as it is."""
+    that its old category no longer fits, is left as it is. `commit=False` leaves the commit to the caller."""
     if not isinstance(raw, list) or not raw or not all(isinstance(x, dict) for x in raw):
         bad("rows must be a list.")
     st = service.load(con)
@@ -141,7 +143,8 @@ def revert(con, raw) -> dict:
             continue
         con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?", (text(x.get("what"), "Name"), c.id, t.id))
         n += 1
-    con.commit()
+    if commit:
+        con.commit()
     return {"ok": True, "count": n}
 
 

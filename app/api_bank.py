@@ -689,11 +689,16 @@ def recent(b: Bank, con: Con, days: int = 7):
 def reset(bid: int, b: Bank):
     """Undo a pairing or an ignore. The entry itself stays; delete it in Tally if it shouldn't be there."""
     with bank.settling:
-        if not b.execute("UPDATE txns SET status='new', txn_id=NULL, how=NULL, decided_at=NULL WHERE id=?",
-                         (bid,)).rowcount:
+        if not unlink(b, bid):
             raise HTTPException(404)
         b.commit()
     return {"ok": True}
+
+
+def unlink(b, bid: int) -> bool:
+    """`reset` without the commit: the row back to waiting. False when there's no such row."""
+    return bool(b.execute("UPDATE txns SET status='new', txn_id=NULL, how=NULL, decided_at=NULL WHERE id=?",
+                          (bid,)).rowcount)
 
 
 @router.get("/audit/{aid}")
