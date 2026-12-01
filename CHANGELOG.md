@@ -8,6 +8,26 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.13.0 (2026-12-01)
+Changed
+- Tally files a bank row by itself only when it's obvious, and asks in the check-in otherwise.
+- Bank text that names no shop or person is always asked about: an Apple Pay line with only "STORE" and a town, a
+  bare deposit, check or reference number, a payment processor alone (a payout "FROM: Trustly, Inc"), or a payment
+  app with no one named. It gets a neutral name ("Apple Pay purchase", "Deposit", "Trustly payment") and never the
+  name an earlier row with the same text was given, and answering it teaches nothing for the next one.
+- A wire or real-time payment is recognised by who sent it, not by the words every such line starts with, so payouts
+  from two different senders no longer share one name.
+- A transfer between your own accounts is filed by itself only when both bank rows say it's a transfer, name the
+  other side's bank, or are text you have always filed as that very transfer. A pair that only matches by amount
+  is asked about: "was this a transfer from Savings, or money from someone?"
+- Money through a payment app (Zelle, Venmo, Cash App, PayPal) is never paired with a transfer from one of your own
+  accounts, or matched to such an entry already in Tally. When a transfer of the same amount is nearby, the
+  check-in's question names it.
+- Cleanup never changes what you set yourself. Tally now records who set each entry's name and category (Tally by
+  itself, you adding its guess as it was, or you by hand); suggestions leave your own entries out and say how many
+  they left, and a suggestion with only yours in it isn't shown. Nothing in Cleanup applies without a tap.
+- The check-in's name field starts empty for text that names nobody, as it does for Venmo and Zelle.
+
 ## 4.12.1 (2026-12-01)
 Fixed
 - The connector's Undo of a fix or an answer only restores entries into the very same categories they came from.
