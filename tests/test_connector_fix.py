@@ -196,9 +196,10 @@ def test_nothing_to_change(cx, client, hand):
     assert r.status_code == 422 and "Nothing would change" in r.json()["detail"]["errors"][0]
 
 
-def test_at_most_200_entries_checked_before_writing(cx, client, hand, monkeypatch):
+def test_at_most_50_entries_checked_before_writing(cx, client, hand, monkeypatch):
     from app import api_connector_fix
-    monkeypatch.setattr(api_connector_fix, "SAME_MAX", 2)
+    assert api_connector_fix.FIX_MAX == 50
+    monkeypatch.setattr(api_connector_fix, "FIX_MAX", 2)
     before = _entries(client)
     r = _fix(cx, hand["m1"], name="Corner Market", same_for_all_from_merchant=True)
     assert r.status_code == 422 and "stops at 2" in r.json()["detail"]["errors"][0]

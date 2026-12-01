@@ -8,6 +8,22 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.12.1 (2026-12-01)
+Fixed
+- The connector's Undo of a fix or an answer only restores entries into the very same categories they came from.
+  It is refused, with nothing changed, when an old category was deleted (even if a new one took its number),
+  renamed or changed type, or when any entry can't be put back; it reports how many entries it really restored.
+- A connector preview can be applied once: the backend refuses a plan hash that was already used, and the same
+  change after an Undo hashes differently, so an old preview can't apply it again.
+- Text from the bank loses invisible blanks (Hangul fillers, the Braille blank) and stray variation selectors, and
+  names sent by the connector with them are refused. An emoji keeps its style.
+- A fix's dry run no longer leaves out the entry asked about without saying so: when it already has the new name
+  and category, the dry run flags it and lists the merchant's other entries.
+- A real fix holds the ledger's write lock from its checks to its writes, so nothing can change in between.
+
+Changed
+- A connector fix changes at most 50 entries (was 200).
+
 ## 4.12.0 (2026-12-01)
 Added
 - Ask about an entry: press and hold a row in Activity, or on an account's or category's page, and pick Ask About

@@ -13,7 +13,7 @@ from . import assistant_tools as tools, bank, bank_unclear, names, owes, service
 from . import search as search_text
 from .api_bank import _link
 from .bank_names import keys
-from .connector_input import REFUSED
+from .connector_input import BLANKS, REFUSED, emoji_selector, selector
 from .inputs import bad
 
 ROWS = 100  # check-in rows returned at most (`count` says how many wait)
@@ -28,11 +28,14 @@ def cap(v: Optional[str]) -> Optional[str]:
 
 def bank_text(v: Optional[str]) -> Optional[str]:
     """A bank's raw text as the connector hands it out: NFC, every control, format (bidi, zero-width), private-use,
-    surrogate, unassigned or line/paragraph-separator character replaced by a space, whitespace runs collapsed to
-    one space, capped at TEXT_CAP. None (or nothing left) is None."""
+    surrogate, unassigned or line/paragraph-separator character and every blank that isn't whitespace (Braille
+    blank, Hangul fillers) replaced by a space, variation selectors dropped (but U+FE00-FE0F right after a symbol),
+    whitespace runs collapsed to one space, capped at TEXT_CAP. None (or nothing left) is None."""
     if v is None:
         return None
-    v = "".join(" " if unicodedata.category(ch) in REFUSED else ch for ch in unicodedata.normalize("NFC", str(v)))
+    v = unicodedata.normalize("NFC", str(v))
+    v = "".join(" " if unicodedata.category(ch) in REFUSED or ch in BLANKS
+                else "" if selector(ch) and not emoji_selector(v, i) else ch for i, ch in enumerate(v))
     return " ".join(v.split())[:TEXT_CAP] or None
 
 

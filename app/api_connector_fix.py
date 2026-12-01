@@ -8,7 +8,10 @@ engine.validate). Undo is names.revert, through POST /api/connector/undo, only w
 
 Narrower than the app on purpose: only Spending and Money in entries (named after a merchant), a category of the
 same type (no income/spending flips; transfers, saving and loans stay in the app), never a split purchase's line,
-never a deleted entry, at most 200 entries, and never an amount, date, account or note."""
+never a deleted entry, at most FIX_MAX (50) entries, and never an amount, date, account or note.
+
+A real fix runs in one write transaction (BEGIN IMMEDIATE) from its checks to its action, and its plan hash is good
+for one use (connector_log.last_touching): after the fix, or its Undo, the same request hashes differently."""
 from __future__ import annotations
 import logging
 from typing import Any, Optional
@@ -16,10 +19,12 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from . import bank, connector_log as log, connector_read as read, names, service
 from .api import Con
-from .api_connector import CATEGORY_MAX, NAME_MAX, SAME_MAX, _category
+from .api_connector import CATEGORY_MAX, NAME_MAX, _category
 from .connector_input import Body, metered, only as _only, text as _str
 from .entries import _full
 from .inputs import bad
+
+FIX_MAX = 50  # entries one fix may change (an answer's same_for_all keeps api_connector.SAME_MAX)
 
 router = APIRouter(prefix="/api/connector", dependencies=[Depends(metered)])
 logger = logging.getLogger("tally.connector")
@@ -57,14 +62,15 @@ def _plan(con, b, eid: int, name: Optional[str], ref: Any, same_all: bool) -> di
     others = names.same(con, b, st, eid)["ids"] if same_all else []
     skipped = _split(con, others)  # a split purchase's lines are left alone, as above
     ids = [eid, *[i for i in others if i not in skipped]]
-    if len(ids) > SAME_MAX:
+    if len(ids) > FIX_MAX:
         raise HTTPException(422, {"errors": [f"That would change {len(ids)} entries; the connector stops at "
-                                             f"{SAME_MAX}. Use the app for this one."]})
+                                             f"{FIX_MAX}. Use the app for this one."]})
     odd = sorted({st.cat[entries[i].category_id].type for i in ids} - ({cat.type} if cat else set(names.NAMED)))
     if odd:
         bad(f"Some of the merchant's entries are {', '.join(odd)}; fix those in the app, or leave out "
             "same_for_all_from_merchant.")
     new_cat = cat.id if cat else None
+    every = ids
     ids = [i for i in ids if (name is not None and entries[i].what != name)
            or (new_cat is not None and entries[i].category_id != new_cat)]
     if not ids:
@@ -72,7 +78,8 @@ def _plan(con, b, eid: int, name: Optional[str], ref: Any, same_all: bool) -> di
     names.check(st, ids, name, new_cat)  # the checks names.apply makes (From/To rules), on every row
     now = _full(con, ids)
     return {"st": st, "ids": ids, "now": now, "skipped": len(skipped), "cat": cat,
-            "hash": log.fix_hash(eid, name, new_cat, now)}
+            "already": eid not in ids,  # the asked entry has that name and category already; the rest still change
+            "hash": log.fix_hash(eid, name, new_cat, now, log.last_touching(con, [*every, eid]))}
 
 
 def _side(st, what: str, category_id: int) -> dict:
@@ -83,30 +90,38 @@ def _side(st, what: str, category_id: int) -> dict:
 def _fix(con, b, eid: int, name: Optional[str], ref: Any, same_all: bool, dry_run: bool,
          expect: Optional[str]) -> dict:
     with bank.settling:  # the check-in's lock: a sync or an answer can't pair rows with these entries meanwhile
-        if not dry_run:  # a dry run writes nothing: only the request limit counts it
-            log.purge(con)
-            if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
-                raise HTTPException(429, {"errors": ["That's the limit of 60 changes an hour. Try again later."]},
-                                    headers={"Retry-After": "600"})
-        p = _plan(con, b, eid, name, ref, same_all)
-        st, cat = p["st"], p["cat"]
-        if dry_run:
+        if dry_run:  # a dry run writes nothing: only the request limit counts it
+            p = _plan(con, b, eid, name, ref, same_all)
+            st, cat = p["st"], p["cat"]
             said = read.bank_texts_of(b, p["ids"])
             items = [{"entry_id": r["id"], "date": r["date"], "amount": read.usd(r["amount"]),
                       "before": _side(st, r["what"], r["category_id"]),
                       "after": _side(st, name if name is not None else r["what"],
                                      cat.id if cat else r["category_id"]),
                       "untrusted_bank_text": said.get(r["id"])} for r in p["now"]]
-            return {"dry_run": True, "entry_id": eid, "untrusted_name": read.cap(name),
-                    "category": cat.name if cat else None, "entry_ids": sorted(p["ids"]), "count": len(p["ids"]),
-                    "skipped_split": p["skipped"], "entries": items, "plan_hash": p["hash"]}
-        if expect is not None and expect != p["hash"]:
-            raise HTTPException(409, {"errors": ["That fix would now change something else than its dry run said "
-                                                 "(an entry was edited, added or removed). Run the dry run again."]})
-        try:  # one ledger transaction: the changes and the action
-            before = names.apply(con, p["ids"], name, cat.id if cat else None, commit=False)["before"]
+            return {"dry_run": True, "entry_id": eid, "entry_already_set": p["already"],
+                    "untrusted_name": read.cap(name), "category": cat.name if cat else None,
+                    "entry_ids": sorted(p["ids"]), "count": len(p["ids"]), "skipped_split": p["skipped"],
+                    "entries": items, "plan_hash": p["hash"]}
+        if con.in_transaction:
+            con.commit()  # only the request count (connector_input.metered) is open here
+        con.execute("BEGIN IMMEDIATE")  # the checks, the plan and the writes see one ledger: nothing slips between
+        try:
+            log.purge(con)
+            if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
+                raise HTTPException(429, {"errors": ["That's the limit of 60 changes an hour. Try again later."]},
+                                    headers={"Retry-After": "600"})
+            p = _plan(con, b, eid, name, ref, same_all)
+            st, cat = p["st"], p["cat"]
+            if expect is not None and (expect != p["hash"] or log.hash_used(con, p["hash"])):
+                raise HTTPException(409, {"errors": ["That fix would now change something else than its dry run "
+                                                     "said (an entry was edited, added or removed, or that dry run "
+                                                     "was used already). Run the dry run again."]})
+            before = names.apply(con, p["ids"], name, cat.id if cat else None, commit=False,
+                                 identify=True)["before"]
             after = _full(con, p["ids"])
-            aid = log.record(con, "fix", {"entry_id": eid, "before": before, "after": after})
+            aid = log.record(con, "fix", {"entry_id": eid, "before": before, "after": after,
+                                          "plan_hash": p["hash"]})
             con.commit()
         except BaseException:
             con.rollback()
@@ -121,23 +136,24 @@ def _fix(con, b, eid: int, name: Optional[str], ref: Any, same_all: bool, dry_ru
 
 
 def undo_fix(con, a: dict) -> dict:
-    """Undo of a fix (called by POST /api/connector/undo under the check-in's lock): names.revert, only when every
-    entry it changed is still exactly as the fix left it. Commits."""
+    """Undo of a fix (called by POST /api/connector/undo under the check-in's lock): a strict names.revert (all or
+    nothing, each old category still the same category), only when every entry it changed is still exactly as the
+    fix left it. Commits."""
     s = a["state"]
     after = s["after"]
     now = {r["id"]: r for r in _full(con, [r["id"] for r in after])}
     if any(now.get(r["id"]) != r for r in after):
         raise HTTPException(409, {"errors": ["It changed since (in the app or the bank). Undo it in the app."]})
     try:
-        names.revert(con, s["before"], commit=False)
+        restored = names.revert(con, s["before"], commit=False, strict=True)["count"]
         log.undone(con, a["id"])
         con.commit()
     except BaseException:
         con.rollback()
         raise
-    logger.info("connector undo %s: %d entries restored", a["id"], len(s["before"]))
+    logger.info("connector undo %s: %d entries restored", a["id"], restored)
     return {"undone": {"action_id": a["id"], "entry_id": s["entry_id"], "entry_removed": False,
-                       "restored": len(s["before"]), "back_in_checkin": []}}
+                       "restored": restored, "back_in_checkin": []}}
 
 
 @router.post("/entries/{entry_id}/fix")

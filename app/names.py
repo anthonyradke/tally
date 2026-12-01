@@ -114,12 +114,17 @@ def check(st, raw_ids, what, category_id) -> tuple[list, Optional[str], object]:
     return rows, name, c
 
 
-def apply(con, raw_ids, what, category_id, commit: bool = True) -> dict:
+def apply(con, raw_ids, what, category_id, commit: bool = True, identify: bool = False) -> dict:
     """Give every entry in `raw_ids` the name `what` and/or the category `category_id`, in one transaction (checked
-    first by `check`). Returns `before` (each row's name and category as they were) for `revert`. `commit=False`
-    leaves the commit to the caller (the connector's answer commits once)."""
-    rows, name, c = check(service.load(con), raw_ids, what, category_id)
+    first by `check`). Returns `before` (each row's name and category as they were) for `revert`; `identify` adds
+    each old category's name and type, which a strict `revert` needs to tell it is still the same category (the
+    connector's answers and fixes). `commit=False` leaves the commit to the caller (the connector commits once)."""
+    st = service.load(con)
+    rows, name, c = check(st, raw_ids, what, category_id)
     before = [{"id": t.id, "what": t.what, "category_id": t.category_id} for t in rows]
+    if identify:
+        for x in before:
+            x.update(category_name=st.cat[x["category_id"]].name, category_type=st.cat[x["category_id"]].type)
     for t in rows:
         con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?",
                     (name if name is not None else t.what, c.id if c is not None else t.category_id, t.id))
@@ -128,21 +133,40 @@ def apply(con, raw_ids, what, category_id, commit: bool = True) -> dict:
     return {"ok": True, "count": len(rows), "before": before}
 
 
-def revert(con, raw, commit: bool = True) -> dict:
+def _changed(msg: str = "It changed since (in the app or the bank). Undo it in the app.") -> HTTPException:
+    return HTTPException(409, {"errors": [msg]})
+
+
+def revert(con, raw, commit: bool = True, strict: bool = False) -> dict:
     """Undo for `apply`: each row's name and category back as `before` had them. A row deleted since, or edited so
-    that its old category no longer fits, is left as it is. `commit=False` leaves the commit to the caller."""
+    that its old category no longer fits, is left as it is. `commit=False` leaves the commit to the caller.
+
+    `strict` (the connector's Undo of an answer or a fix): all or nothing. Every row must still be there and its old
+    category must be the very same category (same id, name and type, so a deleted category whose id was handed to a
+    new one is refused) and still fit; otherwise 409 and nothing is written. Every row is then written, or the
+    whole transaction is rolled back with a 409; `count` is the number actually restored."""
     if not isinstance(raw, list) or not raw or not all(isinstance(x, dict) for x in raw):
         bad("rows must be a list.")
     st = service.load(con)
     entries = {t.id: t for t in st.txns}
-    n = 0
+    todo = []
     for x in raw:
         t = entries.get(whole(x.get("id"), "id"))
         c = st.cat.get(whole(x.get("category_id"), "Category"))
-        if t is None or c is None or validate(replace(t, category_id=c.id), c.type, st.acct):
+        if strict and ("category_name" not in x or "category_type" not in x):
+            raise _changed("That was saved before Tally checked categories on Undo. Undo it in the app.")
+        fits = t is not None and c is not None and not validate(replace(t, category_id=c.id), c.type, st.acct)
+        if fits and strict:
+            fits = x["category_name"] == c.name and x["category_type"] == c.type
+        if not fits:
+            if strict:
+                raise _changed()
             continue
-        con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?", (text(x.get("what"), "Name"), c.id, t.id))
-        n += 1
+        todo.append((text(x.get("what"), "Name"), c.id, t.id))
+    n = sum(con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?", row).rowcount for row in todo)
+    if strict and n != len(raw):
+        con.rollback()
+        raise _changed()
     if commit:
         con.commit()
     return {"ok": True, "count": n}

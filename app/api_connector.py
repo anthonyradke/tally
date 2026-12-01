@@ -171,19 +171,19 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
             if ids:
                 names.check(st, ids, name, cat.id)  # the checks apply makes, before anything is written
         plan = log.plan_hash(bid, {**over, "category_id": over.get("category_id", cat.id if lent_ref is None else None)},
-                             ids, item["amount"])
+                             ids, item["amount"], log.last_touching(con, ids, bid))
         if dry_run:
             return _dry(st, bid, over, ids, plan, cat if lent_ref is None else None)
-        if expect is not None and expect != plan:
+        if expect is not None and (expect != plan or log.hash_used(con, plan)):
             raise HTTPException(409, {"errors": ["That answer would now change something else than its dry run said "
                                                  "(the row or its past entries changed). Run the dry run again."]})
         try:  # one ledger transaction (entry, renames, action), then one bank transaction (the row's pairing)
             tid = api_bank._accept(b, service.load(con), r, over)
             made = _full(con, [tid])[0]
-            before = names.apply(con, ids, made["what"], made["category_id"], commit=False)["before"] if ids else []
+            before = names.apply(con, ids, made["what"], made["category_id"], commit=False, identify=True)["before"] if ids else []
             rows = _linked(b, tid)
             state = {"txn_id": tid, "row_id": bid, "entry": made, "bank_rows": rows, "before": before,
-                     "after": {"what": made["what"], "category_id": made["category_id"]}}
+                     "after": {"what": made["what"], "category_id": made["category_id"]}, "plan_hash": plan}
             aid = log.record(con, "answer", state)
             con.commit()
         except BaseException:
@@ -298,8 +298,7 @@ def _undo(b, con, action_id: Optional[str]) -> dict:
             if any(now.get(x["id"]) != want for x in before):
                 raise changed
         try:  # everything checked: one ledger transaction, then one bank transaction
-            if before:
-                names.revert(con, before, commit=False)
+            restored = names.revert(con, before, commit=False, strict=True)["count"] if before else 0
             _remove(con, [tid], commit=False)
             log.undone(con, a["id"])
             for bid in s["bank_rows"]:
@@ -316,8 +315,8 @@ def _undo(b, con, action_id: Optional[str]) -> dict:
             logger.error("connector undo %s: entry taken back, bank rows not reset (%s)", a["id"], type(e).__name__)
             raise HTTPException(503, {"errors": ["The entry was taken back but its bank row wasn't put back in the "
                                                  "check-in. Check the app."]})
-        logger.info("connector undo %s: entry removed, %d past entries restored", a["id"], len(before))
-    return {"undone": {"action_id": a["id"], "entry_id": tid, "entry_removed": True, "restored": len(before),
+        logger.info("connector undo %s: entry removed, %d past entries restored", a["id"], restored)
+    return {"undone": {"action_id": a["id"], "entry_id": tid, "entry_removed": True, "restored": restored,
                        "back_in_checkin": s["bank_rows"]}}
 
 

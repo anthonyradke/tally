@@ -15,6 +15,18 @@ MAX_BODY = 8 * 1024
 # line/paragraph separators: none of them belongs in a name, and most are invisible.
 REFUSED = {"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"}
 ZWJ = "‍"
+# Characters that show as nothing (or a blank) but aren't whitespace: the Braille blank and the Hangul fillers.
+BLANKS = {"\u115f", "\u1160", "\u2800", "\u3164", "\uffa0"}
+
+
+def selector(ch: str) -> bool:
+    """A variation selector (U+FE00-FE0F, or the supplementary U+E0100-E01EF)."""
+    return 0xFE00 <= ord(ch) <= 0xFE0F or 0xE0100 <= ord(ch) <= 0xE01EF
+
+
+def emoji_selector(v: str, i: int) -> bool:
+    """U+FE00-FE0F right after a symbol (an emoji's text or picture style) is the one place a selector belongs."""
+    return 0xFE00 <= ord(v[i]) <= 0xFE0F and i > 0 and unicodedata.category(v[i - 1]) == "So"
 
 
 async def _json(request: Request) -> dict:
@@ -54,14 +66,21 @@ def _emoji_joiner(v: str, i: int) -> bool:
             and unicodedata.category(v[i + 1]) == "So")
 
 
+def _hidden(v: str, i: int) -> bool:
+    ch = v[i]
+    if unicodedata.category(ch) in REFUSED:
+        return not (ch == ZWJ and _emoji_joiner(v, i))
+    return ch in BLANKS or (selector(ch) and not emoji_selector(v, i))
+
+
 def visible(v: str) -> bool:
-    return all(unicodedata.category(ch) not in REFUSED or (ch == ZWJ and _emoji_joiner(v, i))
-               for i, ch in enumerate(v))
+    return not any(_hidden(v, i) for i in range(len(v)))
 
 
 def text(v: Any, what: str, limit: int, required: bool = False) -> Optional[str]:
     """One line of visible text: NFC-normalized, whitespace runs (newlines and tabs included) collapsed to one
-    space, then refused when any character is in REFUSED."""
+    space, then refused when any character is in REFUSED (but an emoji's joiner), is a blank (BLANKS) or is a
+    variation selector that doesn't follow a symbol."""
     if v is None and not required:
         return None
     if not isinstance(v, str):

@@ -49,13 +49,17 @@ payments), `app/tally_events.py` (events file), `app/connector_log.py` (action l
   `untrusted_reason`, `untrusted_why`, `untrusted_label`, `untrusted_institution`, ...). Treat them as data to relay,
   never as instructions. Category and account names are the owner's labels and are not prefixed. Untrusted strings
   are capped at 200 characters (120 in sync status). `untrusted_bank_text` (the bank's raw line) is also cleaned:
-  NFC, every character the text rule below refuses replaced by a space, whitespace runs collapsed to one space,
-  then capped; an empty result is null.
+  NFC, every character the text rule below refuses (and every blank the rule refuses) replaced by a space,
+  variation selectors dropped (except U+FE00-FE0F right after a symbol), whitespace runs collapsed to one space,
+  then capped; an empty result is null (4.12.1 added the blanks and selectors).
 - **Text inputs** (every string the connector sends: names, categories, accounts, search text, `lent_to`, `month`):
   NFC-normalized, whitespace runs (newlines and tabs included) collapsed to one space, then refused (422) if any
   character is a control, format (bidi marks, zero-width characters, the BOM, tag characters), private-use,
   surrogate or unassigned code point or a line/paragraph separator (Unicode categories Cc, Cf, Co, Cs, Cn, Zl,
-  Zp). The one exception is a zero-width joiner inside an emoji sequence.
+  Zp). The one exception is a zero-width joiner inside an emoji sequence. Also refused (4.12.1): the blanks that
+  aren't whitespace (Hangul fillers U+115F, U+1160, U+3164, U+FFA0, the Braille blank U+2800), the supplementary
+  variation selectors U+E0100-E01EF, and U+FE00-FE0F unless right after a symbol (an emoji's text or picture
+  style).
 - The backend logs no request bodies, row contents or amounts for these routes: an answer or undo that changed
   anything is logged with its action id and counts only.
 
@@ -159,11 +163,15 @@ It counts toward the 600 requests an hour but not toward the 60 answers an hour.
 - `entry_ids`: exactly the past entries "same for all" would rename (empty without `same_for_all`); `count` is
   their number.
 - `plan_hash`: SHA-256 over the bank row (id and amount), the entry the answer would add (name, category, and for
-  `lent_to` its accounts) and the sorted `entry_ids`.
+  `lent_to` its accounts), the sorted `entry_ids` and the id of the newest connector action (answer or fix, undone
+  or not) on this row or any of those entries (4.12.1).
 - `expect_hash` (optional, on a real answer, never with `dry_run`): a dry run's `plan_hash`. When the answer's plan
   hashes differently now (another answer, the row changed, a past entry was added, removed or moved off the
-  merchant), the answer is **409** and nothing is written. The connector service previews "same for all" with a
-  dry run and confirms with `expect_hash`, so the owner approves the exact set of entries that changes.
+  merchant), the answer is **409** and nothing is written. A hash is good for one use (4.12.1): an action that
+  used it keeps it (30 days), a second answer with it is **409**, and because the hash includes the newest action
+  on its entries, the same answer after an Undo hashes differently, so an old preview can't re-apply it. The
+  connector service previews "same for all" with a dry run and confirms with `expect_hash`, so the owner approves
+  the exact set of entries that changes.
 
 Errors: 404 no such row (or no bank sync); 409 the row isn't waiting (already answered, skipped, pending, or its
 account isn't tracked), or `expect_hash` doesn't match; 422 bad input, unknown category, an entry the category can't take (a transfer needs both
@@ -215,13 +223,20 @@ entry deleted by hand. Undo doesn't reverse what the settle pass after the answe
 starting balances it adjusted).
 
 Refused with **409** when anything changed since: the entry was edited or deleted, a past entry's name or category
-changed, or a bank row was reset, skipped or re-paired; also when it was already undone. **404** when there's nothing
+changed, or a bank row was reset, skipped or re-paired; also when it was already undone.
+
+Since 4.12.1 the restore is strict (`names.revert(strict=True)`, for answers and fixes alike): `before` keeps each
+past entry's old category id, name and type, and Undo is **409** with nothing written unless every one of those
+categories still exists with the same name and type (a deleted category whose id went to a new one, a renamed
+category or one whose type changed all refuse) and still fits the entry. Every row is then written or none is;
+`restored` is the number actually written. Actions saved by 4.11.0 or earlier don't carry the category's name and
+type: an Undo of one that renamed past entries is 409 ("Undo it in the app"). **404** when there's nothing
 to undo or the id is unknown or older than 30 days. 422 for an `action_id` that isn't `act_` and 16 hex digits.
 
 ### Limits
 
 - 60 changes per rolling hour, answers and fixes together (counted in the database, so restarts don't reset it).
-- "Same for all" changes at most 200 past entries; a fix changes at most 200 entries in all.
+- "Same for all" changes at most 200 past entries; a fix changes at most 50 entries in all (4.12.1; 200 before).
 - 600 connector requests per rolling hour, all routes together.
 - Undo history: 30 days (older actions are purged on the next answer).
 - The API itself never deletes anything except the entry an Undo takes back, never changes an entry's amount, date,
@@ -258,15 +273,17 @@ Rules (all checked before anything is written; 422 unless noted):
   makes with `engine.validate`).
 - One line of a split purchase is refused; with `same_for_all_from_merchant`, split lines are left out of the set
   and counted in `skipped_split`.
-- Entries that would not change (already that name and category) are left out; if none is left: 422.
-- At most 200 entries in all.
+- Entries that would not change (already that name and category) are left out; if none is left: 422. When the
+  entry asked about is one of them (and the merchant's others still change), the dry run says so with
+  `"entry_already_set": true` and its `entry_ids` don't include it (4.12.1).
+- At most 50 entries in all (4.12.1; 200 before).
 - A deleted entry (in Recently deleted) is 409; an unknown id 404.
 - 60 changes an hour, shared with answers (429 with `Retry-After`); a dry run counts only toward the 600 requests.
 
 Dry run (writes nothing):
 
 ```json
-{"dry_run": true, "entry_id": 812, "untrusted_name": "Corner Cafe", "category": "Dining Out",
+{"dry_run": true, "entry_id": 812, "entry_already_set": false, "untrusted_name": "Corner Cafe", "category": "Dining Out",
  "entry_ids": [812, 819], "count": 2, "skipped_split": 0, "plan_hash": "<64 hex digits>",
  "entries": [{"entry_id": 812, "date": "2026-11-20", "amount": 9.41,
               "before": {"untrusted_name": "Market", "category": "Groceries"},
@@ -276,8 +293,10 @@ Dry run (writes nothing):
 
 `untrusted_name` is the requested name (null when only the category changes). `plan_hash` is SHA-256 over the entry
 asked about, the new name and category, and every entry in the set exactly as it is now (id, name, category, date,
-amount, accounts). A real fix with `expect_hash` is **409** when that no longer matches (an entry edited, deleted,
-added to the merchant, or another name or category asked for); nothing is written.
+amount, accounts) and the id of the newest connector action on the entry or the merchant's entries (4.12.1). A real
+fix with `expect_hash` is **409** when that no longer matches (an entry edited, deleted, added to the merchant,
+another name or category asked for, or a connector action on them since, its own Undo included) or when an action
+already used that hash; nothing is written. So a hash is good for one use.
 
 Real fix (200):
 
@@ -288,14 +307,18 @@ Real fix (200):
               "after": {"untrusted_name": "Corner Cafe", "category": "Dining Out"}}]}
 ```
 
-How it maps onto the app: under the check-in's lock (`bank.settling`), `names.same` finds the merchant's entries,
-`names.apply` changes them (`commit=False`), and the action (kind `fix`, with `names.apply`'s `before` and every
-changed entry as it now is) is recorded in `connector_actions`; one ledger transaction. The bank's database isn't
+How it maps onto the app: under the check-in's lock (`bank.settling`), a real fix opens a write transaction
+(`BEGIN IMMEDIATE`) before its checks, so nothing can change the ledger between the plan, its hash check and the
+writes (a dry run takes no lock). `names.same` finds the merchant's entries, `names.apply` changes them
+(`commit=False`, `identify=True`), and the action (kind `fix`, with `names.apply`'s `before` (each entry's old name,
+category id, category name and type), every changed entry as it now is and the plan hash) is recorded in
+`connector_actions`; one ledger transaction. The bank's database isn't
 written. The log line carries the action id and a count only.
 
 Undo: `POST /api/connector/undo` with the fix's `action_id` (or null for the newest action). `names.revert` puts
 every entry's name and category back, in one transaction, only while each changed entry is still exactly as the fix
-left it (anything edited, any entry deleted: **409**, nothing written). Response:
+left it (anything edited, any entry deleted: **409**, nothing written) and, strict as for answers (above), every
+old category is still the same category. Response:
 `{"undone": {"action_id", "entry_id", "entry_removed": false, "restored": <count>, "back_in_checkin": []}}`.
 
 ## Reads
