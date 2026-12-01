@@ -72,7 +72,7 @@ export default function Accounts() {
       <Animated.ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} onScroll={scroll.onScroll} scrollEventThrottle={16}
         scrollEnabled={!dragging} contentContainerStyle={{ padding: space.l, paddingTop: TOP_SPACE, gap: space.xxl, paddingBottom: 120 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
-        <PageTitle>Accounts</PageTitle>
+        <PageTitle at={scroll.title}>Accounts</PageTitle>
         {gate.block ?? (L.b && !all.length ? <Empty symbol="building.columns" title="No Accounts" body={bank ? 'Connect a bank in Settings.' : undefined} /> : (
           <>
             {gate.note}
@@ -138,7 +138,7 @@ export default function Accounts() {
           </>
         ))}
       </Animated.ScrollView>
-      <TickerBar pull={scroll.pull} />
+      <TickerBar scroll={scroll} />
     </>
   )
 }

@@ -2,7 +2,7 @@
 // shows the system's Face ID sheet before any figure is on screen. It asks on every cold start and on coming back
 // after more than five minutes in the background; Control Center, the Face ID sheet itself, Plaid Link, the photo
 // picker and share sheets only make Tally 'inactive' and never count. On by default when the phone has Face ID set
-// up (Settings, FaceIdRow). Whether it's on or not, Tally is covered while it's in the app switcher.
+// up (Settings, FaceIdRow). The app switcher shows Tally uncovered unless it's locked.
 //
 // The prompt allows the iPhone passcode after failed scans (the module's default device fallback). The token is not
 // stored behind Face ID in the keychain (SecureStore's requireAuthentication): after a biometric lockout, or with
@@ -37,7 +37,7 @@ export const lockDue = (g: Gate, now: number, on: boolean) => g.locked || (on &&
 
 /** `available`: the phone has Face ID (or Touch ID) set up. `enabled`: the setting (effective only when available).
  *  `asking`: the system sheet is up. `opened`: unlocked once since launch, so the screens may mount.
- *  `cover`: the app-switcher cover. `held`: a tally:// link waiting for the unlock. */
+ *  `cover`: Tally is away (in the app switcher or behind another app). `held`: a tally:// link waiting for the unlock. */
 interface Lock extends Gate {
   ready: boolean; available: boolean; enabled: boolean; asking: boolean; opened: boolean; cover: boolean; held: string | null
 }

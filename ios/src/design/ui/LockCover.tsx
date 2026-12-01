@@ -1,8 +1,8 @@
-// What covers Tally in the app switcher and while it waits for Face ID: the system's material blur with the app's
-// icon, the way Apple's own apps hide themselves. It floats in its own layer over every screen, sheet and notice, and
-// VoiceOver reads nothing under it (the layer is modal for accessibility). In the switcher it's there at once, since
-// iOS takes its snapshot as Tally leaves. Locked, the system's Face ID sheet comes up over it; a cancel leaves one
-// button to try again. Unlocking lifts it with a light tap.
+// What covers Tally while it waits for Face ID: the system's material blur with the app's icon, the way Apple's own
+// apps hide themselves. It floats in its own layer over every screen, sheet and notice, and VoiceOver reads nothing
+// under it (the layer is modal for accessibility). The system's Face ID sheet comes up over it; a cancel leaves one
+// button to try again. Unlocking lifts it with a light tap. The app switcher shows Tally as it is (the owner's choice,
+// 2026-12-01): the cover only appears there while Tally is locked.
 import { useEffect, useRef } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -20,11 +20,10 @@ const OUT_MS = 250
 const OUT = FadeOut.springify().duration(OUT_MS).dampingRatio(1)
 
 export function LockCover() {
-  const cover = useLock((s) => s.cover)
   const locked = useLock((s) => s.locked)
   const retry = useLock((s) => s.locked && s.tried && !s.asking)
   const insets = useSafeAreaInsets()
-  const shown = cover || locked
+  const shown = locked
   // The layer stays a moment after the cover lifts, so the cover fades out instead of vanishing.
   const mounted = useLinger(shown, OUT_MS + 150)
   const was = useRef(locked)

@@ -2,7 +2,7 @@
 // a row and drag it), give any of them a shorter name (tap the name), and choose which accounts get a chip. Kept on
 // this phone (prefs.ts).
 import { useMemo, useState } from 'react'
-import { Alert, ScrollView, Switch, View } from 'react-native'
+import { Alert, ScrollView, View } from 'react-native'
 import { router, Stack } from 'expo-router'
 import { success, tick } from '@/design/haptics'
 import { useLedger } from '@/design/ledger'
@@ -10,6 +10,7 @@ import { accountLook } from '@/design/look'
 import { arrange, named, usePrefs } from '@/design/prefs'
 import { radius, space, usePalette } from '@/design/theme'
 import { Logo } from '@/design/ui/Logo'
+import { Toggle } from '@/design/ui/native/Toggle'
 import { Press } from '@/design/ui/Press'
 import { SF } from '@/design/ui/SF'
 import { Sortable } from '@/design/ui/Sortable'
@@ -46,9 +47,13 @@ export default function ActivityFilters() {
     alignItems: 'center' as const, paddingHorizontal: space.m, gap: space.m }
   return (
     <>
-      <Stack.Screen options={{ title: 'Edit Filters', headerRight: () => (
-        <Press feel="none" onPress={() => router.back()} hitSlop={10} accessibilityLabel="Done"><Txt v="headline" color={p.tint}>Done</Txt></Press>
-      ) }} />
+      {/* iOS draws Done as the system's prominent glass button, as on every Settings page; headerRight is the web
+          preview's. */}
+      <Stack.Screen options={{ title: 'Edit Filters',
+        unstable_headerRightItems: () => [{ type: 'button', label: 'Done', variant: 'done', accessibilityLabel: 'Done', onPress: () => router.back() }],
+        headerRight: () => (
+          <Press feel="none" haptic={false} onPress={() => router.back()} hitSlop={10} accessibilityLabel="Done"><Txt v="headline" color={p.tint}>Done</Txt></Press>
+        ) }} />
       <ScrollView scrollEnabled={!dragging} contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: p.bg }}
         contentContainerStyle={{ padding: space.l, gap: space.s, paddingBottom: 60 }}>
         <Txt v="footnote" tone="label2" style={{ paddingHorizontal: space.s }}>Hold a row and drag it to move it. Tap a name to rename it.</Txt>
@@ -76,7 +81,7 @@ export default function ActivityFilters() {
                 <Press feel="none" haptic={false} style={{ flex: 1 }} onPress={() => rename(named(prefs.chipNames, a.id, a.name), a.name, (n) => set({ chipNames: { ...usePrefs.getState().chipNames, [String(a.id)]: n } }))}>
                   <Txt v="body" numberOfLines={1} tone={shown ? 'label' : 'label3'}>{named(prefs.chipNames, a.id, a.name)}</Txt>
                 </Press>
-                <Switch value={shown} accessibilityLabel={`Show ${a.name}`} onValueChange={(v) => {
+                <Toggle value={shown} label={`Show ${a.name}`} onChange={(v) => {
                   tick()
                   const hidden = usePrefs.getState().chipsHidden
                   set({ chipsHidden: v ? hidden.filter((x) => x !== a.id) : [...hidden, a.id] })

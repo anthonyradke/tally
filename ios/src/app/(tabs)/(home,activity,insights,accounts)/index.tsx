@@ -99,7 +99,7 @@ export default function Summary() {
       <Animated.ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} onScroll={scroll.onScroll} scrollEventThrottle={16}
         contentContainerStyle={{ padding: space.l, paddingTop: TOP_SPACE, gap: space.xxl, paddingBottom: 120 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
-        <PageTitle>Summary</PageTitle>
+        <PageTitle at={scroll.title}>Summary</PageTitle>
         {gate.block ?? (L.b && !L.b.accounts.length ? (
           <Empty symbol="building.columns" title="No Accounts" body={bank ? 'Connect a bank in Settings.' : undefined} />
         ) : (
@@ -162,7 +162,7 @@ export default function Summary() {
           </>
         ))}
       </Animated.ScrollView>
-      <TickerBar pull={scroll.pull} />
+      <TickerBar scroll={scroll} />
     </>
   )
 }

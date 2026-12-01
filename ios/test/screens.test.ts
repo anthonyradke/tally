@@ -31,7 +31,7 @@ test('every tab opens Settings from a button straight in the shared header toolb
   for (const name of ['index.tsx', 'activity.tsx', 'insights.tsx', 'accounts.tsx']) {
     const text = readFileSync(join(src, 'app/(tabs)/(home,activity,insights,accounts)', name), 'utf8')
     assert.match(text, /\{TAB_TOOLBAR\}/, name)
-    assert.match(text, /<TickerBar pull=\{scroll\.pull\} \/>/, name)
+    assert.match(text, /<TickerBar scroll=\{scroll\} \/>/, name)
   }
 })
 

@@ -126,13 +126,13 @@ export default function Activity() {
 
   // A new screenful under the old one (hidden until the move starts), from the top of the list as Mail does.
   const begin = useCallback((f: Filter, side: number, kind: Face['kind']) => {
-    if (scroll.y.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: -scroll.top, animated: false })
+    if (scroll.y.get() > 4) list.current?.getScrollResponder()?.scrollTo({ y: -scroll.bar.get(), animated: false })
     dir.set(side)
     setFaces((fs) => {
       const c = fs[fs.length - 1]
       return [{ ...c, days: c.kind === 'rows' ? shown.current.head : undefined, empty: shown.current.empty }, { gen: c.gen + 1, filter: f, kind }]
     })
-  }, [dir, scroll.y, scroll.top])
+  }, [dir, scroll.y, scroll.bar])
   const finish = useCallback((gen: number) => setFaces((fs) => fs.filter((x) => x.gen >= gen)), [])
   // Once the new screenful is laid out and a frame has been drawn with it (hidden), both ride the move on the UI
   // thread, then the old one goes. Started any sooner, a slow first frame of the new rows ate the start of the move.
@@ -176,7 +176,7 @@ export default function Activity() {
   const listHeader = (
     <View>
       <View style={{ paddingHorizontal: space.l, paddingTop: TOP_SPACE, paddingBottom: space.s, gap: space.m }}>
-        <PageTitle>Activity</PageTitle>
+        <PageTitle at={scroll.title}>Activity</PageTitle>
         {gate.note}
         {/* A new order starts the switcher afresh, on the filter you're on. */}
         <Switcher key={KEYS.join()} options={filters} initial={want} onChange={choose} />
@@ -230,7 +230,7 @@ export default function Activity() {
         renderItem={renderItem}
         ListFooterComponent={footer}
       />
-      <TickerBar pull={scroll.pull} />
+      <TickerBar scroll={scroll} />
     </>
   )
 }

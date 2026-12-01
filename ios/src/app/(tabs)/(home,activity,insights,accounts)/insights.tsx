@@ -113,7 +113,7 @@ export default function Insights() {
     <Animated.ScrollView contentInsetAdjustmentBehavior="automatic" style={{ backgroundColor: 'transparent' }} onScroll={scroll.onScroll} scrollEventThrottle={16}
       contentContainerStyle={{ padding: space.l, paddingTop: TOP_SPACE, gap: space.xxl, paddingBottom: 120 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
-      <PageTitle>Insights</PageTitle>
+      <PageTitle at={scroll.title}>Insights</PageTitle>
       {gate.block ?? (empty ? <Empty symbol="chart.bar" title="No History Yet" /> : (
         <>
           {gate.note}
@@ -162,7 +162,7 @@ export default function Insights() {
         </>
       ))}
     </Animated.ScrollView>
-    <TickerBar pull={scroll.pull} />
+    <TickerBar scroll={scroll} />
     </>
   )
 }
