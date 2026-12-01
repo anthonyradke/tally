@@ -60,10 +60,18 @@ a drawn checkmark. Haptics mark taps (light), commits (success) and refusals (th
 ## Ask
 - A sheet like Settings, opened from the speech-bubbles button on Summary: the conversations newest first (swipe
   left to delete, with Undo), New Question, and a few questions to start from.
-- The chat reads like Messages: the question in a tint bubble on the right, the answer as plain text on the
-  background (simple markdown: bold, lists), never a bubble. While it's being written, three dots pulse in turn with
-  what it's looking up ("Searching entries"); the text appears as it comes.
-- A change Ask suggests is a card under the answer: what it does, how many entries, a few of them, and one Apply.
-  Applied, the card says so with Undo, and a notice offers Undo too. Nothing changes until Apply.
-- The input bar sits on the keyboard; send turns into stop while an answer is being written. Offline it says Ask
-  needs a connection: questions are never queued.
+- Since 4.8.0 the chat follows T3 Code's (THIRD_PARTY_NOTICES.md) in structure, density and motion, in Tally's
+  colors: the question in a gray bubble on the right (80% wide at most), the answer as plain 15 pt text (simple
+  markdown: bold, lists) under its work log, never a bubble.
+- The work log: one 24 pt row per step, a muted symbol and a label made from what it looked up ("Searching entries ·
+  Chipotle, Nov 2026"). A running row shimmers (a soft band sweeps the label, rests, sweeps again) with a small
+  spinner at its end, then shows its time and a check. Thinking is a row too ("Thinking", then "Thought"). Under a
+  running answer, "Working for 12s" over a hairline. Finished, the log folds into one line ("Used 3 tools · 4s")
+  with a chevron that turns as it opens; past answers keep it.
+- A new question opens on what Ask does and four questions to start from, in the middle of the space.
+- A change Ask suggests is a compact card under the answer: one title line with how many entries, a few of them, and
+  Apply. Applied, the card says so with Undo, and a notice offers Undo too. Nothing changes until Apply.
+- The input is a rounded card on the keyboard; its arrow lights up in the tint when there's text and turns into a
+  red stop while an answer is being written. Offline it says Ask needs a connection: questions are never queued.
+- In the web preview, rows and paragraphs appear without their entering animations (Reanimated takes them out of
+  the flow there), and SF Symbols are line stand-ins (`design/ui/glyphs.tsx`).

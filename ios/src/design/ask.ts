@@ -1,6 +1,7 @@
 // Ask, the assistant: what its screens show, apart from the views so it can be tested. The simple markdown its
 // answers use, the thread with an answer still being written in it, what a card says, and how a failure reads.
 import { ApiError, unreachable, type AskCard, type AskJob, type AskMessage } from '@/lib/api'
+import type { LiveJob } from './askWork'
 import { formatCents } from '@/lib/money'
 
 /** Query keys: the conversation list and whether Ask is set up. Never kept on the phone (lib/data keepOnPhone). */
@@ -58,11 +59,11 @@ export function blocks(text: string): Block[] {
 export const plain = (text: string) => blocks(text).map((b) => b.spans.map((s) => s.text).join('')).join('\n')
 
 /** A message in the thread, or the answer being written (`live`). */
-export type Item = { key: string; message: AskMessage; live?: AskJob }
+export type Item = { key: string; message: AskMessage; live?: LiveJob }
 
 /** The thread to draw: the stored messages, then the question just sent until the server has it, then the answer
  *  being written until the stored one arrives. */
-export function thread(messages: AskMessage[], sent: AskMessage | null, job: AskJob | null): Item[] {
+export function thread(messages: AskMessage[], sent: AskMessage | null, job: LiveJob | null): Item[] {
   const items: Item[] = messages.map((m) => ({ key: `m${m.id}`, message: m }))
   if (sent && !messages.some((m) => m.id === sent.id)) items.push({ key: `m${sent.id}`, message: sent })
   if (job && !(job.message_id !== null && messages.some((m) => m.id === job.message_id))) {
@@ -74,9 +75,6 @@ export function thread(messages: AskMessage[], sent: AskMessage | null, job: Ask
 /** Whether a finished job's message is in the conversation yet (then the live bubble can go). */
 export const landed = (job: AskJob, messages: AskMessage[]) =>
   job.status !== 'running' && (job.message_id === null || messages.some((m) => m.id === job.message_id))
-
-/** What the typing indicator says. */
-export const working = (job: AskJob) => job.tool ?? (job.text ? 'Writing' : 'Thinking')
 
 /** An entry on a card: "Nov 12 · Costco · $84.10". */
 export function entryLine(e: { date: string; what: string; amount: number }): string {
@@ -129,7 +127,8 @@ export function whenLabel(iso: string, now: Date = new Date()): string {
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })
 }
 
-/** Questions to start from when there are no conversations yet. */
+/** Questions to start from when there are no conversations yet, and the symbols the new-question page gives them. */
+export const STARTER_SYMBOLS = ['fork.knife', 'chart.line.uptrend.xyaxis', 'cart', 'repeat'] as const
 export const STARTERS = [
   'What did I spend on dining this month?',
   'Why is this month higher than last?',

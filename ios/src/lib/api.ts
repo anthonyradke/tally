@@ -107,10 +107,25 @@ export interface AskEntry { id: number | null; date: string; what: string; categ
 /** A change the assistant proposed: `names` renames and/or recategorizes `count` entries, `add` adds one entry.
  *  Nothing changes until Apply; `state` says whether it has been applied or undone since. */
 export interface AskCard { id: string; kind: 'names' | 'add'; title: string; summary: string; detail: string; count: number; entries: AskEntry[]; state: 'proposed' | 'applied' | 'undone' }
-export interface AskMessage { id: number; role: 'user' | 'assistant'; text: string; error: string | null; created_at: string; proposals: AskCard[] }
+/** One step of an answer's work log (app/assistant_events.py). A tool call has a label made from its input
+ *  ("Searching entries · Pebble, Nov 2026"); times are ms from the start of the answer. A changed event comes again
+ *  with a new `seq` and the same `id`. */
+export type AskEvent = { id: string; seq: number } & (
+  | { kind: 'tool'; name: string; label: string; status: AskToolStatus; start_ms: number; end_ms: number | null }
+  | { kind: 'thinking'; status: AskToolStatus; start_ms: number; end_ms: number | null }
+  | { kind: 'text'; part: number; at_ms: number }
+  | { kind: 'proposal'; title: string; at_ms: number }
+  | { kind: 'status'; status: AskJob['status']; at_ms: number })
+export type AskToolStatus = 'running' | 'done' | 'error' | 'stopped'
+/** A finished answer's work log: its steps (tool calls, and thinking as name `thinking`) and how long it took. Null
+ *  on answers from before 4.8.0. */
+export interface AskWork { tools: { name: string; label: string; status: AskToolStatus; start_ms: number; end_ms: number | null }[]; duration_ms: number }
+export interface AskMessage { id: number; role: 'user' | 'assistant'; text: string; error: string | null; created_at: string; proposals: AskCard[]; work?: AskWork | null }
 /** An answer being written: poll it until `status` isn't `running`; `tool` is what it's looking up right now.
- *  `message_id`: the stored message once it's finished. */
-export interface AskJob { id: string; conversation_id: string; status: 'running' | 'done' | 'error' | 'stopped'; text: string; tool: string | null; proposals: AskCard[]; error: string | null; message_id: number | null }
+ *  `message_id`: the stored message once it's finished. `events`: the work log, only those changed after the `after`
+ *  the poll sent (`seq` is the newest); `elapsed_ms`: how long it has run. Missing from a server before 4.8.0. */
+export interface AskJob { id: string; conversation_id: string; status: 'running' | 'done' | 'error' | 'stopped'; text: string; tool: string | null; proposals: AskCard[]; error: string | null; message_id: number | null
+  events?: AskEvent[]; seq?: number; elapsed_ms?: number }
 export interface AskSummary { id: string; title: string; created_at: string; updated_at: string; preview: string }
 /** `job`: the answer being written for it right now, if any (reopening the chat picks it up). */
 export interface AskConversation { id: string; title: string; created_at: string; updated_at: string; messages: AskMessage[]; job: AskJob | null }
@@ -283,7 +298,8 @@ export const api = {
     /** Starts an answer; poll `job` for it. 501: Ask isn't set up on the server; 409: another answer is running. */
     chat: (message: string, conversationId?: string | null) =>
       call<{ job: AskJob; conversation_id: string; message: AskMessage }>('POST', '/assistant/chat', conversationId ? { message, conversation_id: conversationId } : { message }),
-    job: (id: string) => call<AskJob>('GET', `/assistant/jobs/${encodeURIComponent(id)}`, undefined, 8_000),
+    /** `after`: the `seq` of the last poll, so only events changed since come back. */
+    job: (id: string, after = 0) => call<AskJob>('GET', `/assistant/jobs/${encodeURIComponent(id)}?after=${after}`, undefined, 8_000),
     stop: (id: string) => call<{ ok: true }>('POST', `/assistant/jobs/${encodeURIComponent(id)}/stop`),
     /** Deleted at once; `restore` within a day is its Undo. */
     remove: (id: string) => call<{ ok: true }>('DELETE', `/assistant/conversations/${encodeURIComponent(id)}`),

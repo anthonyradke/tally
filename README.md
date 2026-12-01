@@ -122,7 +122,9 @@ Each question runs a language-model command-line client on the server (`TALLY_AS
 owner's own subscription through its environment) with every built-in tool turned off. Its only tools come from
 `app/assistant_mcp.py`, a small MCP server that opens the ledger read-only. `propose_change` checks a change with the
 same code as the route that would make it and returns it as a card; applying the card goes through that route. The
-app polls the answer while it's written, since React Native's `fetch` can't read a streamed body.
+app polls the answer while it's written, since React Native's `fetch` can't read a streamed body: each poll sends
+the last event it saw and gets back only the work-log events that changed since (`app/assistant_events.py`), so the
+tool calls show live as rows. A finished answer keeps its work log.
 
 ### The app
 

@@ -14,6 +14,11 @@ export const rise = (delay = 0, by = 10) => new Keyframe({
   100: { opacity: 1, transform: [{ translateY: 0 }], easing: EASE },
 }).duration(520).delay(delay)
 
+/** An entering animation only on the phone. In the web preview, Reanimated takes rows out of the flow (position:
+ *  absolute) once a sibling in a growing list is removed, so the live parts of Ask (rows arriving every poll) just
+ *  appear there. */
+export const onPhone = <T,>(a: T): T | undefined => (process.env.EXPO_OS === 'web' ? undefined : a)
+
 export const fadeIn = (delay = 0) => FadeIn.duration(260).delay(delay).easing(EASE)
 export const fadeOut = FadeOut.duration(160)
 

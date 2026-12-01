@@ -25,7 +25,9 @@ export default function AskStack() {
       headerBackButtonDisplayMode: 'minimal',
       unstable_headerRightItems: () => [{ type: 'button', label: 'Done', variant: 'done', accessibilityLabel: 'Done', onPress: () => closeSheet(navigation) }],
       headerRight: () => (
-        <Press feel="none" haptic={false} hitSlop={10} accessibilityLabel="Done" onPress={() => closeSheet(navigation)}>
+        // The web preview's header puts this flush against the edge; the phone uses the item above instead.
+        <Press feel="none" haptic={false} hitSlop={10} accessibilityLabel="Done" onPress={() => closeSheet(navigation)}
+          style={process.env.EXPO_OS === 'web' ? { paddingHorizontal: 16 } : undefined}>
           <Txt v="headline" color={p.tint}>Done</Txt>
         </Press>
       ),

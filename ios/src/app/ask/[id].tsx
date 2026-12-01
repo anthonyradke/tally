@@ -1,45 +1,89 @@
-// One conversation with Ask (`new` until the first question is sent). A question starts an answer on the server;
-// the app can't read a streamed reply, so it polls the answer every half second and draws it as it's written, with
-// what it's looking up meanwhile. Proposed changes come as cards with Apply. Leaving stops the polling, and the
-// server stops an answer nobody polls; coming back to a chat whose answer is still running picks it up again.
-import { useEffect, useRef, useState } from 'react'
+// One conversation with Ask (`new` until the first question is sent), laid out like T3 Code's chat: questions in
+// bubbles on the right, answers as plain text under their work log. A question starts an answer on the server; the
+// app can't read a streamed reply, so it polls every quarter second for what changed (`after` the last poll): each
+// tool call appears as a row that shimmers while it runs and turns to a check, the text comes in as it's written,
+// and "Working for 12s" counts underneath. A finished answer folds its log into one line. Proposed changes come as
+// cards with Apply. Leaving stops the polling, and the server stops an answer nobody polls; coming back to a chat
+// whose answer is still running picks it up again.
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ScrollView, View } from 'react-native'
 import { router, Stack, useLocalSearchParams } from 'expo-router'
 import { useQuery } from '@tanstack/react-query'
 import Animated from 'react-native-reanimated'
-import { api, ApiError, type AskJob, type AskMessage } from '@/lib/api'
+import { api, ApiError, type AskMessage } from '@/lib/api'
 import { queryClient } from '@/lib/data'
-import { askFailure, ASK_LIST, ASK_STATUS, landed, STARTERS, thread, working, type Item } from '@/design/ask'
+import { askFailure, ASK_LIST, ASK_STATUS, landed, STARTER_SYMBOLS, STARTERS, thread, type Item } from '@/design/ask'
+import { absorb, liveWork, waiting, type LiveJob } from '@/design/askWork'
 import { useBusy } from '@/design/busy'
 import { failure, tap } from '@/design/haptics'
-import { fadeIn } from '@/design/motion'
-import { space, usePalette } from '@/design/theme'
+import { fadeIn, onPhone, rise } from '@/design/motion'
+import { alpha, usePalette } from '@/design/theme'
 import { AskCard } from '@/design/ui/AskCard'
 import { AskComposer } from '@/design/ui/AskComposer'
-import { Answer, Question, Typing } from '@/design/ui/AskText'
+import { Answer, PROSE, Question } from '@/design/ui/AskText'
+import { LiveWork, WorkFold, Working } from '@/design/ui/AskWork'
 import { Empty } from '@/design/ui/List'
 import { Press } from '@/design/ui/Press'
 import { SF } from '@/design/ui/SF'
 import { Txt } from '@/design/ui/Txt'
 
-const POLL_MS = 500
+const POLL_MS = 250
+const FOLLOW_PX = 80 // within this of the end, the thread follows new text; scrolled further up, it stays put
 
-function Bubble({ item, conversationId }: { item: Item; conversationId: string | null }) {
+function Problem({ text }: { text: string }) {
   const p = usePalette()
+  return (
+    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }} accessibilityLiveRegion="polite">
+      <SF name="exclamationmark.triangle.fill" size={14} color={p.orange} />
+      <Txt v="subhead" tone="label2" style={{ flex: 1 }}>{text}</Txt>
+    </View>
+  )
+}
+
+function Turn({ item, conversationId }: { item: Item; conversationId: string | null }) {
   const { message: m, live } = item
-  if (m.role === 'user') return <Question text={m.text} faded={m.id < 0} />
+  if (m.role === 'user') return <Animated.View entering={m.id < 0 ? onPhone(rise(0, 8)) : undefined}><Question text={m.text} faded={m.id < 0} /></Animated.View>
   const running = live?.status === 'running'
   return (
-    <Animated.View entering={live ? fadeIn() : undefined} style={{ gap: space.m }}>
-      {m.text ? <Answer text={m.text} /> : null}
-      {running && <Typing label={working(live)} />}
-      {m.error ? (
-        <View style={{ flexDirection: 'row', gap: space.s, alignItems: 'flex-start' }}>
-          <SF name="exclamationmark.triangle.fill" size={15} color={p.orange} />
-          <Txt v="subhead" tone="label2" style={{ flex: 1 }}>{m.error}</Txt>
+    <Animated.View entering={live ? onPhone(fadeIn()) : undefined} style={{ gap: 8 }}>
+      {running ? <LiveWork events={live.events} thinking={waiting(live)} />
+        : <WorkFold work={m.work ?? (live ? liveWork(live) : null)} />}
+      {m.text ? <Answer text={m.text} live={!!live} /> : null}
+      {m.error ? <Problem text={m.error} /> : null}
+      {m.proposals.length ? (
+        <View style={{ gap: 8, marginTop: 4 }}>
+          {m.proposals.map((c) => <AskCard key={c.id} card={c} conversationId={conversationId} waiting={running} />)}
         </View>
       ) : null}
-      {m.proposals.map((c) => <AskCard key={c.id} card={c} conversationId={conversationId} waiting={!!live} />)}
+      {running ? <Working startedAt={live.startedAt} /> : null}
+    </Animated.View>
+  )
+}
+
+/** The new-question page: what Ask does and four questions to start from, in the middle of the space. */
+function Start({ onPick }: { onPick: (q: string) => void }) {
+  const p = usePalette()
+  return (
+    <Animated.View entering={rise(60)} style={{ flex: 1, justifyContent: 'center', gap: 8, paddingVertical: 24 }}>
+      <View style={{ width: 48, height: 48, borderRadius: 15, borderCurve: 'continuous', alignSelf: 'center', alignItems: 'center',
+        justifyContent: 'center', backgroundColor: alpha(p.tint, 0.14), marginBottom: 8 }}>
+        <SF name="sparkles" size={24} color={p.tint} weight="medium" />
+      </View>
+      <Txt v="title3" center>Ask About Your Money</Txt>
+      <Txt tone="label2" center style={[PROSE, { paddingHorizontal: 16 }]}>Answers come from your ledger. If something should change, Ask suggests it and you decide.</Txt>
+      <View style={{ gap: 8, marginTop: 20 }}>
+        {STARTERS.map((q, i) => (
+          <Animated.View key={q} entering={rise(140 + i * 50, 8)}>
+            <Press onPress={() => onPick(q)} accessibilityLabel={`Ask: ${q}`}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 14,
+                borderCurve: 'continuous', backgroundColor: p.card }}>
+              <SF name={STARTER_SYMBOLS[i]} size={16} color={p.tint} />
+              <Txt numberOfLines={1} style={[PROSE, { flex: 1 }]}>{q}</Txt>
+              <SF name="arrow.up" size={13} color={p.label3} weight="semibold" />
+            </Press>
+          </Animated.View>
+        ))}
+      </View>
     </Animated.View>
   )
 }
@@ -50,32 +94,35 @@ export default function AskChat() {
   const [cid, setCid] = useState<string | null>(params.id && params.id !== 'new' ? params.id : null)
   const conv = useQuery({ queryKey: ['ask', 'conversation', cid], queryFn: () => api.assistant.conversation(cid!), enabled: !!cid, retry: false })
   const status = useQuery({ queryKey: ASK_STATUS, queryFn: api.assistant.status, staleTime: 30_000, retry: false })
-  const [job, setJob] = useState<AskJob | null>(null)
+  const [job, setJob] = useState<LiveJob | null>(null)
   const [sent, setSent] = useState<AskMessage | null>(null)
   const [draft, setDraft] = useState('')
   const [problem, setProblem] = useState<string | null>(null)
   const busy = useBusy()
   const scroll = useRef<ScrollView>(null)
+  const follow = useRef(true)
   const messages = conv.data?.messages ?? []
 
-  // Reopened while its answer is still being written: carry on drawing it. Once its stored message is in the
-  // conversation, the live one isn't drawn any more.
-  const current = job ?? conv.data?.job ?? null
+  // Reopened while its answer is still being written: carry on drawing it, with the work log so far.
+  const running = conv.data?.job
+  const reopened = useMemo(() => (running ? absorb(null, running) : null), [running])
+  const current = job ?? reopened
   const live = current && !landed(current, messages) ? current : null
 
-  // Poll the answer while it runs. A failed poll (no signal for a moment) just tries again. When it finishes, the
-  // stored answer is fetched before the live one is let go, so the thread never blinks.
+  // Poll the answer while it runs, asking only for what changed since the last poll. A failed poll (no signal for a
+  // moment) just tries again. When it finishes, the stored answer is fetched before the live one is let go, so the
+  // thread never blinks.
   useEffect(() => {
     if (!current || current.status !== 'running') return
     let alive = true
     const t = setTimeout(async () => {
       try {
-        const next = await api.assistant.job(current.id)
+        const next = await api.assistant.job(current.id, current.seq)
         if (next.status !== 'running') {
           await queryClient.refetchQueries({ queryKey: ['ask', 'conversation', next.conversation_id] })
           queryClient.invalidateQueries({ queryKey: ASK_LIST })
         }
-        if (alive) setJob(next)
+        if (alive) setJob(absorb(current, next))
       } catch (e) {
         if (!alive) return
         if (e instanceof ApiError && e.status === 404) setJob({ ...current, status: 'error', error: 'That answer is gone.' })
@@ -91,6 +138,7 @@ export default function AskChat() {
     tap()
     setProblem(null)
     setDraft('')
+    follow.current = true
     setSent({ id: -Date.now(), role: 'user', text: message, error: null, created_at: '', proposals: [] })
     try {
       const r = await api.assistant.chat(message, cid)
@@ -99,7 +147,7 @@ export default function AskChat() {
         setCid(r.conversation_id)
         router.setParams({ id: r.conversation_id, q: undefined })
       }
-      setJob(r.job)
+      setJob(absorb(null, r.job))
       queryClient.invalidateQueries({ queryKey: ASK_LIST })
     } catch (e) {
       failure()
@@ -122,32 +170,20 @@ export default function AskChat() {
   const gone = conv.error instanceof ApiError && conv.error.status === 404
   return (
     <View style={{ flex: 1, backgroundColor: p.bg }}>
-      <Stack.Screen options={{ title: title.length > 32 ? `${title.slice(0, 30).trimEnd()}…` : title }} />
+      <Stack.Screen options={{ title: title.length > 26 ? `${title.slice(0, 24).trimEnd()}…` : title }} />
       <ScrollView ref={scroll} contentInsetAdjustmentBehavior="automatic" keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled"
-        style={{ flex: 1 }} contentContainerStyle={{ padding: space.l, gap: space.xl, paddingBottom: space.xl, flexGrow: 1 }}
-        onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}>
+        style={{ flex: 1 }} contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, gap: 20, paddingBottom: 16, flexGrow: 1 }}
+        scrollEventThrottle={64}
+        onScroll={(e) => {
+          const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent
+          follow.current = contentSize.height - contentOffset.y - layoutMeasurement.height < FOLLOW_PX
+        }}
+        onContentSizeChange={() => { if (follow.current) scroll.current?.scrollToEnd({ animated: true }) }}>
         {gone ? <Empty symbol="bubble.left.and.text.bubble.right" title="Conversation Deleted" />
           : notReady ? <Empty symbol="bubble.left.and.text.bubble.right" title="Ask Isn’t Set Up" body={status.data?.reason ?? undefined} />
-          : !items.length && !cid ? (
-            <View style={{ flex: 1, justifyContent: 'flex-end', gap: space.s, paddingBottom: space.l }}>
-              <Txt v="title2">Ask About Your Money</Txt>
-              <Txt v="body" tone="label2">Answers come from your ledger. If something should change, Ask suggests it and you decide.</Txt>
-              <View style={{ gap: space.s, marginTop: space.m }}>
-                {STARTERS.map((q) => (
-                  <Press key={q} onPress={() => send(q)} accessibilityLabel={`Ask: ${q}`}
-                    style={{ alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 9, borderRadius: 18, backgroundColor: p.card }}>
-                    <Txt v="subhead" tone="tint">{q}</Txt>
-                  </Press>
-                ))}
-              </View>
-            </View>
-          ) : items.map((i) => <Bubble key={i.key} item={i} conversationId={cid} />)}
-        {problem ? (
-          <View style={{ flexDirection: 'row', gap: space.s, alignItems: 'flex-start' }} accessibilityLiveRegion="polite">
-            <SF name="exclamationmark.triangle.fill" size={15} color={p.orange} />
-            <Txt v="subhead" tone="label2" style={{ flex: 1 }}>{problem}</Txt>
-          </View>
-        ) : null}
+          : !items.length && !cid ? <Start onPick={send} />
+          : items.map((i) => <Turn key={i.key} item={i} conversationId={cid} />)}
+        {problem ? <Problem text={problem} /> : null}
       </ScrollView>
       <AskComposer value={draft} onChange={setDraft} onSend={() => send(draft)} onStop={stop}
         running={live?.status === 'running'} disabled={!!notReady || gone} />

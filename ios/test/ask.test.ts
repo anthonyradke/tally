@@ -2,10 +2,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ApiError, type AskCard, type AskJob, type AskMessage } from '@/lib/api'
-import { appliedText, askFailure, blocks, cardAction, cardFailure, entryLine, landed, plain, spans, thread, whenLabel, working } from '@/design/ask'
+import { appliedText, askFailure, blocks, cardAction, cardFailure, entryLine, landed, plain, spans, thread, whenLabel } from '@/design/ask'
+import { absorb } from '@/design/askWork'
 
 const msg = (id: number, role: AskMessage['role'], text = ''): AskMessage => ({ id, role, text, error: null, created_at: '2026-11-30T10:00:00+00:00', proposals: [] })
-const job = (x: Partial<AskJob> = {}): AskJob => ({ id: 'j1', conversation_id: 'c1', status: 'running', text: '', tool: null, proposals: [], error: null, message_id: null, ...x })
+const job = (x: Partial<AskJob> = {}) => absorb(null, { id: 'j1', conversation_id: 'c1', status: 'running', text: '', tool: null, proposals: [], error: null, message_id: null, ...x } as AskJob)
 const card = (x: Partial<AskCard> = {}): AskCard => ({ id: 'p1', kind: 'names', title: 'Rename to Pebble Store', summary: '', detail: '9 entries', count: 9, entries: [], state: 'proposed', ...x })
 
 test('inline markdown: bold, italic and code, the rest as typed', () => {
@@ -39,12 +40,6 @@ test('the thread shows the question just sent and the answer being written, once
   assert.equal(landed(job(), [sent]), false)
   const failed = thread([], null, job({ status: 'error', error: 'Ask isn’t signed in on the server.' }))[0]
   assert.equal(failed.message.error, 'Ask isn’t signed in on the server.')
-})
-
-test('the typing indicator says what it is doing', () => {
-  assert.equal(working(job()), 'Thinking')
-  assert.equal(working(job({ tool: 'Searching entries' })), 'Searching entries')
-  assert.equal(working(job({ text: 'You' })), 'Writing')
 })
 
 test('cards: button, state line and the notice after Apply', () => {
