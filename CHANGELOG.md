@@ -8,6 +8,15 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 4.14.0 (2026-12-07)
+Added
+- Catch Up in Chat: a button in the check-in opens Ask, which goes through the waiting bank rows with you. Rows Tally
+  is sure of come as one "Add as guessed" card; for the rest it asks in plain words (what it was, whether money sent
+  to someone was lent, where a transfer went) and turns your answer into a card. Nothing is filed until you tap
+  Apply, and Undo takes it back. "Same for all" renames a merchant's past entries only when you say so.
+- Ask reads the check-in (`checkin_list`) and proposes `answer_row` and `add_as_guessed` cards. Apply files them
+  through the same answer code the connector uses, with the row as it is at that moment.
+
 ## 4.13.0 (2026-12-01)
 Changed
 - Tally files a bank row by itself only when it's obvious, and asks in the check-in otherwise.
