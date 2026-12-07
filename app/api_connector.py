@@ -15,7 +15,7 @@ runs (api_bank._settle: on a ledger kept from the banks it may add other sure ro
 bank's); Undo doesn't reverse that pass."""
 from __future__ import annotations
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from . import api_bank, bank, bank_unclear, connector_log as log, connector_read as read, names, owes, plaid, service
@@ -134,9 +134,12 @@ def _loan(con, st, item, r, name: Optional[str], ref: Any, lent_ref: Any) -> dic
 
 
 def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, lent_ref: Any = None,
-            dry_run: bool = False, expect: Optional[str] = None) -> dict:
+            dry_run: bool = False, expect: Optional[str] = None, *, build: Optional[Callable] = None,
+            limit: bool = True) -> dict:
+    """`build(con, st, item, r)`: Ask's answers (assistant_checkin.py) bring the check-in body themselves, made under
+    this lock from the row as it is now; `limit=False` there, since the owner answers in the app."""
     with bank.settling:  # the check-in's own lock: a sync or a tap can't add this row meanwhile
-        if not dry_run:  # a dry run writes nothing and isn't an answer: only the request limit counts it
+        if not dry_run and limit:  # a dry run writes nothing and isn't an answer: only the request limit counts it
             log.purge(con)
             if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
                 raise HTTPException(429, {"errors": ["That's the limit of 60 answers an hour. Try again later."]},
@@ -150,7 +153,13 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
         g = item["guess"] or {}
         ids: list[int] = []
         r = api_bank._bank_row(b, bid)
-        if lent_ref is not None:
+        cat = None
+        if build is not None:
+            over = build(con, st, item, r)
+            ids = list((item.get("same") or {}).get("ids") or []) if same_all else []
+            if ids:
+                names.check(st, ids, over.get("what") or g.get("what"), over.get("category_id", g.get("category_id")))
+        elif lent_ref is not None:
             if same_all:
                 bad("same_for_all doesn't go with lent_to.")
             over = _loan(con, st, item, r, name, ref, lent_ref)
@@ -170,10 +179,11 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
                                                      f"stops at {SAME_MAX}. Use the app for this one."]})
             if ids:
                 names.check(st, ids, name, cat.id)  # the checks apply makes, before anything is written
-        plan = log.plan_hash(bid, {**over, "category_id": over.get("category_id", cat.id if lent_ref is None else None)},
+        plan_cat = over.get("category_id", cat.id if cat is not None else None)
+        plan = log.plan_hash(bid, {**over, "category_id": plan_cat},
                              ids, item["amount"], log.last_touching(con, ids, bid))
         if dry_run:
-            return _dry(st, bid, over, ids, plan, cat if lent_ref is None else None)
+            return _dry(st, bid, over, ids, plan, cat)
         if expect is not None and (expect != plan or log.hash_used(con, plan)):
             raise HTTPException(409, {"errors": ["That answer would now change something else than its dry run said "
                                                  "(the row or its past entries changed). Run the dry run again."]})

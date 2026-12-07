@@ -110,7 +110,7 @@ export type BankConnected = BankSynced & { item_id: number | null; items: number
 export interface AskEntry { id: number | null; date: string; what: string; category: string; type: CatType; from: string | null; to: string | null; amount: number; scheduled?: boolean }
 /** A change the assistant proposed: `names` renames and/or recategorizes `count` entries, `add` adds one entry.
  *  Nothing changes until Apply; `state` says whether it has been applied or undone since. */
-export interface AskCard { id: string; kind: 'names' | 'add'; title: string; summary: string; detail: string; count: number; entries: AskEntry[]; state: 'proposed' | 'applied' | 'undone' }
+export interface AskCard { id: string; kind: 'names' | 'add' | 'answer' | 'accept'; title: string; summary: string; detail: string; count: number; entries: AskEntry[]; state: 'proposed' | 'applied' | 'undone' }
 /** One step of an answer's work log (app/assistant_events.py). A tool call has a label made from its input
  *  ("Searching entries · Pebble, Nov 2026"); times are ms from the start of the answer. A changed event comes again
  *  with a new `seq` and the same `id`. */

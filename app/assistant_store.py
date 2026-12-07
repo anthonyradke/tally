@@ -132,6 +132,9 @@ def apply(con, cid: str, pid: str) -> dict:
         if body.get("kind") == "names":
             r = names.apply(con, body.get("ids"), body.get("what"), body.get("category_id"))
             before, count = r["before"], r["count"]
+        elif body.get("kind") in ("answer", "accept"):
+            from .assistant_checkin import apply as answer
+            before, count = answer(con, body)
         elif body.get("kind") == "add":
             entry = {k: body.get("entry", {}).get(k) for k in ("date", "what", "category_id", "from_id", "to_id",
                                                                 "amount", "note")}
@@ -154,6 +157,9 @@ def undo(con, cid: str, pid: str) -> dict:
         body, before = json.loads(row["body"]), json.loads(row["before"])
         if body.get("kind") == "names":
             count = names.revert(con, before)["count"]
+        elif body.get("kind") in ("answer", "accept"):
+            from .assistant_checkin import undo as unanswer
+            count = unanswer(con, before)
         else:
             count = len(_remove(con, [int(before["id"])])) if con.execute(
                 "SELECT 1 FROM transactions WHERE id=?", (int(before["id"]),)).fetchone() else 0

@@ -58,6 +58,10 @@ test('cards: button, state line and the notice after Apply', () => {
   assert.equal(appliedText(card({ title: 'Rename to Pebble and move to Dining' }), 2), 'Changed 2')
   const entry = { id: null, date: '2026-11-12', what: 'Coffee', category: 'Dining', type: 'Spending' as const, from: 'Card', to: null, amount: 4.5 }
   assert.equal(appliedText(card({ kind: 'add', entries: [entry] }), 1), 'Added Coffee')
+  assert.deepEqual(cardAction(card({ state: 'applied', kind: 'answer' })), { label: 'Undo', done: 'Filed' })
+  assert.deepEqual(cardAction(card({ state: 'applied', kind: 'accept' })), { label: 'Undo', done: 'Added' })
+  assert.equal(appliedText(card({ kind: 'answer', entries: [entry] }), 1), 'Filed Coffee')
+  assert.equal(appliedText(card({ kind: 'accept', entries: [entry] }), 4), 'Added 4')
   assert.equal(entryLine(entry), 'Nov 12 · Coffee · $4.50')
   assert.equal(entryLine({ ...entry, amount: -12 }), 'Nov 12 · Coffee · −$12.00')
 })

@@ -24,7 +24,7 @@ def _card(job, b: dict) -> None:
         p = json.loads(raw)
     except ValueError:
         return
-    if isinstance(p, dict) and p.get("kind") in ("names", "add"):
+    if isinstance(p, dict) and p.get("kind") in ("names", "add", "answer", "accept"):
         card = {**p, "id": uuid.uuid4().hex[:12], "state": "proposed"}
         job.proposals.append(card)
         job.work.proposal(card["id"], str(p.get("title") or ""))

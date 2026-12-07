@@ -249,10 +249,22 @@ def _refused(e: HTTPException) -> ValueError:
 
 
 def propose_change(con, kind: str, summary: str = "", ids: Optional[list] = None, entry_id: Optional[int] = None,
-                   what: Optional[str] = None, category: Any = None, entry: Optional[dict] = None) -> dict:
+                   what: Optional[str] = None, category: Any = None, entry: Optional[dict] = None,
+                   row_id: Optional[int] = None, row_ids: Optional[list] = None, other_account: Any = None,
+                   lent_to: Any = None, same_for_all: bool = False) -> dict:
     """Checks a change with the same rules its route uses and returns it as a proposal for the app to show. Writes
     nothing. kinds: "edit_entries" (ids + new what and/or category), "rename_merchant" (entry_id: every entry from
-    that merchant gets what and/or category), "add_entry" (entry: date, what, category, from, to, amount, note)."""
+    that merchant gets what and/or category), "add_entry" (entry: date, what, category, from, to, amount, note), and
+    for the check-in (assistant_checkin.py) "answer_row" and "add_as_guessed"."""
+    if kind in ("answer_row", "add_as_guessed"):
+        from . import assistant_checkin as checkin
+        try:
+            if kind == "add_as_guessed":
+                return checkin.propose_accept(con, summary, row_ids)
+            return checkin.propose_answer(con, summary, row_id, what, category, other_account, lent_to,
+                                          bool(same_for_all))
+        except HTTPException as e:
+            raise _refused(e)
     st = service.load(con)
     try:
         if kind in ("edit_entries", "rename_merchant"):
@@ -287,4 +299,4 @@ def propose_change(con, kind: str, summary: str = "", ids: Optional[list] = None
                     "count": 1, "entries": [shown]}
     except HTTPException as e:
         raise _refused(e)
-    raise ValueError("kind must be edit_entries, rename_merchant or add_entry.")
+    raise ValueError("kind must be edit_entries, rename_merchant, add_entry, answer_row or add_as_guessed.")

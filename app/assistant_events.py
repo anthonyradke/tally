@@ -17,8 +17,10 @@ from typing import Any, Optional
 
 BASE = {"search_entries": "Searching entries", "month_summary": "Month summary", "list_categories": "Reading categories",
         "list_accounts": "Reading accounts", "merchant_history": "Merchant history",
-        "propose_change": "Proposing a change", "get_entries": "Reading the attached entries"}
-PROPOSE = {"rename_merchant": "Proposing a rename", "add_entry": "Proposing a new entry"}
+        "propose_change": "Proposing a change", "get_entries": "Reading the attached entries",
+        "checkin_list": "Reading the check-in"}
+PROPOSE = {"rename_merchant": "Proposing a rename", "add_entry": "Proposing a new entry",
+           "answer_row": "Proposing an answer", "add_as_guessed": "Proposing to add as guessed"}
 LONGEST = 64
 
 

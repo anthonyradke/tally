@@ -91,16 +91,20 @@ export function entryLine(e: { date: string; what: string; amount: number }): st
   return `${day} · ${e.what || 'No name'} · ${formatCents(Math.round(e.amount * 100))}`
 }
 
+const DONE: Partial<Record<AskCard['kind'], string>> = { add: 'Added', answer: 'Filed', accept: 'Added' }
+
 /** The card's button, and the line that says what happened. */
 export function cardAction(c: AskCard): { label: string; done: string | null } {
-  if (c.state === 'applied') return { label: 'Undo', done: c.kind === 'add' ? 'Added' : 'Applied' }
+  if (c.state === 'applied') return { label: 'Undo', done: DONE[c.kind] ?? 'Applied' }
   if (c.state === 'undone') return { label: 'Apply Again', done: 'Undone' }
   return { label: 'Apply', done: null }
 }
 
-/** The notice after Apply: "Renamed 9", "Moved 3", "Changed 2", "Added Coffee". */
+/** The notice after Apply: "Renamed 9", "Moved 3", "Changed 2", "Added Coffee", "Filed Coffee", "Added 4". */
 export function appliedText(c: AskCard, count: number): string {
   if (c.kind === 'add') return `Added ${c.entries[0]?.what || 'Entry'}`
+  if (c.kind === 'answer') return `Filed ${c.entries[0]?.what || 'Entry'}`
+  if (c.kind === 'accept') return `Added ${count}`
   const t = c.title.toLowerCase()
   const verb = t.startsWith('rename') && t.includes('move') ? 'Changed' : t.startsWith('rename') ? 'Renamed' : 'Moved'
   return `${verb} ${count}`

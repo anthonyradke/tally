@@ -11,10 +11,12 @@ import { notify } from '../notify'
 import { usePalette } from '../theme'
 import { PROSE } from './AskText'
 import { Press } from './Press'
+import type { SFSymbol } from 'expo-symbols'
 import { SF } from './SF'
 import { Txt } from './Txt'
 
 const oops = { symbol: 'exclamationmark.triangle.fill', hue: 'orange' } as const
+const SYMBOL: Record<Card['kind'], SFSymbol> = { names: 'pencil.circle.fill', add: 'plus.circle.fill', answer: 'tray.and.arrow.down.fill', accept: 'tray.and.arrow.down.fill' }
 
 export function AskCard({ card, conversationId, waiting }: { card: Card; conversationId: string | null; waiting?: boolean }) {
   const p = usePalette()
@@ -51,12 +53,12 @@ export function AskCard({ card, conversationId, waiting }: { card: Card; convers
     <View style={{ backgroundColor: dark ? p.card : '#FFFFFF', borderRadius: 16, borderCurve: 'continuous', borderWidth: 1,
       borderColor: dark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.08)', paddingHorizontal: 12, paddingTop: 10, paddingBottom: 10, gap: 6 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <SF name={card.kind === 'add' ? 'plus.circle.fill' : 'pencil.circle.fill'} size={17} color={p.tint} />
+        <SF name={SYMBOL[card.kind]} size={17} color={p.tint} />
         <Txt numberOfLines={1} weight="600" style={[PROSE, { flex: 1 }]}>{card.title}</Txt>
         {card.kind === 'names' ? <Txt v="footnote" tone="label2" num>{card.detail}</Txt> : null}
       </View>
-      {card.kind === 'add' ? <Txt v="footnote" tone="label2" num numberOfLines={1} style={{ paddingLeft: 25 }}>{card.detail}</Txt> : null}
-      {card.kind === 'names' && card.entries.length > 0 && (
+      {card.kind !== 'names' ? <Txt v="footnote" tone="label2" num numberOfLines={1} style={{ paddingLeft: 25 }}>{card.detail}</Txt> : null}
+      {(card.kind === 'names' || card.kind === 'accept') && card.entries.length > 0 && (
         <View style={{ paddingLeft: 25, gap: 1 }}>
           {card.entries.map((e, i) => <Txt key={e.id ?? i} v="footnote" tone="label2" num numberOfLines={1}>{entryLine(e)}</Txt>)}
           {more > 0 ? <Txt v="footnote" tone="label3">and {more} more</Txt> : null}

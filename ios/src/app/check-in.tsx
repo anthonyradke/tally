@@ -6,6 +6,7 @@ import { ActivityIndicator, RefreshControl, ScrollView, View } from 'react-nativ
 import Animated, { FadeOut } from 'react-native-reanimated'
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable'
 import { useQuery } from '@tanstack/react-query'
+import { router } from 'expo-router'
 import { api, ApiError, type BankAsk, type BankRecent, type Txn } from '@/lib/api'
 import { Waiting } from '@/components/CheckInRow'
 import { newestId, refreshBank, useBank, useBankInbox } from '@/lib/bank'
@@ -160,6 +161,8 @@ export default function CheckIn() {
       notify({ text: why(error, "Couldn't add them"), ...oops })
     }
   })
+  // Ask goes through the rows with the person: plain ones in one card, a question for the rest, nothing filed until Apply.
+  const catchUp = () => router.push({ pathname: '/ask/[id]', params: { id: 'new', q: 'Help me catch up on my check-in.' } })
   const reload = async () => { await Promise.all([inbox.refetch(), bankQ.refetch(), recent.refetch()]) }
   const refresh = async () => { setRefreshing(true); try { await api.bank.sync(0).catch(() => {}); await refreshBank() } finally { setRefreshing(false) } }
 
@@ -183,7 +186,12 @@ export default function CheckIn() {
             {posted.map((r) => <Waiting key={r.id} r={r} pick={picks[r.id]} onPick={(pk) => onPick(r.id, pk)} />)}
           </Section>
         )}
-        {all.count > 1 && <Button label={`Add All ${all.count}`} kind="tinted" onPress={addAll} busy={adding.on} />}
+        {(all.count > 1 || posted.length > 0) && (
+          <View style={{ gap: space.m }}>
+            {all.count > 1 && <Button label={`Add All ${all.count}`} kind="tinted" onPress={addAll} busy={adding.on} />}
+            {posted.length > 0 && <Button label="Catch Up in Chat" kind="plain" onPress={catchUp} />}
+          </View>
+        )}
         {asks.length > 0 && (
           <Section title="New Accounts" compact inset={64} footer="Choose where each account belongs.">
             {asks.map((a) => <Ask key={a.id} a={a} />)}
