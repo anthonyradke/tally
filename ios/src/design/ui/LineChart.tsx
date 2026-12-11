@@ -48,9 +48,13 @@ export function LineChart({ points, color, height = 132, onScrub, label }: {
   const gesture = Gesture.Race(slide, hold)
   const cursor = useAnimatedStyle(() => ({ opacity: x.value < 0 ? 0 : 1, transform: [{ translateX: Math.max(0, x.value) }] }))
 
+  // Lay the marker out at the actual endpoint on the first measured frame. The worklet
+  // only adds a displacement while exploring the series, including with VoiceOver.
+  const endX = n > 1 ? w : w / 2
+  const endY = ys[n - 1] ?? 0
   const pin = useAnimatedStyle(() => {
     const i = Math.min(n - 1, last.value >= 0 ? last.value : a11y ?? n - 1)
-    return { transform: [{ translateX: n > 1 ? w * i / (n - 1) : w / 2 }, { translateY: ys[i] ?? 0 }] }
+    return { transform: [{ translateX: n > 1 ? endX * (i - n + 1) / (n - 1) : 0 }, { translateY: (ys[i] ?? 0) - endY }] }
   })
   const say = (i: number) => (label ? label(i) : String(Math.round(points[i] ?? 0)))
   const step = (d: -1 | 1) => {
@@ -78,7 +82,7 @@ export function LineChart({ points, color, height = 132, onScrub, label }: {
           </Svg>
         )}
         {!!w && n > 0 && (
-          <Animated.View pointerEvents="none" style={[{ position: 'absolute', top: -10, left: -10, width: 20, height: 20,
+          <Animated.View pointerEvents="none" style={[{ position: 'absolute', top: endY - 10, left: endX - 10, width: 20, height: 20,
             backgroundColor: alpha(color, 0.16), borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, pin]}>
             <View style={{ width: 10, height: 10, backgroundColor: color, borderWidth: 2, borderColor: '#FBFFFF', borderRadius: 5 }} />
           </Animated.View>

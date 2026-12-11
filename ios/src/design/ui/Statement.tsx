@@ -1,11 +1,10 @@
 import { memo, useEffect, useId, type ReactNode } from 'react'
 import { StyleSheet, View } from 'react-native'
-import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring } from 'react-native-reanimated'
+import Animated, { useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, type SharedValue } from 'react-native-reanimated'
 import Svg, { Defs, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg'
-import { alpha, space, springs, usePalette } from '../theme'
+import { alpha, space, springs, type as styles, usePalette } from '../theme'
 import { Press } from './Press'
 import { SF } from './SF'
-import { Txt } from './Txt'
 
 export const paper = '#F7FCFB'
 export const muted = '#B3C5C8'
@@ -75,6 +74,20 @@ export function PeriodArrows({ older, newer, step, dark }: {
   )
 }
 
+// The ink changes as the highlight actually crosses a label, even if another tap reverses it.
+function RangeLabel({ label, position, index, dark }: { label: string; position: SharedValue<number>; index: number; dark?: boolean }) {
+  const p = usePalette()
+  const look = useAnimatedStyle(() => {
+    const covered = Math.abs(position.value - index) < 0.5
+    return { color: dark ? (covered ? ink : muted) : (covered ? p.label : p.label2) }
+  })
+  return (
+    <Animated.Text numberOfLines={1} adjustsFontSizeToFit style={[styles.footnote, { fontWeight: '600' }, look]}>
+      {label}
+    </Animated.Text>
+  )
+}
+
 export function RangePicker<T extends string>({ options, value, onChange, dark }: {
   options: [T, string][]; value: T; onChange: (v: T) => void; dark?: boolean
 }) {
@@ -90,12 +103,12 @@ export function RangePicker<T extends string>({ options, value, onChange, dark }
       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
         <Animated.View pointerEvents="none" style={[{ position: 'absolute', top: 0, bottom: 0, width: `${100 / count}%`,
           borderRadius: 22, backgroundColor: dark ? p.plot : p.card }, slide]} />
-        {options.map(([key, label]) => {
+        {options.map(([key, label], i) => {
           const on = value === key
           return (
             <Press key={key} accessibilityState={{ selected: on }} hitSlop={{ top: 4, bottom: 4 }} onPress={() => onChange(key)}
               style={{ flex: 1, minHeight: 36, paddingVertical: 6, alignItems: 'center', justifyContent: 'center' }}>
-              <Txt v="footnote" numberOfLines={1} adjustsFontSizeToFit weight="600" color={dark ? (on ? ink : muted) : (on ? p.label : p.label2)}>{label}</Txt>
+              <RangeLabel label={label} position={position} index={i} dark={dark} />
             </Press>
           )
         })}

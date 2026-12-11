@@ -30,7 +30,7 @@ const leave = (dir: SharedValue<number>, h: number) => () => {
   'worklet'
   const timing = { duration: DIGIT_OUT_MS, easing: EASE }
   return {
-    initialValues: { opacity: 1, transform: [{ translateY: 0 }] },
+    initialValues: { opacity: dir.value === 0 ? 0 : 1, transform: [{ translateY: 0 }] },
     animations: { opacity: withTiming(0, timing), transform: [{ translateY: withTiming(dir.value * h * 0.4, timing) }] },
   }
 }
@@ -50,7 +50,7 @@ export function NumericText({ text, style, down, typing, fit, maxWidth, instant,
   const shown: TextStyle = k === 1 ? style : { ...style, fontSize: size, lineHeight: h }
   const dir = useSharedValue(down ? 1 : -1)
   // Set on the UI thread ahead of this render's commit, so a character removed by it leaves the right way.
-  if (!WEB) scheduleOnUI((d: number) => { 'worklet'; dir.value = d }, down ? 1 : -1)
+  if (!WEB) scheduleOnUI((d: number) => { 'worklet'; dir.value = d }, instant ? 0 : down ? 1 : -1)
   const exit = useMemo(() => (WEB ? undefined : leave(dir, h)), [dir, h])
   const keys = charKeys(text, typing)
   const dot = text.indexOf('.')
@@ -66,10 +66,10 @@ export function NumericText({ text, style, down, typing, fit, maxWidth, instant,
   return (
     <View accessible accessibilityLabel={accessibilityLabel ?? text}
       onLayout={fit && maxWidth === undefined ? (e) => setRoom(e.nativeEvent.layout.width) : undefined}>
-      <View style={{ flexDirection: 'row', height: h, alignSelf: 'flex-start' }}>
+      <View style={{ flexDirection: 'row', height: h, alignSelf: 'flex-start', overflow: statement ? 'hidden' : 'visible' }}>
         {[...text].map((ch, i) => (
           <Animated.Text key={keys[i]} maxFontSizeMultiplier={1}
-            entering={instant ? undefined : digitIn(down, h)} exiting={instant ? undefined : exit ?? digitOut(down, h)}
+            entering={instant ? undefined : digitIn(down, h)} exiting={instant || (WEB && statement) ? undefined : exit ?? digitOut(down, h)}
             layout={WEB || instant ? undefined : SETTLE} style={[shown, { height: h }, face(ch, i)]}>{ch}</Animated.Text>
         ))}
       </View>
