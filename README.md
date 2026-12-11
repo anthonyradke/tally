@@ -41,16 +41,17 @@ flowchart LR
   past entries too.
 
 **Reading your money**
-- Summary shows what a day, week, month or year has cost against a usual one, with arrows to step back in time, plus
-  this month against last month day by day.
+- Summary shows spending, income and what was left over for a day, week, month or year. Step back in time,
+  pin a date for a side-by-side comparison or tap a month in the year chart.
 - A month can be watched as a story: full-screen pages for where the money went, the biggest day, net worth and more.
-- Insights charts spending or income over a month, six months, a year or everything, by category.
-- Activity lists every entry by day, with a type switcher and account filters you can rename and reorder. Search
-  also matches the bank's own text and an entry's kind ("transfer", "refund"), and forgives plurals and typos.
-- Accounts shows net worth over time and stacks cards and bank accounts like Wallet, with real card pictures. Hold a
-  card to move it in the stack.
-- A ticker of every balance and its move this month runs under the title bar on every tab, with its order, symbols
-  and speed yours to set.
+- Insights opens on this month's category wheel. Trace the ring to compare shares and tap the center to see
+  entries. Switch to Trends to compare days or months.
+- Activity groups posted entries by day and folds scheduled entries into a separate row. Account filters can
+  be renamed and reordered. Tap the magnifier or pull down gently to search. Search also matches the bank's own
+  text and an entry's kind ("transfer", "refund"), and forgives plurals and typos.
+- Accounts shows net worth, assets and debt over time. Expand the wallet to see full cards, hold one to change
+  its position or open it for the account history. A custom photo can replace the engraved card face.
+- An optional balance ticker at the top of every tab shows changes this month. Set its order, symbols and speed.
 
 **Ask**
 - A chat that answers questions about the ledger ("dining in November against October") from read-only tools. Changes

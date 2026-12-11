@@ -221,7 +221,10 @@ def store(kind: str, ident: str, data: Optional[bytes], mark: str = "miss") -> O
         _path(kind, ident, mark).touch()
         return None
     png = _path(kind, ident, "png")
-    _write(png, data)
+    # A direct store can race a lookup for the same logo. Windows refuses simultaneous replacements.
+    # resolve() already owns this lock when it saves a successful lookup.
+    with _lock(kind, ident):
+        _write(png, data)
     _path(kind, ident, "wait").unlink(missing_ok=True)
     return png
 
@@ -238,15 +241,15 @@ def unhide(kind: str, ident: str) -> None:
         _path(kind, ident, ext).unlink(missing_ok=True)
 
 
-_locks: "weakref.WeakValueDictionary[tuple[str, str], threading.Lock]" = weakref.WeakValueDictionary()
+_locks: "weakref.WeakValueDictionary[tuple[str, str], threading.RLock]" = weakref.WeakValueDictionary()
 _locks_guard = threading.Lock()
 
 
-def _lock(kind: str, ident: str) -> threading.Lock:
+def _lock(kind: str, ident: str) -> threading.RLock:
     with _locks_guard:
         lk = _locks.get((kind, ident))
         if lk is None:
-            lk = _locks[(kind, ident)] = threading.Lock()
+            lk = _locks[(kind, ident)] = threading.RLock()
         return lk
 
 

@@ -35,6 +35,15 @@ class State:
     def current(self) -> MonthRow:
         return next(r for r in self.rows if r.month == month_of(self.today))
 
+    def daily(self) -> dict[str, dict[int, int]]:
+        """Posted income and spending by date and category, in cents. Keep refunds and inactive categories."""
+        days: dict[str, dict[int, int]] = {}
+        for t in self.txns:
+            if self.start <= t.date <= self.today and self.cat[t.category_id].type in ("Spending", "Money in"):
+                by_category = days.setdefault(t.date.isoformat(), {})
+                by_category[t.category_id] = by_category.get(t.category_id, 0) + t.amount
+        return days
+
     def ef(self) -> tuple[int, int]:
         return emergency_fund(self.rows, self.accounts, int(db.setting(self.con, "ef_months")), self.today)
 

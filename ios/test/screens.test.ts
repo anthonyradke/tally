@@ -2,13 +2,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const files = (dir: string): string[] => readdirSync(dir).flatMap((n) => {
   const p = join(dir, n)
   return statSync(p).isDirectory() ? files(p) : /\.tsx?$/.test(n) ? [p] : []
 })
-const src = new URL('../src/', import.meta.url).pathname
+const src = fileURLToPath(new URL('../src/', import.meta.url))
 
 test('toolbar items are direct children of Stack.Toolbar', () => {
   // expo-router keeps only Button/Menu/Spacer/View children (processHeaderItemsForPlatform.ios); a fragment is
@@ -38,7 +39,7 @@ test('every tab opens Settings from a button straight in the shared header toolb
 test('every Settings page is in its stack, which gives each one Done', () => {
   const dir = join(src, 'app/settings')
   const layout = readFileSync(join(dir, '_layout.tsx'), 'utf8')
-  const pages = files(dir).map((f) => f.slice(dir.length + 1).replace(/\.tsx$/, '')).filter((n) => n !== '_layout')
+  const pages = files(dir).map((f) => f.slice(dir.length + 1).split(sep).join('/').replace(/\.tsx$/, '')).filter((n) => n !== '_layout')
   for (const page of pages) assert.match(layout, new RegExp(`<Stack\\.Screen name="${page.replace(/[[\]]/g, '\\$&')}"`), page)
   assert.match(layout, /unstable_headerRightItems: \(\) => \[\{ type: 'button', label: 'Done'/)
   // A page's own right-hand toolbar would replace the layout's Done.

@@ -164,7 +164,7 @@ export default function CheckIn() {
   // Ask goes through the rows with the person: plain ones in one card, a question for the rest, nothing filed until Apply.
   const catchUp = () => router.push({ pathname: '/ask/[id]', params: { id: 'new', q: 'Help me catch up on my check-in.' } })
   const reload = async () => { await Promise.all([inbox.refetch(), bankQ.refetch(), recent.refetch()]) }
-  const refresh = async () => { setRefreshing(true); try { await api.bank.sync(0).catch(() => {}); await refreshBank() } finally { setRefreshing(false) } }
+  const refresh = async () => { setRefreshing(true); try { await api.bank.sync().catch(() => {}); await refreshBank() } finally { setRefreshing(false) } }
 
   const off = bank === null || (inbox.error instanceof ApiError && inbox.error.status === 404)
   const done = rows && !posted.length && !asks.length
@@ -181,17 +181,13 @@ export default function CheckIn() {
     body = (
       <>
         {done && <Empty symbol="checkmark.circle" title="You’re All Caught Up" body={pending ? `${pending} pending at the bank.` : 'Everything from your banks is in Tally.'} />}
+        {posted.length > 0 && <Button label="Catch Up in Chat" kind="tinted" onPress={catchUp} />}
         {posted.length > 0 && (
           <Section title="To Review" compact inset={70} footer={`Swipe right to add, left to skip.${pending ? ` ${pending} pending at the bank.` : ''}`}>
             {posted.map((r) => <Waiting key={r.id} r={r} pick={picks[r.id]} onPick={(pk) => onPick(r.id, pk)} />)}
           </Section>
         )}
-        {(all.count > 1 || posted.length > 0) && (
-          <View style={{ gap: space.m }}>
-            {all.count > 1 && <Button label={`Add All ${all.count}`} kind="tinted" onPress={addAll} busy={adding.on} />}
-            {posted.length > 0 && <Button label="Catch Up in Chat" kind="plain" onPress={catchUp} />}
-          </View>
-        )}
+        {all.count > 1 && <Button label={`Add All ${all.count}`} kind="tinted" onPress={addAll} busy={adding.on} />}
         {asks.length > 0 && (
           <Section title="New Accounts" compact inset={64} footer="Choose where each account belongs.">
             {asks.map((a) => <Ask key={a.id} a={a} />)}
@@ -210,8 +206,8 @@ export default function CheckIn() {
     <View style={{ flex: 1, backgroundColor: p.bg }}>
       <ScrollView contentContainerStyle={{ paddingBottom: 60, gap: space.xxl }}
         refreshControl={off ? undefined : <RefreshControl refreshing={refreshing} onRefresh={refresh} />}>
-        <SheetHeader title="From Your Bank" subtitle={posted.length ? `${posted.length} to review` : undefined} />
-        <View style={{ paddingHorizontal: space.l, gap: space.xxl }}>{body}</View>
+        <SheetHeader title="Bank Check-in" subtitle={posted.length + asks.length ? `${posted.length + asks.length} to review` : undefined} />
+        <View style={{ paddingHorizontal: space.l, gap: space.xl }}>{body}</View>
       </ScrollView>
     </View>
   )

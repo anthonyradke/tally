@@ -8,6 +8,25 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
 release gets a git tag (`v3.0.0`) and an entry here, newest first.
 
+## 5.0.0 (2026-12-11)
+
+Changed
+- Summary shows one spending figure and a chart for the selected period. Scrub a month against the prior
+  month, tap a weekday or open a month from the year. Cash flow and recent entries follow the same dates.
+- Bank Check-in includes newly discovered accounts in the review count. Catch Up in Chat appears above the
+  list. Pulling to refresh now requests a bank refresh within the server's rate limits.
+- Tap the magnifier or pull down gently to open search in Activity. Scheduled entries fold above posted ones.
+  Hidden filters stop narrowing the list. Edit Filters stays available when every account chip is hidden.
+- Trace the category wheel in Insights to read each share and tap its center to see the entries. Switch to
+  Trends to inspect individual days or months. Refunds reduce the total.
+- Accounts shows assets and debt alongside net worth. All three follow the selected month. The wallet keeps
+  current balances and your saved card order. Expand the deck to see the engraved faces or your own photos.
+- The balance ticker scrolls away with the page. Turn it off in Settings under Ticker without losing its setup.
+- The server sends posted daily category totals with the ledger. The app can still read earlier servers.
+
+Fixed
+- Concurrent logo writes and the date on suggested entries work on Windows.
+
 ## 4.14.0 (2026-12-07)
 Added
 - Catch Up in Chat: a button in the check-in opens Ask, which goes through the waiting bank rows with you. Rows Tally

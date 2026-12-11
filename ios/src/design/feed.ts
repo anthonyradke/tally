@@ -37,7 +37,7 @@ export function useRefresh() {
   const [refreshing, setRefreshing] = useState(false)
   const refresh = async () => {
     setRefreshing(true)
-    try { if (bank) await api.bank.sync(0).catch(() => {}); await refreshBank() } finally { setRefreshing(false) }
+    try { if (bank) await api.bank.sync().catch(() => {}); await refreshBank() } finally { setRefreshing(false) }
   }
   return { refreshing, refresh }
 }

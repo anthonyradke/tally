@@ -38,8 +38,8 @@ const leave = (dir: SharedValue<number>, h: number) => () => {
 /** Characters keyed by their place (see `charKeys`), so only a character that changes swaps in. `typing`: places
  *  count from the left, for an amount being typed. `fit`: shrink the font when the text is wider than the room it's
  *  given (or `maxWidth`). `instant`: change without rolling (while a chart is scrubbed). */
-export function NumericText({ text, style, down, typing, fit, maxWidth, instant, accessibilityLabel }: {
-  text: string; style: TextStyle; down: boolean; typing?: boolean; fit?: boolean; maxWidth?: number; instant?: boolean; accessibilityLabel?: string
+export function NumericText({ text, style, down, typing, fit, maxWidth, instant, accessibilityLabel, statement }: {
+  text: string; style: TextStyle; down: boolean; typing?: boolean; fit?: boolean; maxWidth?: number; instant?: boolean; accessibilityLabel?: string; statement?: boolean
 }) {
   const [room, setRoom] = useState<number | undefined>(undefined)
   const [natural, setNatural] = useState(0)
@@ -53,6 +53,16 @@ export function NumericText({ text, style, down, typing, fit, maxWidth, instant,
   if (!WEB) scheduleOnUI((d: number) => { 'worklet'; dir.value = d }, down ? 1 : -1)
   const exit = useMemo(() => (WEB ? undefined : leave(dir, h)), [dir, h])
   const keys = charKeys(text, typing)
+  const dot = text.indexOf('.')
+  // Keep the cents on the same baseline, with slightly lighter ink. Dollar signs sit on the cap line.
+  const face = (ch: string, i: number): TextStyle | null => {
+    if (!statement) return null
+    const money = ch === '$'
+    if (!money && (dot < 0 || i < dot)) return null
+    return { fontSize: Math.round(size * (money ? 0.64 : 0.72)), lineHeight: h, fontWeight: '500',
+      letterSpacing: -0.8, color: '#B4C9CA', marginRight: money ? 2 : 0,
+      top: Math.round(size * (money ? -0.12 : 0.1)) }
+  }
   return (
     <View accessible accessibilityLabel={accessibilityLabel ?? text}
       onLayout={fit && maxWidth === undefined ? (e) => setRoom(e.nativeEvent.layout.width) : undefined}>
@@ -60,7 +70,7 @@ export function NumericText({ text, style, down, typing, fit, maxWidth, instant,
         {[...text].map((ch, i) => (
           <Animated.Text key={keys[i]} maxFontSizeMultiplier={1}
             entering={instant ? undefined : digitIn(down, h)} exiting={instant ? undefined : exit ?? digitOut(down, h)}
-            layout={WEB || instant ? undefined : SETTLE} style={[shown, { height: h }]}>{ch}</Animated.Text>
+            layout={WEB || instant ? undefined : SETTLE} style={[shown, { height: h }, face(ch, i)]}>{ch}</Animated.Text>
         ))}
       </View>
       {(fit || maxWidth !== undefined) && (
@@ -77,8 +87,8 @@ export function NumericText({ text, style, down, typing, fit, maxWidth, instant,
 
 /** `instant`: change without rolling, for a figure that follows a finger along a chart. `fit` (on by default): the
  *  figure shrinks to the width it's given instead of running into what's beside it. */
-export function Rolling({ cents, v = 'hero', color, noCents, instant, fit = true }: {
-  cents: number; v?: TypeName; color?: string; noCents?: boolean; instant?: boolean; fit?: boolean
+export function Rolling({ cents, v = 'hero', color, noCents, instant, fit = true, statement }: {
+  cents: number; v?: TypeName; color?: string; noCents?: boolean; instant?: boolean; fit?: boolean; statement?: boolean
 }) {
   const p = usePalette()
   const last = useRef(cents)
@@ -87,7 +97,7 @@ export function Rolling({ cents, v = 'hero', color, noCents, instant, fit = true
   const style: TextStyle = { ...styles[v], color: color ?? p.label, fontVariant: ['tabular-nums'] }
   return (
     <LayoutAnimationConfig skipEntering>
-      <NumericText text={formatCents(cents, { cents: !noCents })} style={style} down={down} fit={fit} instant={instant}
+      <NumericText statement={statement} text={formatCents(cents, { cents: !noCents })} style={style} down={down} fit={fit} instant={instant}
         accessibilityLabel={formatCents(cents)} />
     </LayoutAnimationConfig>
   )

@@ -8,30 +8,38 @@ import { formatCents } from '@/lib/money'
 import { tick } from '../haptics'
 import { EASE } from '../motion'
 import { usePalette } from '../theme'
+import { ink, muted, paper } from './Statement'
 import { Txt } from './Txt'
 
 /** `future`: a day still to come, which can't be picked; `a11y`: what VoiceOver reads for it ("Tuesday, $12.00"). */
 export interface Day { date: string; letter: string; total: number; parts: { color: string; cents: number }[]; today?: boolean; future?: boolean; a11y?: string }
 
-
-function Bar({ d, max, i, dim, selected, onPress, H }: { d: Day; max: number; i: number; dim: boolean; selected: boolean; onPress: () => void; H: number }) {
+function Bar({ d, factor, zero, i, dim, selected, onPress, H }: { d: Day; factor: number; zero: number; i: number; dim: boolean; selected: boolean; onPress: () => void; H: number }) {
   const p = usePalette()
   const h = useSharedValue(0)
-  const target = max > 0 && d.total > 0 ? Math.max(6, (d.total / max) * H) : 4 // a nub on a quiet day keeps the week's rhythm
-  useEffect(() => { h.set(withDelay(i * 30, withTiming(target, { duration: 650, easing: EASE }))) }, [target, i, h])
+  const target = d.total ? Math.max(3, Math.abs(d.total) * factor) : 2 // a nub on a quiet day keeps the week's rhythm
+  useEffect(() => { h.set(withDelay(i * 18, withTiming(target, { duration: 380, easing: EASE }))) }, [target, i, h])
   const op = useSharedValue(1)
-  useEffect(() => { op.set(withTiming(dim ? 0.3 : 1, { duration: 160, easing: EASE })) }, [dim, op])
-  const anim = useAnimatedStyle(() => ({ height: h.value, opacity: op.value }))
-  const day = fromISO(d.date).toLocaleDateString('en-US', { weekday: 'long' })
+  useEffect(() => { op.set(withTiming(dim ? 0.52 : 1, { duration: 160, easing: EASE })) }, [dim, op])
+  const anim = useAnimatedStyle(() => ({ height: h.value, opacity: d.future ? 0.25 : op.value }))
+  const day = fromISO(d.date).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
   return (
     <Pressable onPress={onPress} disabled={d.future} style={{ flex: 1, alignItems: 'center', gap: 8 }} accessibilityRole="button"
       accessibilityLabel={d.a11y ?? `${day}${d.today ? ', today' : ''}, ${formatCents(d.total)}`} accessibilityState={{ selected, disabled: !!d.future }}>
-      <View style={{ height: H, justifyContent: 'flex-end' }}>
-        <Animated.View style={[{ width: 22, borderRadius: 11, overflow: 'hidden', backgroundColor: p.fill3, flexDirection: 'column-reverse' }, anim]}>
-          {d.parts.map((x, k) => <View key={k} style={{ flex: x.cents, backgroundColor: x.color }} />)}
+      <View style={{ height: H, width: 23 }}>
+        <View style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(255,255,255,0.055)', borderRadius: 12 }} />
+        <Animated.View style={[{ position: 'absolute', width: 23, ...(d.total < 0 ? { top: zero } : { bottom: H - zero }),
+          borderRadius: 11, overflow: 'hidden', backgroundColor: d.total < 0 ? p.plot : 'rgba(255,255,255,0.28)', flexDirection: 'column-reverse' }, anim]}>
+          {d.total > 0 && d.parts.map((x, k) => <View key={k} style={{ flex: x.cents, backgroundColor: x.color }} />)}
         </Animated.View>
       </View>
-      <Txt v="caption" weight={d.today ? '700' : '500'} tone={d.today ? 'label' : d.future ? 'label3' : 'label2'}>{d.letter}</Txt>
+      <View style={{ alignItems: 'center', gap: 4 }}>
+        <Txt v="caption2" color={d.today || selected ? paper : muted} maxFontSizeMultiplier={1.1}>{d.letter}</Txt>
+        <View style={{ width: 26, height: 26, alignItems: 'center', justifyContent: 'center', borderRadius: 13,
+          backgroundColor: selected ? p.plot : d.today ? 'rgba(255,255,255,0.14)' : 'transparent' }}>
+          <Txt v="footnote" weight="600" color={selected ? ink : paper} num maxFontSizeMultiplier={1.1}>{Number(d.date.slice(8))}</Txt>
+        </View>
+      </View>
     </Pressable>
   )
 }
@@ -39,10 +47,14 @@ function Bar({ d, max, i, dim, selected, onPress, H }: { d: Day; max: number; i:
 /** `height`: the tallest bar's (132 by default). */
 export function WeekChart({ days, picked, onPick, height = 132 }: { days: Day[]; picked: number | null; onPick: (i: number | null) => void; height?: number }) {
   const max = Math.max(...days.map((d) => d.total), 0)
+  const min = Math.min(...days.map((d) => d.total), 0)
+  const factor = (height - 6) / (max - min || 1)
+  const zero = height - 3 + min * factor
   return (
     <View style={{ flexDirection: 'row' }}>
+      {min < 0 && <View style={{ position: 'absolute', top: zero, left: 0, right: 0, height: 1, backgroundColor: 'rgba(255,255,255,0.3)' }} />}
       {days.map((d, i) => (
-        <Bar key={d.date} d={d} max={max} i={i} H={height} dim={picked !== null && picked !== i} selected={picked === i}
+        <Bar key={d.date} d={d} factor={factor} zero={zero} i={i} H={height} dim={picked !== null && picked !== i} selected={picked === i}
           onPress={() => { tick(); onPick(picked === i ? null : i) }} />
       ))}
     </View>

@@ -155,7 +155,7 @@ const hairline = 1 / PixelRatio.get()
 function Item({ t, p, last, dim }: { t: TickerItem; p: Palette; last?: boolean; dim?: boolean }) {
   const showMove = usePrefs((s) => s.tickerMove)
   const showPct = usePrefs((s) => s.tickerPct)
-  const color = t.mood === 'good' ? p.green : t.mood === 'bad' ? p.red : p.label3
+  const color = t.mood === 'good' ? p.pos : t.mood === 'bad' ? p.red : p.label3
   const pct = showPct ? pctText(t.pct) : null
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', height: HEIGHT, opacity: dim ? 0.5 : 1 }}>

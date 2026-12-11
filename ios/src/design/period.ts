@@ -31,16 +31,16 @@ const md = (iso: string, o: Intl.DateTimeFormatOptions) => fromISO(iso).toLocale
 
 /** The card's title: "Spent Today", "Spent on Mon, Nov 24", "Spent This Week", "Spent Nov 16 – 22", "Spent in
  *  December", "Spent in November 2025", "Spent in 2026". */
-export function spanTitle(period: Period, span: Span, offset: number, today: string): string {
+export function spanTitle(period: Period, span: Span, offset: number, today: string, relative = true): string {
   const year = today.slice(0, 4)
   if (period === 'D') {
-    if (offset === 0) return 'Spent Today'
-    if (offset === -1) return 'Spent Yesterday'
+    if (relative && offset === 0) return 'Spent Today'
+    if (relative && offset === -1) return 'Spent Yesterday'
     return `Spent on ${md(span.start, { weekday: 'short', month: 'short', day: 'numeric', ...(span.start.slice(0, 4) !== year ? { year: 'numeric' } : {}) })}`
   }
   if (period === 'W') {
-    if (offset === 0) return 'Spent This Week'
-    if (offset === -1) return 'Spent Last Week'
+    if (relative && offset === 0) return 'Spent This Week'
+    if (relative && offset === -1) return 'Spent Last Week'
     const a = md(span.start, { month: 'short', day: 'numeric' })
     const z = span.start.slice(0, 7) === span.end.slice(0, 7) ? String(Number(span.end.slice(8))) : md(span.end, { month: 'short', day: 'numeric' })
     return `Spent ${a} – ${z}${span.end.slice(0, 4) !== year ? `, ${span.end.slice(0, 4)}` : ''}`

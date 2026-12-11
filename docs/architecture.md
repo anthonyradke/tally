@@ -126,18 +126,15 @@ idempotent, so a retry after a dropped response never adds a duplicate.
 
 ### The top of each tab
 
-All four share one top (`ios/src/design/ui/TopBar.tsx`): the same buttons, and a ticker of balances pinned under them.
-The tickers share one position, so switching tabs doesn't make it jump, and only the visible one moves. Each page's
-big title scrolls with the page and reappears small in the bar. Where the title bar ends is measured from where the
-big title lands at rest, not taken from React Navigation's header height, which didn't match the inset iOS gives the
-page; a tab iOS lays out before it's shown reads it again when it comes into view. Activity's search is a field in the
-page, so the bar has the same buttons everywhere.
+All four tabs share a title bar with Settings, Ask and Add (`ios/src/design/ui/TopBar.tsx`). Each tab starts
+with an optional balance ticker that scrolls with the page. The tickers share one position across tabs.
+Only the focused tab advances it. Activity keeps search and filters together below the ticker.
 
 ### Themes
 
 `ios/src/design/theme.ts` builds one palette per theme and mode from Apple's system colors and the theme's own accent,
-background, cards and glow (`themes.ts`). Every color in the app comes from it. The glow sits behind each tab's stack,
-not inside a page, because a view placed before a page's scroll view stops iOS's title bar from following the scroll.
+background, cards and glow (`themes.ts`). Summary and Accounts use the dark accent on a shared dark chart
+surface in both modes. The glow sits behind each tab's stack so iOS can follow the page's scroll view.
 
 ### Order and names you set
 
@@ -147,6 +144,12 @@ items and speed are kept on the phone
 thread and hands back the new order when the item lands.
 
 ### Summary's periods
+
+`/api/bootstrap` includes `daily`, a map from ISO dates to category IDs and signed cents. It groups posted
+Spending and Money in rows from the same ledger snapshot as the monthly balances. Refunds reduce spending,
+inactive categories retain their history and scheduled rows wait for their posting date. This lets Summary
+and Insights change periods offline without storing transaction descriptions for every day. For older
+servers, `useDaily` pages through the requested dates and keeps only dates, category IDs and amounts.
 
 A day, week, month or year is compared with the periods just before it (28 days, 4 weeks, 3 months or 2 years), each
 wholly inside the ledger, by the same point in the period, so rent on the 1st doesn't read as running ahead.

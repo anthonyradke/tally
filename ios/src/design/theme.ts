@@ -1,5 +1,4 @@
-// The New design's foundation: Apple's own system colors and text styles, light and dark, so the app reads like the
-// ones that ship on the phone. Everything visual in src/next and src/app/next comes from here.
+// Tally’s shared palette and system type scale.
 import { useColorScheme, type TextStyle } from 'react-native'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { create } from 'zustand'
@@ -8,16 +7,16 @@ import { DEFAULT_THEME, themeById, type ThemeColors } from './themes'
 
 /** Tally's own color, the way Notes is yellow and Health is pink: a deep emerald for everything you can tap and for
  *  money coming in. The system colors stay for categories and states. */
-export const TINT: { light: string; dark: string } = { light: '#00875F', dark: '#30D398' }
+export const TINT: { light: string; dark: string } = { light: '#006E58', dark: '#4EE4B2' }
 /** The tint as a fill under white text (filled buttons, chosen capsules). Dark mode's bright emerald is for text and
  *  symbols on black; under white text it was 1.9:1, so fills keep the deep one (4.5:1). */
-export const TINT_FILL = '#00875F'
+export const TINT_FILL = '#006E58'
 
 const light = {
-  label: '#000000', label2: 'rgba(60,60,67,0.6)', label3: 'rgba(60,60,67,0.3)', label4: 'rgba(60,60,67,0.18)',
-  separator: 'rgba(60,60,67,0.29)', bg: '#F2F2F7', card: '#FFFFFF', card2: '#F2F2F7',
+  label: '#131D24', label2: '#606D78', label3: 'rgba(60,60,67,0.3)', label4: 'rgba(60,60,67,0.18)',
+  separator: 'rgba(37,55,69,0.14)', bg: '#F3F5F6', card: '#FFFFFF', card2: '#F3F5F6',
   fill: 'rgba(120,120,128,0.2)', fill2: 'rgba(120,120,128,0.16)', fill3: 'rgba(118,118,128,0.12)',
-  blue: '#007AFF', green: '#34C759', red: '#FF3B30', orange: '#FF9500', yellow: '#FFCC00', pink: '#FF2D55',
+  blue: '#007AFF', green: '#19855F', red: '#C93A44', orange: '#BC5919', yellow: '#E1A436', pink: '#DC4672',
   purple: '#AF52DE', indigo: '#5856D6', teal: '#30B0C7', mint: '#00C7BE', cyan: '#32ADE6', brown: '#A2845E',
   gray: '#8E8E93', monogram: ['#A6ABB5', '#858993'] as [string, string], onTint: '#FFFFFF', scrim: 'rgba(0,0,0,0.4)',
   tint: TINT.light, tintFill: TINT_FILL,
@@ -25,19 +24,20 @@ const light = {
   pos: TINT.light,
   /** Large titles: the label in Classic, the accent in the other themes. */
   title: '#000000',
+  plot: TINT.dark,
   /** The theme's glow behind the top of each tab (Glow.tsx), or null. */
   glow: null as readonly [string, string] | null,
 }
 const dark: typeof light = {
-  label: '#FFFFFF', label2: 'rgba(235,235,245,0.6)', label3: 'rgba(235,235,245,0.3)', label4: 'rgba(235,235,245,0.16)',
-  separator: 'rgba(84,84,88,0.6)', bg: '#000000', card: '#1C1C1E', card2: '#2C2C2E',
+  label: '#F4F8F9', label2: '#ABB5BE', label3: 'rgba(235,235,245,0.3)', label4: 'rgba(235,235,245,0.16)',
+  separator: 'rgba(179,200,213,0.18)', bg: '#090F13', card: '#141D23', card2: '#202B32',
   fill: 'rgba(120,120,128,0.36)', fill2: 'rgba(120,120,128,0.32)', fill3: 'rgba(118,118,128,0.24)',
   blue: '#0A84FF', green: '#30D158', red: '#FF453A', orange: '#FF9F0A', yellow: '#FFD60A', pink: '#FF375F',
   purple: '#BF5AF2', indigo: '#5E5CE6', teal: '#40C8E0', mint: '#63E6E2', cyan: '#64D2FF', brown: '#AC8E68',
   gray: '#8E8E93', monogram: ['#6C7079', '#4E525A'] as [string, string], onTint: '#FFFFFF', scrim: 'rgba(0,0,0,0.6)',
   tint: TINT.dark, tintFill: TINT_FILL,
   pos: TINT.dark,
-  title: '#FFFFFF',
+  title: '#FFFFFF', plot: TINT.dark,
   glow: null,
 }
 export type Palette = typeof light
@@ -75,7 +75,7 @@ export function paletteFor(id: string, isDark: boolean): Palette {
   const key = `${spec.id}|${isDark}`
   let p = built.get(key)
   if (!p) {
-    p = themed(isDark ? dark : light, spec.light, isDark ? spec.dark : spec.light, spec.id === DEFAULT_THEME)
+    p = { ...themed(isDark ? dark : light, spec.light, isDark ? spec.dark : spec.light, spec.id === DEFAULT_THEME), plot: spec.dark.tint }
     built.set(key, p)
   }
   return p
@@ -100,11 +100,11 @@ const t = (fontSize: number, lineHeight: number, fontWeight: TextStyle['fontWeig
 
 /** iOS text styles at the default size (Large). */
 export const type = {
-  hero: t(48, 56, '700', -0.6),
-  largeTitle: t(34, 41, '700'),
+  hero: t(46, 54, '600', -1.3),
+  largeTitle: t(32, 40, '700', -0.7),
   title1: t(28, 34, '700'),
   title2: t(22, 28, '700'),
-  title3: t(20, 25, '600'),
+  title3: t(19, 24, '600', -0.25),
   headline: t(17, 22, '600'),
   body: t(17, 22, '400'),
   callout: t(16, 21, '400'),
@@ -117,7 +117,7 @@ export type TypeName = keyof typeof type
 
 export const space = { xs: 4, s: 8, m: 12, l: 16, xl: 20, xxl: 32 } as const
 /** Corner radii: cards and grouped lists as iOS 26 draws them, controls fully round. */
-export const radius = { card: 26, control: 999, field: 12 } as const
+export const radius = { card: 21, control: 999, field: 12 } as const
 
 /** Springs as SwiftUI's defaults: critically damped, so things arrive and settle without overshooting. */
 export const springs = {

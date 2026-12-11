@@ -1,24 +1,23 @@
 // Activity's second filter: your accounts as chips with their banks' logos, in one row that scrolls sideways and
-// fades out at its edges instead of cutting a name off. A tap turns an account on or off at once (several can be on);
-// with any on, a round × at the front clears them. The last chip edits the filters: their order, names and which
-// accounts show (app/activity-filters.tsx); holding a chip does the same.
+// fades out at its edges. A tap turns an account on or off. The count, reset and edit controls stay in reach
+// when the selected accounts have scrolled out of sight. Holding any chip opens the editor too.
 import { useRef, useState } from 'react'
 import { ScrollView, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native'
 import MaskedView from '@react-native-masked-view/masked-view'
-import Animated, { FadeIn, FadeOut, LinearTransition } from 'react-native-reanimated'
+import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated'
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg'
 import type { Account } from '@/lib/api'
 import { tick } from '../haptics'
 import { accountLook } from '../look'
 import { onPhone } from '../motion'
-import { space, usePalette } from '../theme'
+import { alpha, space, usePalette } from '../theme'
 import { Logo } from './Logo'
 import { Press } from './Press'
 import { SF } from './SF'
 import { Txt } from './Txt'
 
 const H = 36
-const FADE = 28
+const FADE = 16
 const MOVE = LinearTransition.duration(220)
 
 /** `accounts`: in your order, with the names you gave them. `on`: the chosen accounts' ids. */
@@ -33,46 +32,54 @@ export function AccountChips({ accounts, on, onChange, onEdit }: { accounts: Acc
     const next = { left: m.x > 4, right: m.view > 0 && m.x + m.view < m.content - 4 }
     setEdges((e) => (e.left === next.left && e.right === next.right ? e : next))
   }
-  if (!accounts.length) return null
   const flip = (id: number) => { tick(); onChange(on.includes(id) ? on.filter((x) => x !== id) : [...on, id]) }
   const onScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => measure({ x: e.nativeEvent.contentOffset.x })
-  return (
-    <MaskedView maskElement={<Mask left={edges.left} right={edges.right} />}>
+  const chips = (
       <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" onScroll={onScroll} scrollEventThrottle={32}
         onContentSizeChange={(w) => measure({ content: w })} onLayout={(e) => measure({ view: e.nativeEvent.layout.width })}
-        contentContainerStyle={{ paddingHorizontal: space.l, gap: space.s, alignItems: 'center' }}>
-        {on.length > 0 && (
-          <Animated.View entering={onPhone(FadeIn.duration(180))} exiting={onPhone(FadeOut.duration(120))} layout={onPhone(MOVE)}>
-            <Press onPress={() => { tick(); onChange([]) }} haptic={false} hitSlop={6} accessibilityLabel="Show every account"
-              style={{ width: H, height: H, borderRadius: H / 2, backgroundColor: p.fill3, alignItems: 'center', justifyContent: 'center' }}>
-              <SF name="xmark" size={13} weight="bold" color={p.label2} />
-            </Press>
-          </Animated.View>
-        )}
+        contentContainerStyle={{ paddingHorizontal: space.s, gap: space.s, alignItems: 'center' }}>
         {accounts.map((a) => {
           const chosen = on.includes(a.id)
           const look = accountLook(a)
           return (
             <Animated.View key={a.id} layout={onPhone(MOVE)}>
               <Press onPress={() => flip(a.id)} onLongPress={onEdit} haptic={false} accessibilityLabel={a.name} accessibilityState={{ selected: chosen }}
-                style={{ height: H, borderRadius: H / 2, paddingLeft: 4, paddingRight: 14, flexDirection: 'row', alignItems: 'center', gap: 7,
-                  backgroundColor: chosen ? p.tintFill : p.fill3 }}>
+                accessibilityHint="Hold to edit filters" hitSlop={4}
+                style={{ height: H, borderRadius: H / 2, paddingLeft: 5, paddingRight: 13, flexDirection: 'row', alignItems: 'center', gap: 7,
+                  backgroundColor: chosen ? p.tintFill : p.card }}>
                 <View style={{ borderRadius: 14, borderWidth: chosen ? 1.5 : 0, borderColor: '#FFFFFF' }}>
-                  <Logo account={a.id} size={chosen ? 25 : 28} symbol={look.symbol} color={p[look.hue]} />
+                  <Logo account={a.id} size={chosen ? 23 : 26} symbol={look.symbol} color={p[look.hue]} />
                 </View>
-                <Txt v="subhead" weight="600" color={chosen ? '#FFFFFF' : p.label} numberOfLines={1}>{a.name}</Txt>
+                <Txt v="footnote" weight="600" color={chosen ? '#FFFFFF' : p.label} numberOfLines={1}>{a.name}</Txt>
               </Press>
             </Animated.View>
           )
         })}
-        <Animated.View layout={onPhone(MOVE)}>
-          <Press onPress={onEdit} hitSlop={6} accessibilityLabel="Edit filters"
-            style={{ width: H, height: H, borderRadius: H / 2, backgroundColor: p.fill3, alignItems: 'center', justifyContent: 'center' }}>
-            <SF name="slider.horizontal.3" size={15} weight="semibold" color={p.label2} />
+      </ScrollView>
+  )
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: space.l, paddingRight: space.s }}>
+      <Press onPress={onEdit} hitSlop={4} accessibilityLabel="Edit filters"
+        style={{ minWidth: H, height: H, paddingHorizontal: accounts.length ? 0 : 12,
+          borderRadius: H / 2, backgroundColor: p.fill3, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+        <SF name="slider.horizontal.3" size={17} weight="semibold" color={p.label} />
+        {!accounts.length && <Txt v="footnote" weight="600" style={{ marginLeft: 7 }}>Edit filters</Txt>}
+      </Press>
+      {on.length > 0 && (
+        <Animated.View entering={onPhone(FadeIn.duration(160))}>
+          <Press onPress={() => { tick(); onChange([]) }} haptic={false} hitSlop={4} accessibilityLabel="Show every account"
+            accessibilityValue={{ text: on.length + (on.length === 1 ? ' account selected' : ' accounts selected') }}
+            style={{ flexDirection: 'row', gap: 5, marginLeft: space.s, paddingHorizontal: 11, height: H, borderRadius: H / 2,
+              backgroundColor: alpha(p.tint, 0.12), alignItems: 'center', justifyContent: 'center' }}>
+            <Txt num v="footnote" weight="700" tone="tint">{on.length}</Txt>
+            <SF name="xmark" size={12} weight="bold" color={p.tint} />
           </Press>
         </Animated.View>
-      </ScrollView>
-    </MaskedView>
+      )}
+      <View style={{ flex: 1, minWidth: 0 }}>
+        {process.env.EXPO_OS === 'web' ? chips : <MaskedView maskElement={<Mask left={edges.left} right={edges.right} />}>{chips}</MaskedView>}
+      </View>
+    </View>
   )
 }
 

@@ -8,7 +8,7 @@ import { router, Stack, useLocalSearchParams, useSegments } from 'expo-router'
 import { Image } from 'expo-image'
 import { api, ApiError, type Account } from '@/lib/api'
 import { useTransactions, useTxn } from '@/lib/data'
-import { fromISO } from '@/lib/dates'
+import { fromISO, monthOf } from '@/lib/dates'
 import { formatCents } from '@/lib/money'
 import { authHeaders } from '@/lib/server'
 import { deleteEntry, hideLogo } from '@/design/actions'
@@ -83,7 +83,7 @@ export default function TxnPage() {
 
         <Section inset={62}>
           <Row leading={<Tile symbol={look.symbol} color={p[look.hue]} size={30} />} title="Category" value={c?.name ?? 'Unknown'} chevron={!!c && !inAsk}
-            onPress={c && !inAsk ? () => router.push({ pathname: '/category/[id]', params: { id: String(c.id) } }) : undefined} />
+            onPress={c && !inAsk ? () => router.push({ pathname: '/category/[id]', params: { id: String(c.id), month: monthOf(t.date) } }) : undefined} />
           {type === 'Money in' ? acctRow('Deposited To', to) : type === 'Spending' ? acctRow(t.amount < 0 ? 'Refunded To' : 'Paid With', from) : (
             <>{acctRow('From', from)}{acctRow('To', to)}</>
           )}

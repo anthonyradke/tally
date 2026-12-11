@@ -44,7 +44,7 @@ function Key({ k, run }: { k: string; run: Run }) {
       onPressOut={() => { down.set(withTiming(0, { duration: 320 })); stop() }}
       onPress={del ? () => {} : () => { run(k) }}>
       <Animated.View style={[{ position: 'absolute', width: 64, height: 54, borderRadius: 27, backgroundColor: p.fill3 }, bloom]} />
-      {del ? <SF name="delete.left" size={24} color={p.label} /> : <Txt v="title1" weight="500" style={{ fontFamily: 'ui-rounded' }}>{k}</Txt>}
+      {del ? <SF name="delete.left" size={24} color={p.label} /> : <Txt v="title1" weight="500" style={{ fontFamily: process.env.EXPO_OS === 'ios' ? 'ui-rounded' : undefined }}>{k}</Txt>}
     </Pressable>
   )
 }

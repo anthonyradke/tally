@@ -217,14 +217,14 @@ function Composer({ t }: { t?: Txn }) {
           <View style={{ minHeight: 76, justifyContent: 'center' }}>
             {/* A refund reads like it does in the lists: green with a +. A negative correction keeps its −. */}
             <NumericText typing text={refund ? '+' + typed : neg ? '−' + typed : typed} down={false} maxWidth={width - space.l * 2}
-              style={{ fontSize: amount.length > 7 ? 52 : 64, lineHeight: 76, fontWeight: '600', fontFamily: 'ui-rounded', letterSpacing: -1,
-                color: amount ? (refund ? p.tint : p.label) : p.label3, fontVariant: ['tabular-nums'] }} />
+              style={{ fontSize: amount.length > 7 ? 52 : 64, lineHeight: 76, fontWeight: '600', fontFamily: process.env.EXPO_OS === 'ios' ? 'ui-rounded' : undefined, letterSpacing: -1,
+                color: amount ? (refund ? p.pos : p.label) : p.label2, fontVariant: ['tabular-nums'] }} />
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
             <DateChoice value={date} onChange={(d) => { tick(); setDate(d) }} min={L.b?.start} />
             {mode === 'out' && (
               <Press onPress={() => setNeg((r) => !r)} accessibilityLabel="Refund" accessibilityState={{ selected: refund }}
-                style={{ height: 34, paddingHorizontal: 12, borderRadius: 17, justifyContent: 'center', backgroundColor: refund ? p.tint : p.fill3 }}>
+                style={{ height: 34, paddingHorizontal: 12, borderRadius: 17, justifyContent: 'center', backgroundColor: refund ? p.tintFill : p.fill3 }}>
                 <Txt v="subhead" weight="600" color={refund ? '#FFFFFF' : p.label2}>Refund</Txt>
               </Press>
             )}

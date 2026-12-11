@@ -3,9 +3,9 @@
 // before (less than its height for a wallet's overlapping cards); later ones are drawn over earlier ones. The move
 // runs on the UI thread; the new order is handed back once the item lands.
 import { useEffect, type ReactNode } from 'react'
-import { View, type StyleProp, type ViewStyle } from 'react-native'
+import type { StyleProp, ViewStyle } from 'react-native'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
-import Animated, { useAnimatedReaction, useAnimatedStyle, useSharedValue, withSpring, withTiming, type SharedValue } from 'react-native-reanimated'
+import Animated, { useAnimatedReaction, useAnimatedStyle, useReducedMotion, useSharedValue, withSpring, withTiming, type SharedValue } from 'react-native-reanimated'
 import { scheduleOnRN } from 'react-native-worklets'
 import { thump, tick } from '../haptics'
 
@@ -23,31 +23,40 @@ export function Sortable<T>({ items, keyOf, step, height, render, onMove, onDrag
   const sig = keys.join('|')
   const slots = useSharedValue<Record<string, number>>(Object.fromEntries(keys.map((k, i) => [k, i])))
   const active = useSharedValue<string | null>(null)
+  // One spring spaces out the cards and moves everything below them by exactly the same distance.
+  const stride = useSharedValue(step)
+  const reduce = useReducedMotion()
+  const gaps = Math.max(0, keys.length - 1)
+  const size = useAnimatedStyle(() => ({ height: height + gaps * (stride.get() - step) }))
+  useEffect(() => {
+    stride.set(reduce ? step : withSpring(step, { duration: 530, dampingRatio: 1, overshootClamping: true }))
+  }, [reduce, step, stride])
   useEffect(() => {
     slots.set(Object.fromEntries(sig.split('|').map((k, i) => [k, i])))
   }, [sig, slots])
   return (
-    <View style={[{ height }, style]}>
+    <Animated.View style={[size, style]}>
       {items.map((t, i) => (
-        <Item key={keys[i]} k={keys[i]} index={i} count={items.length} step={step} slots={slots} active={active}
+        <Item key={keys[i]} k={keys[i]} index={i} count={items.length} stride={stride} slots={slots} active={active}
           onMove={onMove} onDrag={onDrag}>
           {render(t, false)}
         </Item>
       ))}
-    </View>
+    </Animated.View>
   )
 }
 
-function Item({ k, index, count, step, slots, active, onMove, onDrag, children }: {
-  k: string; index: number; count: number; step: number; slots: SharedValue<Record<string, number>>
+function Item({ k, index, count, stride, slots, active, onMove, onDrag, children }: {
+  k: string; index: number; count: number; stride: SharedValue<number>; slots: SharedValue<Record<string, number>>
   active: SharedValue<string | null>; onMove: (keys: string[]) => void; onDrag?: (on: boolean) => void; children: ReactNode
 }) {
-  const y = useSharedValue(index * step)
+  // Positions are fractional slots so an interrupted expansion never changes the drag's target.
+  const y = useSharedValue(index)
   const lift = useSharedValue(0)
   // Follow the slot it's given, unless it's the one in your hand.
   useAnimatedReaction(() => slots.get()[k], (slot, was) => {
     if (slot === undefined || slot === was || active.get() === k) return
-    y.set(withSpring(slot * step, SPRING))
+    y.set(withSpring(slot, SPRING))
   })
   const order = () => {
     'worklet'
@@ -62,10 +71,10 @@ function Item({ k, index, count, step, slots, active, onMove, onDrag, children }
       scheduleOnRN(thump)
     })
     .onChange((e) => {
-      y.set(y.get() + e.changeY)
+      y.set(y.get() + e.changeY / stride.get())
       const s = slots.get()
       const from = s[k]
-      const to = Math.max(0, Math.min(count - 1, Math.round(y.get() / step)))
+      const to = Math.max(0, Math.min(count - 1, Math.round(y.get())))
       if (to === from) return
       const next: Record<string, number> = {}
       for (const key of Object.keys(s)) {
@@ -77,14 +86,14 @@ function Item({ k, index, count, step, slots, active, onMove, onDrag, children }
     })
     .onFinalize(() => {
       if (active.get() !== k) return
-      y.set(withSpring((slots.get()[k] ?? index) * step, SPRING))
+      y.set(withSpring(slots.get()[k] ?? index, SPRING))
       lift.set(withTiming(0, { duration: 220 }))
       active.set(null)
       if (onDrag) scheduleOnRN(onDrag, false)
       scheduleOnRN(onMove, order())
     })
   const style = useAnimatedStyle(() => ({
-    transform: [{ translateY: y.get() }, { scale: 1 + lift.get() * 0.03 }],
+    transform: [{ translateY: y.get() * stride.get() }, { scale: 1 + lift.get() * 0.03 }],
     zIndex: active.get() === k ? 1000 : (slots.get()[k] ?? index),
     shadowOpacity: lift.get() * 0.3,
   }))

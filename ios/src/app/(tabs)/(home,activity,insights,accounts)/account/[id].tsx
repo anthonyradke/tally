@@ -9,18 +9,20 @@ import { useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
 import { usePending } from '@/lib/bank'
 import { fromISO } from '@/lib/dates'
+import { formatCents } from '@/lib/money'
 import { pastMonths, useLedger } from '@/design/ledger'
 import { bankName, KIND_LOOK } from '@/design/look'
 import { pendingOn } from '@/design/pending'
 import { space, usePalette } from '@/design/theme'
 import { failure, success } from '@/design/haptics'
 import { EntryList } from '@/design/ui/EntryList'
-import { Card, Empty, Row, Section } from '@/design/ui/List'
+import { Card, Empty } from '@/design/ui/List'
 import { loadGate } from '@/design/ui/LoadState'
 import { notify } from '@/design/ui/Notice'
 import { LineChart } from '@/design/ui/LineChart'
 import { Logo } from '@/design/ui/Logo'
 import { Rolling } from '@/design/ui/Money'
+import { Press } from '@/design/ui/Press'
 import { Txt } from '@/design/ui/Txt'
 import { useCardFaces, WalletCard } from '@/design/ui/WalletCard'
 
@@ -69,13 +71,14 @@ export default function AccountPage() {
   const wallet = a.kind === 'card' || a.kind === 'cash'
   const owed = a.kind === 'card' || a.kind === 'loan'
   const now = months[months.length - 1]?.balances[aid] ?? 0
-  const raw = scrub !== null ? months[scrub]?.balances[aid] ?? 0 : now
+  const read = scrub !== null ? months[scrub] : undefined
+  const raw = read?.balances[aid] ?? now
   // A card or loan paid past zero is a credit, not "−$50 owed".
-  const credit = scrub === null && owed && raw < 0
+  const credit = owed && raw < 0
   const bank = bankName(a)
 
   const header = (
-    <View style={{ gap: space.xxl }}>
+    <View style={{ gap: space.l }}>
       {gate.note}
       {wallet ? (
         <Link.AppleZoomTarget>
@@ -92,20 +95,27 @@ export default function AccountPage() {
             </View>
           </View>
         )}
-        <Txt v="subhead" tone="label2" weight="600">{scrub !== null ? longMonth(months[scrub].month) : credit ? 'Credit' : owed ? 'Balance Owed' : 'Balance'}</Txt>
-        <Rolling cents={credit ? -raw : raw} />
+        <Txt v="subhead" tone="label2" weight="600">
+          {credit ? 'Credit' : owed ? 'Balance Owed' : 'Balance'}{read ? ' · ' + longMonth(read.month) : ''}
+        </Txt>
+        <Rolling cents={credit ? -raw : raw} instant={!!read} />
         {months.length > 1 && (
-          <View style={{ marginTop: space.l, marginHorizontal: -space.l }}>
-            <LineChart points={months.map((m) => m.balances[aid] ?? 0)} color={p[look.hue]} onScrub={setScrub} />
+          <View style={{ marginTop: space.s, marginHorizontal: -space.l }}>
+            <LineChart points={months.map((m) => m.balances[aid] ?? 0)} height={100} color={p.tint} onScrub={setScrub}
+              label={(i) => months[i] ? `${longMonth(months[i].month)}, ${formatCents(months[i].balances[aid] ?? 0)}` : ''} />
+          </View>
+        )}
+        {wallet && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: space.s }}>
+            <Press hitSlop={10} onPress={pickArt}>
+              <Txt v="subhead" weight="600" tone="tint">{art ? 'Change Card Picture' : 'Choose Card Picture'}</Txt>
+            </Press>
+            {art && <Press hitSlop={10} onPress={removeArt} accessibilityLabel="Remove Card Picture">
+              <Txt v="subhead" tone="red">Remove</Txt>
+            </Press>}
           </View>
         )}
       </Card>
-      {wallet && (
-        <Section compact title="Card" footer={art ? undefined : 'Show a picture of the real card instead of the one Tally made.'}>
-          <Row title={art ? 'Change Card Picture' : 'Choose Card Picture…'} tint onPress={pickArt} />
-          {art ? <Row title="Remove Card Picture" destructive onPress={removeArt} /> : null}
-        </Section>
-      )}
     </View>
   )
   return (

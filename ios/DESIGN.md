@@ -1,51 +1,43 @@
-# Design: Tally for iPhone
+# Tally for iPhone
 
-**Since 4.0 (2026-11-25).** Tally should feel like an app Apple made that happens to know your money: system
-colors, text styles and controls, inset grouped lists, Liquid Glass bars, and one signature per screen. Changes to
-anything below get written here first.
+## Tally 5
 
-## Principles
-- **The bank does the typing.** Bank rows arrive on their own; Tally adds what it's sure of and asks about the rest
-  in the check-in. The keypad is for cash and money between people.
-- **One number first.** Each root screen opens on a single large figure (the month's spending, net worth, a
-  balance) with what it means underneath in one short line.
-- **Short words.** Titles in title case, one-line footers, no explanations a person wouldn't need twice. Settings
-  lists use small gray headers.
-- **Real logos.** Every entry leads with its merchant's or bank's logo, or the category's symbol white on its color.
+The daily question is how much went out, what came in and what still needs attention. The iPhone reads the
+ledger. Balances, posting dates and category totals come from the server. The bank does the typing, a short
+check-in resolves uncertain entries, and a keypad handles cash.
 
-## Color
-- System colors for categories and states, light and dark (`src/design/theme.ts`).
-- Tally's own tint, a deep emerald (`TINT`), for everything tappable and for money coming in, the way Notes is
-  yellow and Health is pink.
-- Brand colors where a brand is the subject: a wash at the top of an entry's page, and each account's card.
+- Put one amount first. Place its time range and comparison in the same view. Changing the range changes the
+  chart too. Show a loading state or the age of saved data when current figures are unavailable.
+- Use a deep ink background with the theme accent for the main plot. A dashed line marks the prior month.
+  Use high-contrast system type, tabular amounts, familiar bank and merchant marks and quieter separators.
+  Engraved curves on statements and card faces echo banknote printing. Keep those strokes outside chart
+  bounds. Retain each person's theme and ticker settings.
+- Keep Settings, Ask and Add available across the four tabs. A tap on a ticker balance opens that account.
+  Hold the ticker to edit it. With Reduce Motion or VoiceOver, scroll it by hand.
 
-## Signatures
-- **Rings** on Summary: this month's spending against a usual month outside, and inside where a usual month is by
-  today (what earlier months had spent by the same day, so rent on the 1st is in both). Outer ahead of inner means
-  spending faster than usual; the outer ring turns orange, then red past a full lap. With no earlier month, the
-  inner ring is the share of the month gone.
-- **This month against last** on Summary, under the rings, after Stocks: this month's spending added up day by day
-  as a tint line ending on today's dot, last month's in gray behind it. Press and hold to read a day; the figure
-  and its one line ("$170 less than last month by the 12th") follow the finger with a tick a day. It's the first of
-  a row of pages (the week is the second) with page dots under them; the last page looked at stays.
-- **Wallet** on Accounts: cards and bank accounts stacked as cards in their banks' colors, the account name and
-  last four digits on the face, or a picture of the real card. A card zooms open into its page (iOS 18 zoom).
-- **Ticker** on Accounts, under net worth: net worth and every account on one line drifting right to left like a
-  market ticker (~30 pt/s), each with a short symbol, its balance and the month's move (green when it's good for
-  you, so a card or loan going down is green). Touch stops it and a drag scrubs it; it starts again a moment after
-  letting go. With Reduce Motion or VoiceOver it's a row to scroll by hand.
-- **Trends** on Insights, after Health: a grid with its scale on the right, a dashed average, bars that dim
-  around the one under the finger, and a swipe to page through time.
-- **Brand wash** on an entry's page, fading from the merchant's color into the background.
-- **Mail's switcher** on Activity: the chosen filter widens into a colored capsule; a swipe across jumps to the
-  first or last. The capsule moves the instant the finger lifts. The list follows it sideways: the old screenful
-  drifts 28 pt away from the side the capsule moved toward and fades while the new one comes in from that side, both
-  on screen at once, the first rows a beat ahead (~320 ms, a critically damped curve). Never a blank frame: a filter
-  not loaded yet comes in as gray placeholder rows that pulse softly, then crossfade to the real ones in place.
+## Screens
+
+- Summary opens on posted spending. Step through days, weeks, months and years. Compare like portions of
+  prior periods. On the month chart, a tap pins a day and a drag reads the two lines until release.
+  Keep the range control in place as the chart changes. Day shows the last seven days and Week shows the
+  calendar week. The marks below the cash flow amounts show the share of income spent. Watch a month as a
+  story. Review uncertain entries and accounts in the check-in. Income less spending is left over.
+- Activity puts search beside the type switcher. A light pull previews it and a deep pull refreshes.
+  Tapping the magnifier expands it and focuses the keyboard. Keep the current selection visible and make
+  filters editable even if every account chip is hidden. Group entries by day with statement-style amounts.
+- Insights opens on this month's category wheel. Trace the rim to inspect a category and tap the center to
+  open its entries. Only positive amounts take up space on the ring. Net totals include credits. In Trends,
+  tap a bar or hold and slide to read it. Page by swiping or using the arrows. The category breakdown
+  follows the selection down to a single day, including refunds.
+- Accounts shows net worth and its components over time. Keep the wallet in today's balances while looking
+  back. Expand the stack to see the full faces. One spring controls the spacing and overall height, so tapping
+  Stack mid-move reverses it smoothly. Hold and drag a card to reorder it. A tap opens the account with
+  its real card or bank colors.
+- A merchant's color fades into the background of the entry detail. The same logo leads its row.
 
 ## Motion
 After Face ID and Apple Pay: quick ease-out curves and critically damped springs, nothing overshoots or wobbles
-(`src/design/motion.ts`). Numbers change like SwiftUI's numeric text, rings draw in from the top, and setup ends on
+(`src/design/motion.ts`). Numbers change like SwiftUI's numeric text, and setup ends on
 a drawn checkmark. Haptics mark taps (light), commits (success) and refusals (the passcode shake).
 
 ## Gestures
@@ -61,7 +53,7 @@ a drawn checkmark. Haptics mark taps (light), commits (success) and refusals (th
 - Holding delete on the keypad keeps deleting, faster the longer it's held.
 
 ## Ask
-- A sheet like Settings, opened from the speech-bubbles button on Summary: the conversations newest first (swipe
+- A sheet like Settings, opened from the speech-bubbles button on any tab: the conversations newest first (swipe
   left to delete, with Undo), New Question, and a few questions to start from.
 - Since 4.8.0 the chat follows T3 Code's (THIRD_PARTY_NOTICES.md) in structure, density and motion, in Tally's
   colors: the question in a gray bubble on the right (80% wide at most), the answer as plain 15 pt text (simple

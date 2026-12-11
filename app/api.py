@@ -83,7 +83,7 @@ def bootstrap(con: Con):
             "budgets": rows("SELECT * FROM budgets"),
             "recurring": rows("SELECT * FROM recurring WHERE active=1 ORDER BY next_date"),
             "saved_views": rows("SELECT * FROM saved_views ORDER BY sort, id"),
-            "tags": _tags(con), "settings": settings, "months": [_row(r) for r in st.rows],
+            "tags": _tags(con), "settings": settings, "daily": st.daily(), "months": [_row(r) for r in st.rows],
             "ef": {"goal": goal, "progress": progress},
             "roth": {"ytd": st.roth_ytd(), "limit": int(settings.get("roth_limit", 0)),
                      "category_id": st.category_for("roth_category", "Roth IRA")}}

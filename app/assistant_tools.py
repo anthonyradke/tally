@@ -295,7 +295,7 @@ def propose_change(con, kind: str, summary: str = "", ids: Optional[list] = None
             _in_range(st, t.date)
             shown = _entry(st, Txn(None, t.date, t.what, t.category_id, t.from_id, t.to_id, t.amount))
             return {"kind": "add", "entry": {**body, "amount": usd(t.amount)}, "title": f"Add {t.what or c.name}",
-                    "summary": summary.strip()[:300], "detail": f"${abs(shown['amount']):,.2f} · {c.name} · {t.date:%b %-d}",
+                    "summary": summary.strip()[:300], "detail": f"${abs(shown['amount']):,.2f} · {c.name} · {t.date:%b} {t.date.day}",
                     "count": 1, "entries": [shown]}
     except HTTPException as e:
         raise _refused(e)

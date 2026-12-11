@@ -10,13 +10,13 @@ export function SheetHeader({ title, subtitle, onClose = () => router.back() }: 
   const p = usePalette()
   return (
     <View style={{ paddingHorizontal: space.l, paddingTop: space.l, gap: 2 }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'flex-end', height: 36 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.s }}>
+        <Txt v="title1" accessibilityRole="header" style={{ flex: 1 }}>{title}</Txt>
         <Press onPress={onClose} accessibilityLabel="Close" hitSlop={10}
           style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: p.fill3, alignItems: 'center', justifyContent: 'center' }}>
           <SF name="xmark" size={15} color={p.label2} weight="bold" />
         </Press>
       </View>
-      <Txt v="largeTitle">{title}</Txt>
       {subtitle ? <Txt v="subhead" tone="label2">{subtitle}</Txt> : null}
     </View>
   )

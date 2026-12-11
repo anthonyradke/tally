@@ -52,6 +52,11 @@ export default function EditTicker() {
         <Heading>Show</Heading>
         <View style={[card, { paddingHorizontal: space.m }]}>
           <View style={{ height: ROW, flexDirection: 'row', alignItems: 'center' }}>
+            <Txt v="body" style={{ flex: 1 }}>Balance Ticker</Txt>
+            <Toggle value={prefs.tickerVisible} label="Show the balance ticker" onChange={(v) => { tick(); set({ tickerVisible: v }) }} />
+          </View>
+          <View style={{ height: 0.5, backgroundColor: p.separator }} />
+          <View style={{ height: ROW, flexDirection: 'row', alignItems: 'center' }}>
             <Txt v="body" style={{ flex: 1 }}>Change This Month</Txt>
             <Toggle value={prefs.tickerMove} label="Show the change this month" onChange={(v) => { tick(); set({ tickerMove: v }) }} />
           </View>

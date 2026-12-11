@@ -23,17 +23,18 @@ import { dayLabel } from '@/lib/dates'
 import { pagedQuery, usePaged, useRefresh } from '@/design/feed'
 import { byDay, loadOf, searchLine, useLedger, type Filter } from '@/design/ledger'
 import { pendingFor } from '@/design/pending'
-import { space } from '@/design/theme'
+import { space, usePalette } from '@/design/theme'
 import { AccountChips } from '@/design/ui/AccountChips'
-import { Empty } from '@/design/ui/List'
+import { Card, Empty, Row as ListRow } from '@/design/ui/List'
+import { SF } from '@/design/ui/SF'
 import { named, usePrefs, arrange } from '@/design/prefs'
 import { Blocked, loadGate } from '@/design/ui/LoadState'
 import { DayHeader, Row, Screenful, Skeleton, type Day, type Swap } from '@/design/ui/Screenful'
-import { SearchField } from '@/design/ui/SearchField'
+import { SearchField, useActivitySearch } from '@/design/ui/SearchField'
 import { SelectBar, SelectScope, usePageScope } from '@/design/ui/SelectBar'
 import { Switcher, type SwitchOption } from '@/design/ui/Switcher'
 import { sideOf, splitHead, SWAP_MS } from '@/design/ui/switching'
-import { PageTitle, TAB_TOOLBAR, TickerBar, TOP_SPACE, useTabScroll } from '@/design/ui/TopBar'
+import { TAB_TOOLBAR, TickerBar, useTabScroll } from '@/design/ui/TopBar'
 import { Txt } from '@/design/ui/Txt'
 
 const FILTERS: SwitchOption<Filter>[] = [
@@ -70,20 +71,26 @@ const TailHeader = memo(function TailHeader({ section }: { section: Day }) {
 })
 
 export default function Activity() {
+  const p = usePalette()
   const L = useLedger()
   const gate = loadGate(L.q)
   const client = useQueryClient()
   const selectScope = usePageScope()
   const [typed, setTyped] = useState('')
-  const q = useDebounced(typed.trim(), 250) || undefined
+  const term = typed.trim()
+  const debounced = useDebounced(term, 250)
+  const q = term ? debounced || undefined : undefined
   const { refreshing, refresh } = useRefresh()
-  const [accts, setAccts] = useState<number[]>([])
+  const [chosen, setAccts] = useState<number[]>([])
   // Your own order and names for the switcher and the chips, and the chips you left out (Edit Filters).
   const prefs = usePrefs()
   const filters = useMemo(() => arrange(FILTERS, prefs.types, (f) => f.key).map((f) => ({ ...f, label: named(prefs.typeNames, f.key, f.label) })), [prefs.types, prefs.typeNames])
   const KEYS = useMemo(() => filters.map((f) => f.key), [filters])
   const shownAccounts = useMemo(() => arrange((L.b?.accounts ?? []).filter((a) => a.active && !prefs.chipsHidden.includes(a.id)), prefs.chips, (a) => a.id)
     .map((a) => ({ ...a, name: named(prefs.chipNames, a.id, a.name) })), [L.b, prefs.chips, prefs.chipNames, prefs.chipsHidden])
+  const accts = useMemo(() => chosen.filter((id) => shownAccounts.some((a) => a.id === id)), [chosen, shownAccounts])
+  // Once a chip is hidden, showing it later must not quietly restore an old filter.
+  if (L.b && accts.length !== chosen.length) setAccts(accts)
   const cachedFor = useCallback((query: string | undefined, f: Filter) => client.getQueryData(pagedQuery(feedQuery(query, f, accts)).queryKey) !== undefined, [client, accts])
 
   // The switcher's choice; the list follows it a move at a time.
@@ -93,24 +100,32 @@ export default function Activity() {
   const moving = faces.length > 1
   const filter = cur.filter
 
-  const feed = usePaged(feedQuery(q, filter, accts), { keep: true })
+  const feed = usePaged(feedQuery(q, filter, accts))
   // Every filter's first page is fetched up front, for a search too, so a switch finds its list already there.
   useEffect(() => {
     for (const f of FILTERS) client.prefetchInfiniteQuery(pagedQuery(feedQuery(q, f.key, accts))).catch(() => {})
   }, [client, q, accts])
   const pendingRows = usePending().data
   const pending = useMemo(() => pendingFor(pendingRows, filter, q, accts).map((r) => ({ pending: true as const, r })), [pendingRows, filter, q, accts])
-  const { today, typeOf } = L
-  const days = useMemo<Day[]>(() => byDay(feed.rows, (t) => typeOf(t) === 'Spending')
+  const { typeOf } = L
+  const today = L.b?.today ?? L.today
+  // Keep the posted ledger first. A search always shows every matching row, including scheduled ones.
+  const [upcoming, setUpcoming] = useState(false)
+  const scheduled = useMemo(() => q ? 0 : feed.rows.filter((t) => t.date > today).length, [feed.rows, today, q])
+  const moreScheduled = scheduled > 0 && scheduled === feed.rows.length && feed.q.hasNextPage
+  const visible = useMemo(() => scheduled && !upcoming ? feed.rows.filter((t) => t.date <= today) : feed.rows,
+    [scheduled, upcoming, feed.rows, today])
+  const days = useMemo<Day[]>(() => byDay(visible, (t) => t.date <= today && typeOf(t) === 'Spending')
     // Keyed by date, so a day and its rows keep their views when a new page or a refresh moves them.
-    .map((d) => ({ key: d.date, title: dayLabel(d.date, today), spent: d.spent, data: d.data })), [feed.rows, today, typeOf])
+    .map((d) => ({ key: d.date, title: dayLabel(d.date, today), spent: d.spent, data: d.data })), [visible, today, typeOf])
   const split = useMemo(() => splitHead(days, HEAD), [days])
   const head = useMemo<Day[]>(() => (pending.length ? [{ key: 'pending', title: 'Pending', spent: 0, data: pending }, ...split.head] : split.head), [pending, split.head])
   const failed = loadOf(feed.q)
   const { refetch } = feed.q
   const empty = useMemo(() => (failed.kind !== 'ready' ? <Blocked kind={failed.kind} onRetry={refetch} /> : q
     ? <Empty symbol="magnifyingglass" title={`No Results for “${q}”`} body="Check the spelling or try a new search." />
-    : <Empty symbol="list.bullet.rectangle" title="No Transactions" />), [failed.kind, refetch, q])
+    : scheduled ? <Empty symbol="calendar" title="No Posted Transactions" />
+      : <Empty symbol="list.bullet.rectangle" title="No Transactions" />), [failed.kind, refetch, q, scheduled])
   // The filter's page has come (or failed): placeholder rows can give way to it.
   const settled = !feed.q.isPlaceholderData && (feed.q.data !== undefined || !!feed.q.error)
 
@@ -123,6 +138,7 @@ export default function Activity() {
   const list = useRef<SectionList<Txn, Day>>(null)
   const scroll = useTabScroll('Activity')
   const { y: scrolledBy, rest } = scroll
+  const search = useActivitySearch(scrolledBy)
 
   // A new screenful under the old one (hidden until the move starts), from the top of the list as Mail does.
   const begin = useCallback((f: Filter, side: number, kind: Face['kind']) => {
@@ -162,12 +178,12 @@ export default function Activity() {
     if (fs.length === 1 && fs[0].filter !== f) begin(f, sideOf(KEYS, fs[0].filter, f), cachedFor(shown.current.q, f) ? 'rows' : 'skeleton')
   }, [begin, cachedFor, KEYS])
   const edit = useCallback(() => router.push('/activity-filters'), [])
-  const line = q && feed.first && !moving && cur.kind === 'rows' ? searchLine(feed.first, filter) : null
+  const line = q && q === typed.trim() && !feed.q.isPlaceholderData && feed.first && !moving && cur.kind === 'rows' ? searchLine(feed.first, filter) : null
 
   const stage = faces.map((f, k) => {
     const leaving = k < faces.length - 1
     return (
-      <View key={f.gen} style={leaving ? ABOVE : undefined} onLayout={leaving ? undefined : () => go(f.gen)}>
+      <View key={f.gen} accessibilityElementsHidden={leaving} aria-hidden={leaving} style={leaving ? ABOVE : undefined} onLayout={leaving ? undefined : () => go(f.gen)}>
         {f.kind === 'skeleton' ? <Skeleton swap={swap} gen={f.gen} />
           : <Screenful swap={swap} gen={f.gen} days={leaving ? f.days ?? NONE : head} empty={leaving ? f.empty : empty} />}
       </View>
@@ -175,14 +191,22 @@ export default function Activity() {
   })
   const listHeader = (
     <View>
-      <View style={{ paddingHorizontal: space.l, paddingTop: TOP_SPACE, paddingBottom: space.s, gap: space.m }}>
-        <PageTitle at={scroll.title}>Activity</PageTitle>
-        <SearchField value={typed} onChange={setTyped} />
+      <View style={{ paddingHorizontal: space.l, paddingTop: 6, paddingBottom: space.s, gap: space.m }}>
+        <TickerBar scroll={scroll} />
         {gate.note}
-        {/* A new order starts the switcher afresh, on the filter you're on. */}
-        <Switcher key={KEYS.join()} options={filters} initial={want} onChange={choose} />
+        <SearchField search={search} value={typed} onChange={setTyped}>
+          <Switcher key={KEYS.join()} options={filters} initial={want} onChange={choose} />
+        </SearchField>
       </View>
       <AccountChips accounts={shownAccounts} on={accts} onChange={setAccts} onEdit={edit} />
+      {scheduled > 0 && (
+        <Card style={{ marginHorizontal: space.l, marginTop: space.m }}>
+          <ListRow title="Scheduled" leading={<SF name="calendar" color={p.tint} size={19} />}
+            value={String(scheduled) + (moreScheduled ? '+' : '')}
+            trailing={<SF name={upcoming ? 'chevron.up' : 'chevron.down'} color={p.label2} size={14} />}
+            onPress={() => setUpcoming(!upcoming)} />
+        </Card>
+      )}
       {line ? <Txt v="subhead" tone="label2" style={{ paddingHorizontal: space.l, paddingTop: space.s }}>{line}</Txt> : null}
       <View>{stage}</View>
     </View>
@@ -219,8 +243,11 @@ export default function Activity() {
         windowSize={7}
         removeClippedSubviews={process.env.EXPO_OS === 'ios'}
         keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
         onScroll={scroll.onScroll}
+        onScrollBeginDrag={search.startPull}
+        onScrollEndDrag={search.endPull}
         refreshControl={refresher}
         onEndReachedThreshold={0.6}
         onEndReached={moving ? undefined : onEndReached}
@@ -229,7 +256,6 @@ export default function Activity() {
         renderItem={renderItem}
         ListFooterComponent={footer}
       />
-      <TickerBar scroll={scroll} />
       <SelectBar scope={selectScope} />
     </SelectScope.Provider>
   )

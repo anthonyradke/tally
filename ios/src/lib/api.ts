@@ -22,7 +22,7 @@ export interface MonthRow { month: string; money_in: number; spent: number; loan
 /** A tag in use and how many entries carry it. */
 export interface TagCount { tag: string; count: number }
 /** `tags`: most used first. Missing from a bootstrap kept on the phone from before the server sent it. */
-export interface Bootstrap { today: string; start: string; accounts: Account[]; categories: Category[]; favorites: Favorite[]; budgets: Budget[]; recurring: Recurring[]; saved_views: SavedView[]; tags?: TagCount[]; settings: Record<string, string>; months: MonthRow[]; ef: { goal: number; progress: number }; roth: { ytd: number; limit: number; category_id: number | null } }
+export interface Bootstrap { daily?: Record<string, Record<string, number>>; today: string; start: string; accounts: Account[]; categories: Category[]; favorites: Favorite[]; budgets: Budget[]; recurring: Recurring[]; saved_views: SavedView[]; tags?: TagCount[]; settings: Record<string, string>; months: MonthRow[]; ef: { goal: number; progress: number }; roth: { ytd: number; limit: number; category_id: number | null } }
 export interface BulkBefore { id: number; category_id: number; tags: string[]; from_id?: number | null; to_id?: number | null }
 /** `exact`: how many of the first rows have the very amount a search typed (they come first). */
 export interface TxnPage { total: number; sum: number; by_type: Partial<Record<CatType, number>>; exact: number; items: Txn[] }

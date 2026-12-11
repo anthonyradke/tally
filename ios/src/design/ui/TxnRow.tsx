@@ -7,6 +7,7 @@ import { Pressable, StyleSheet, View } from 'react-native'
 import { Link, router } from 'expo-router'
 import ReanimatedSwipeable from 'react-native-gesture-handler/ReanimatedSwipeable'
 import type { Account, Txn } from '@/lib/api'
+import { formatCents } from '@/lib/money'
 import { dayLabel } from '@/lib/dates'
 import { deleteEntry, hideLogo } from '../actions'
 import { citeOf, CITE_MAX, startSelect, toggleSelect, useSelect } from '../askCite'
@@ -39,7 +40,7 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
   const look = categoryLook(c)
   const amt = account ? signFrom(t, account) : amountLook(type, t.amount)
   const logo = wantsLogo(type)
-  const future = t.date > L.today
+  const future = t.date > (L.b?.today ?? L.today)
   const from = t.from_id ? L.acct.get(t.from_id) : undefined
   const to = t.to_id ? L.acct.get(t.to_id) : undefined
   // A move between your own accounts names both sides ("Checking → Amex"), or on one of them, the other.
@@ -75,14 +76,14 @@ export const TxnRow = memo(function TxnRow({ t, showDate, showAccount = true, ac
         {selecting ? <Check on={chosen} /> : null}
         <Logo name={logo ? t.what : undefined} symbol={look.symbol} color={p[look.hue]} size={42} onFound={found ? undefined : () => setFound(true)} />
         <View style={{ flex: 1, gap: 2 }}>
-          <Txt v="body" numberOfLines={1}>{t.what || c?.name || 'Entry'}</Txt>
-          {sub ? <Txt v="subhead" tone="label2" numberOfLines={1}>{sub}</Txt> : null}
+          <Txt v="callout" weight="600" numberOfLines={1}>{t.what || c?.name || 'Entry'}</Txt>
+          {sub ? <Txt v="footnote" tone="label2" numberOfLines={1}>{sub}</Txt> : null}
         </View>
-        <Money cents={amt.cents} plus={amt.plus} tone={amt.tone} />
+        <Money v="callout" weight="600" cents={amt.cents} plus={amt.plus} tone={amt.tone} />
       </View>
     </View>
   )
-  const spoken = [t.what || c?.name || 'Entry', sub].filter(Boolean).join(', ')
+  const spoken = [t.what || c?.name || 'Entry', sub, formatCents(amt.cents, { sign: amt.plus ? 'always' : 'auto' })].filter(Boolean).join(', ')
   const row = selecting
     ? (
       <Pressable onPress={choose} accessibilityRole="button" accessibilityState={{ selected: chosen }}

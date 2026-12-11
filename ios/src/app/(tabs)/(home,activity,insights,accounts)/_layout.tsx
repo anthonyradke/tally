@@ -1,6 +1,5 @@
-// One stack per tab. The four tab pages share one top (TopBar.tsx): their buttons, the ticker under them and a big
-// title that scrolls with the page, so the title bar itself is small. An entry, an account, a category or a receipt
-// opens inside the tab you're in.
+// One stack per tab. Each root shares a title bar and a balance ticker (TopBar.tsx).
+// An entry, account, category or receipt opens inside the current tab.
 //
 // The theme's glow sits behind the whole stack and the tab pages are see-through over it: drawn inside a page, before
 // its scroll view, it took the scroll view's place as the page's first view, and the title bar stopped following it.

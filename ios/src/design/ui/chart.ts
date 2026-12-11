@@ -48,3 +48,17 @@ export function barScale(values: number[], h: number, average = 0): { max: numbe
  *  values that aren't numbers. */
 export const barHeight = (value: number, max: number, h: number) =>
   finite(value) > 0 && max > 0 ? Math.min(h, Math.max(3, (value / max) * h)) : 0
+
+/** Signed category totals can land below zero after a refund. Keep the same scale above and below it. */
+export function signedScale(values: number[], h: number, average = 0) {
+  const positive = barScale(values, h, average)
+  const min = Math.min(...values.map(finite), finite(average), 0)
+  if (min === 0) return { ...positive, zero: h, extent: positive.max }
+  const max = Math.max(...values.map(finite), finite(average), 0) === 0 ? 0 : positive.max
+  const bottom = -niceMax(-min)
+  const extent = max - bottom
+  const y = (v: number) => ((max - v) / extent) * h
+  const grid = [max, 0, bottom].filter((v, i, a) => !i || (v !== a[i - 1] && y(v) - y(a[i - 1]) >= 16))
+    .map((value) => ({ value, y: y(value), label: axisLabel(value) }))
+  return { max, extent, zero: y(0), grid }
+}

@@ -12,28 +12,28 @@ import { formatCents } from '@/lib/money'
 import { soft, tick } from '../haptics'
 import { EASE } from '../motion'
 import { usePalette } from '../theme'
-import { barHeight, barScale } from './chart'
+import { barHeight, signedScale } from './chart'
 import { Txt } from './Txt'
 
 /** `future`: a month that hasn't come yet: no bar and no baseline nub, just its label. */
 export interface BarDatum { key: string; label: string; value: number; future?: boolean }
 
-const H = 190
+const H = 158
 const SCALE_W = 46
 
-function Bar({ value, max, i, dim, color, width, future }: { value: number; max: number; i: number; dim: boolean; color: string; width: number; future?: boolean }) {
+function Bar({ value, max, zero, i, dim, color, width, future }: { value: number; max: number; zero: number; i: number; dim: boolean; color: string; width: number; future?: boolean }) {
   const p = usePalette()
   const h = useSharedValue(0)
-  const target = barHeight(value, max, H)
+  const target = Math.min(value < 0 ? H - zero : zero, barHeight(Math.abs(value), max, H))
   useEffect(() => { h.set(withDelay(Math.min(i, 24) * 18, withTiming(target, { duration: 520, easing: EASE }))) }, [target, i, h])
   const op = useSharedValue(1)
   useEffect(() => { op.set(withTiming(dim ? 0.3 : 1, { duration: 160, easing: EASE })) }, [dim, op])
   const anim = useAnimatedStyle(() => ({ height: h.value, opacity: op.value }))
   return (
     <View style={{ flex: 1, height: H, justifyContent: 'flex-end', alignItems: 'center' }}>
-      {target === 0 && !future && <View style={{ width, height: 2, borderRadius: 1, backgroundColor: p.fill2 }} />}
-      <Animated.View style={[{ width, borderTopLeftRadius: Math.min(6, width / 2), borderTopRightRadius: Math.min(6, width / 2),
-        borderBottomLeftRadius: 2, borderBottomRightRadius: 2, backgroundColor: color }, anim]} />
+      {target === 0 && !future && <View style={{ position: 'absolute', top: zero - 1, width, height: 2, borderRadius: 1, backgroundColor: p.fill2 }} />}
+      <Animated.View style={[{ position: 'absolute', width, borderRadius: Math.min(6, width / 2), backgroundColor: color },
+        value < 0 ? { top: zero } : { bottom: H - zero }, anim]} />
     </View>
   )
 }
@@ -47,11 +47,11 @@ export function BarChart({ bars, color, average, selected, onSelect, onPage, lab
 }) {
   const p = usePalette()
   const [w, setW] = useState(0)
-  const { max, grid } = barScale(bars.map((b) => b.value), H, average ?? 0)
+  const { extent, grid, zero } = signedScale(bars.map((b) => b.value), H, average ?? 0)
   const plotW = Math.max(0, w - SCALE_W)
   const n = Math.max(1, bars.length)
   const slot = plotW / n
-  const barW = Math.max(3, Math.min(28, slot * 0.62))
+  const barW = Math.max(1, Math.min(32, slot * 0.65))
 
   const pickAt = (x: number) => {
     const i = Math.max(0, Math.min(n - 1, Math.floor(x / Math.max(1, slot))))
@@ -85,8 +85,8 @@ export function BarChart({ bars, color, average, selected, onSelect, onPage, lab
     const i = Math.max(0, Math.min(bars.length - 1, (selected ?? (d > 0 ? -1 : bars.length)) + d))
     if (i !== selected) { tick(); onSelect(i) }
   }
-  const avg = average !== undefined && Number.isFinite(average) && average > 0 ? average : null
-  const avgY = avg !== null ? H - (avg / max) * H : null
+  const avg = average !== undefined && Number.isFinite(average) && average !== 0 ? average : null
+  const avgY = avg !== null ? zero - (avg / extent) * H : null
   return (
     <View onLayout={(e) => setW(e.nativeEvent.layout.width)} accessible accessibilityRole="adjustable" accessibilityLabel="Chart"
       accessibilityValue={{ text: selected !== null ? say(selected) : avg !== null ? `Average ${formatCents(avg, { cents: false })}` : `${bars.length} bars` }}
@@ -106,7 +106,7 @@ export function BarChart({ bars, color, average, selected, onSelect, onPage, lab
         <GestureDetector gesture={gesture}>
           <View style={{ position: 'absolute', left: 0, top: 0, width: plotW, height: H, flexDirection: 'row' }}>
             {bars.map((b, i) => (
-              <Bar key={b.key} value={b.value} max={max} i={i} color={color} width={barW} future={b.future} dim={selected !== null && selected !== i} />
+              <Bar key={b.key} value={b.value} max={extent} zero={zero} i={i} color={color} width={barW} future={b.future} dim={selected !== null && selected !== i} />
             ))}
           </View>
         </GestureDetector>
@@ -118,15 +118,12 @@ export function BarChart({ bars, color, average, selected, onSelect, onPage, lab
           </View>
         )}
       </View>
-      <View style={{ flexDirection: 'row', width: plotW, marginTop: 6 }}>
+      <View style={{ width: plotW, marginTop: 6, height: 16 }}>
         {bars.map((b, i) => (
-          <View key={b.key} style={{ flex: 1, height: 14, alignItems: 'center' }}>
-            {/* Wider than its bar, so a label shown every few bars ("2025", "15") never clips. */}
-            {i % labelEvery === 0 && b.label ? (
-              <Txt v="caption2" tone={selected === i ? 'label' : 'label2'} weight={selected === i ? '600' : '400'} numberOfLines={1}
-                style={{ position: 'absolute', width: 56, left: '50%', marginLeft: -28, textAlign: 'center' }}>{b.label}</Txt>
-            ) : null}
-          </View>
+          i % labelEvery === 0 && b.label ? (
+            <Txt key={b.key} v="caption2" tone={selected === i ? 'label' : 'label2'} weight={selected === i ? '600' : '400'} numberOfLines={1}
+              style={{ position: 'absolute', width: 48, left: Math.max(b.label.length > 2 ? 12 : 5, (i + 0.5) * slot) - 24, textAlign: 'center' }}>{b.label}</Txt>
+          ) : null
         ))}
       </View>
     </View>

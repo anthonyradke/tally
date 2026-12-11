@@ -31,8 +31,8 @@ export interface Swap { clock: SharedValue<number>; dir: SharedValue<number> }
 export const DayHeader = memo(function DayHeader({ title, spent }: { title: string; spent: number }) {
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: space.xl + space.xs, paddingTop: space.xl, paddingBottom: space.s }}>
-      <Txt v="subhead" weight="600" tone="label2">{title}</Txt>
-      {spent > 0 && <Txt v="subhead" tone="label2" num>{formatCents(spent)}</Txt>}
+      <Txt v="callout" weight="600">{title}</Txt>
+      {spent !== 0 && <Txt v="footnote" tone="label2" num>{formatCents(spent)}</Txt>}
     </View>
   )
 })

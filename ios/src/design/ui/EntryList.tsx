@@ -26,10 +26,11 @@ export function EntryList({ query, header, account, title = 'Transactions', asid
   const L = useLedger()
   const scope = usePageScope()
   const { refreshing, refresh } = useRefresh()
-  const end = query.end && query.end < L.today ? query.end : L.today
-  const posted = usePaged({ ...query, end, sort: 'date', dir: 'desc' }, { keep: true })
-  const later = useTransactions({ ...query, start: addDays(L.today, 1), sort: 'date', dir: 'asc', limit: 50 }, scheduled)
-  const soon = scheduled ? later.data?.items ?? [] : []
+  const today = L.b?.today ?? L.today
+  const end = query.end && query.end < today ? query.end : today
+  const posted = usePaged({ ...query, end, sort: 'date', dir: 'desc' })
+  const later = useTransactions({ ...query, start: addDays(today, 1), sort: 'date', dir: 'asc', limit: 50 }, scheduled)
+  const soon = scheduled && !later.isPlaceholderData ? later.data?.items ?? [] : []
   const [open, setOpen] = useState(false)
   const state = loadOf(posted.q)
 

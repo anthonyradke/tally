@@ -19,13 +19,13 @@ export interface ThemeColors {
 
 export interface ThemeSpec { id: string; name: string; light: ThemeColors; dark: ThemeColors }
 
-const POS = { light: '#1F8A3B', dark: '#30D158' }
+const POS = { light: '#147149', dark: '#30D158' }
 
 const theme = (id: string, name: string, light: ThemeColors, dark: ThemeColors): ThemeSpec =>
   ({ id, name, light: { pos: POS.light, ...light }, dark: { pos: POS.dark, ...dark } })
 
 export const THEMES: ThemeSpec[] = [
-  { id: 'classic', name: 'Classic', light: { tint: '#00875F' }, dark: { tint: '#30D398' } },
+  { id: 'classic', name: 'Classic', light: { tint: '#006E58' }, dark: { tint: '#4EE4B2' } },
   theme('aurora', 'Aurora',
     { tint: '#6A4DF4', bg: '#F5F3FF', label2: '#6B6880', glow: ['#8B6CFF', '#3D9BFF'] },
     { tint: '#A992FF', bg: '#08071A', card: '#15132B', card2: '#201D3B', label2: '#A29FBE', label3: '#625E80', separator: 'rgba(130,120,200,0.30)', glow: ['#7B5CFF', '#2F8BFF'] }),

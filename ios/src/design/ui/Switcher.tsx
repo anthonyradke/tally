@@ -21,13 +21,13 @@ import { labelOpacity, lights, lit } from './switching'
 
 export interface SwitchOption<K extends string> { key: K; label: string; symbol: SFSymbol; hue: Hue }
 
-const H = 44
-const NARROW = 56
-const LABEL_GAP = 7
+const H = 40
+const NARROW = '18%'
+const LABEL_GAP = 6
 /** The capsule's move: a segmented control's pace on Tally's ease-out curve, so most of it is done in the first
  *  100 ms and it lands softly, never past its mark. */
 export const SWITCH_MS = 240
-const LABEL = { color: '#FFFFFF', fontSize: 17, fontWeight: '600' } as const
+const LABEL = { color: '#FFFFFF', fontSize: 14, fontWeight: '600' } as const
 
 interface Lights { from: SharedValue<number[]>; target: SharedValue<number>; t: SharedValue<number> }
 
@@ -38,8 +38,8 @@ const Pill = memo(function Pill({ o, j, on, width, l, go, chosen }: {
   const p = usePalette()
   // The capsule's color, deepened where the bright system hue would leave its white label under 3:1 (green, the
   // dark-mode tint, yellow), the way Mail's capsules stay legible.
-  const fill = deepen(o.hue === 'tint' ? p.tintFill : p[o.hue])
-  const off = p.fill3
+  const fill = deepen(o.hue === 'tint' ? p.tintFill : p[o.hue], 4.5)
+  const off = p.card
   const { from, target, t } = l
   // Every light adds up to 1, so the chosen capsule's grow and the others' shrink always fill the bar exactly.
   const capsule = useAnimatedStyle(() => {
@@ -54,25 +54,25 @@ const Pill = memo(function Pill({ o, j, on, width, l, go, chosen }: {
     const k = lit(from.value, target.value, t.value, j)
     return { width: (width ?? 0) * k, marginLeft: LABEL_GAP * k, opacity: labelOpacity(k) }
   })
-  const tap = useMemo(() => Gesture.Tap().maxDistance(10).hitSlop(4).onEnd((_e, ok) => {
+  const tap = useMemo(() => Gesture.Tap().maxDistance(10).hitSlop({ vertical: 3 }).onEnd((_e, ok) => {
     if (ok && go(j)) scheduleOnRN(chosen, j)
   }), [go, chosen, j])
   return (
     <GestureDetector gesture={tap}>
       <Animated.View accessible accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={o.label}
         onAccessibilityTap={() => { if (!on) { scheduleOnUI(go, j); chosen(j) } }}
-        style={[{ height: H, borderRadius: H / 2, flexBasis: NARROW, flexShrink: 0, overflow: 'hidden',
+        style={[{ height: H, borderRadius: H / 2, flexBasis: NARROW, minWidth: 42, paddingHorizontal: 6, flexShrink: 0, overflow: 'hidden',
           flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }, capsule]}>
-        <View style={{ width: 19, height: 19 }}>
-          <Animated.View style={[{ position: 'absolute' }, gray]}><SF name={o.symbol} size={19} color={p.label2} weight="semibold" /></Animated.View>
-          <Animated.View style={[{ position: 'absolute' }, white]}><SF name={o.symbol} size={19} color="#FFFFFF" weight="semibold" /></Animated.View>
+        <View style={{ width: 17, height: 17 }}>
+          <Animated.View style={[{ position: 'absolute' }, gray]}><SF name={o.symbol} size={17} color={p.label2} weight="semibold" /></Animated.View>
+          <Animated.View style={[{ position: 'absolute' }, white]}><SF name={o.symbol} size={17} color="#FFFFFF" weight="semibold" /></Animated.View>
         </View>
         {width === undefined
           // Until the names are measured (the first layout), the chosen one shows at its natural width.
           ? on ? <Text numberOfLines={1} style={[LABEL, { marginLeft: LABEL_GAP }]}>{o.label}</Text> : null
           : (
-            <Animated.View style={[{ overflow: 'hidden' }, label]}>
-              <Text numberOfLines={1} style={[LABEL, { width }]}>{o.label}</Text>
+            <Animated.View style={[{ overflow: 'hidden', flexShrink: 1, minWidth: 0 }, label]}>
+              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} style={[LABEL, { width, maxWidth: '100%' }]}>{o.label}</Text>
             </Animated.View>
           )}
       </Animated.View>
@@ -83,6 +83,7 @@ const Pill = memo(function Pill({ o, j, on, width, l, go, chosen }: {
 /** `initial`: the option chosen at first; the bar keeps its own choice after that and reports each new one through
  *  `onChange` (with a selection tick). */
 export function Switcher<K extends string>({ options, initial, onChange }: { options: SwitchOption<K>[]; initial: K; onChange: (k: K) => void }) {
+  const p = usePalette()
   const start = Math.max(0, options.findIndex((o) => o.key === initial))
   const [shown, setShown] = useState(start)
   const from = useSharedValue<number[]>(options.map((_, j) => (j === start ? 1 : 0)))
@@ -132,8 +133,8 @@ export function Switcher<K extends string>({ options, initial, onChange }: { opt
 
   return (
     <GestureDetector gesture={swipe}>
-      <View accessibilityRole="tablist" style={{ flexDirection: 'row', gap: 8 }}>
-        <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      <View accessibilityRole="tablist" style={{ flexDirection: 'row', padding: 3, borderRadius: 23, backgroundColor: p.card }}>
+        <View accessibilityElementsHidden aria-hidden importantForAccessibility="no-hide-descendants"
           style={{ position: 'absolute', flexDirection: 'row', opacity: 0, pointerEvents: 'none' }}>
           {options.map((o, j) => <Text key={o.key} numberOfLines={1} style={LABEL} onLayout={measure(j)}>{o.label}</Text>)}
         </View>

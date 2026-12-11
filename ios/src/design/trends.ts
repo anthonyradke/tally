@@ -42,7 +42,7 @@ export function monthBars(rows: Map<string, MonthRow>, months: string[], value: 
   return months.map((m, i) => ({
     key: m,
     label: initials ? SHORT[fromISO(m).getMonth()] : range === 'All' ? (m.endsWith('-01-01') || (i === 0 && !months[1]?.endsWith('-01-01')) ? year(m) : '') : mon(m),
-    value: rows.get(m) && m <= current ? Math.max(0, value(rows.get(m)!)) : 0,
+    value: rows.get(m) && m <= current ? value(rows.get(m)!) : 0,
     future: m > current,
   }))
 }
@@ -56,7 +56,7 @@ export function dayBars(month: string, entries: { date: string; amount: number }
   for (const e of entries) by.set(e.date, (by.get(e.date) ?? 0) + e.amount)
   return Array.from({ length: n }, (_, i) => {
     const day = addDays(month, i)
-    return { key: day, label: String(i + 1), value: day > today ? 0 : Math.max(0, by.get(day) ?? 0), future: day > today }
+    return { key: day, label: String(i + 1), value: day > today ? 0 : (by.get(day) ?? 0), future: day > today }
   })
 }
 

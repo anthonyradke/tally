@@ -20,6 +20,7 @@ export interface Prefs {
   tickerOrder: string[]
   tickerNames: Record<string, string>
   tickerHidden: string[]
+  tickerVisible: boolean
   tickerMove: boolean
   tickerPct: boolean
   tickerSpeed: TickerSpeed
@@ -30,8 +31,8 @@ export const TICKER_SPEEDS: Record<TickerSpeed, number> = { slow: 0.55, normal: 
 
 const KEY = 'tally.prefs'
 const EMPTY: Prefs = { wallet: [], types: [], typeNames: {}, chips: [], chipNames: {}, chipsHidden: [],
-  tickerOrder: [], tickerNames: {}, tickerHidden: [], tickerMove: true, tickerPct: true, tickerSpeed: 'normal' }
-export const TICKER_DEFAULTS: Partial<Prefs> = { tickerOrder: [], tickerNames: {}, tickerHidden: [], tickerMove: true, tickerPct: true, tickerSpeed: 'normal' }
+  tickerOrder: [], tickerNames: {}, tickerHidden: [], tickerVisible: true, tickerMove: true, tickerPct: true, tickerSpeed: 'normal' }
+export const TICKER_DEFAULTS: Partial<Prefs> = { tickerOrder: [], tickerNames: {}, tickerHidden: [], tickerVisible: true, tickerMove: true, tickerPct: true, tickerSpeed: 'normal' }
 
 export const usePrefs = create<Prefs & { set: (p: Partial<Prefs>) => void }>((set, get) => ({
   ...EMPTY,
