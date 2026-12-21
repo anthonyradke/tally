@@ -2,11 +2,11 @@
 without them (the real Tally, for now) looks exactly as it did. Same conventions as api.py: cents on the wire,
 dollars in request bodies."""
 from __future__ import annotations
-import asyncio, hmac, json, logging, os, sqlite3, threading
+import asyncio, hmac, json, logging, os, sqlite3, threading, time
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from . import bank, bank_dupes, bank_pending, db, plaid, provenance, service
+from . import bank, bank_dupes, bank_pending, db, plaid, provenance, service, untrusted_text
 from .api import Con
 from .engine import Txn, month_of
 from .entries import _full, _write
@@ -37,12 +37,14 @@ def _plaid(fn, *a):
 @router.get("")
 def status(b: Bank, con: Con):
     items = []
+    st = service.load(con)
+    balances = bank.reconciliation(b, st)
     for it in b.execute("SELECT id, institution, error, synced_at, created_at FROM items ORDER BY id"):
-        accts = [dict(a) for a in b.execute(
+        accts = [{**dict(a), **balances.get(a["id"], {})} for a in b.execute(
             "SELECT id, name, official_name, mask, type, subtype, tally_account_id, current, available, balance_at"
             " FROM accounts WHERE item_id=? ORDER BY id", (it["id"],))]
-        items.append({**dict(it), "accounts": accts})
-    return {"env": plaid.env(), "items": items, "waiting": bank.waiting(b, service.load(con)), "ask": bank.ask(b),
+        items.append({**dict(it), "institution": untrusted_text.clean(it["institution"], 120), "accounts": accts})
+    return {"env": plaid.env(), "items": items, "waiting": bank.waiting(b, st), "ask": bank.ask(b),
             "auto": _auto(con)}
 
 
@@ -139,15 +141,12 @@ def _reach_back(b, con) -> None:
 
 
 def _settle(b, con) -> int:
-    """After rows or entries change on a ledger kept from the banks: add what's sure, then hold balances to the
-    bank's. Returns how many were added."""
+    """Auto-file confident matches. Balance discrepancies stay visible for review."""
     if not _auto(con):
         return 0
     with bank.settling:  # a sync, a tap and setup can all get here at once
         _reach_back(b, con)
-        n = auto_add(b, con)
-        bank.anchor(b, con, service.load(con))
-    return n
+        return auto_add(b, con)
 
 
 def _link(b, con):
@@ -159,16 +158,15 @@ def _link(b, con):
 
 
 def _refresh(b, con, items: Optional[list[int]] = None) -> dict:
-    with bank.syncing:
-        if items is None:
-            counts = bank.sync_all(b)
-        else:
-            counts = {}
-            for iid in items:
-                try:
-                    counts[iid] = bank.sync_item(b, iid)
-                except plaid.PlaidError as e:
-                    counts[iid] = {"error": e.code, "message": e.message}
+    if items is None:
+        counts = bank.sync_all(b)
+    else:
+        counts = {}
+        for iid in items:
+            try:
+                counts[iid] = bank.sync_item(b, iid)
+            except plaid.PlaidError as e:
+                counts[iid] = {"error": e.code, "message": e.message}
     with bank.settling:
         bank.follow(b, con, service.load(con))  # the bank changed a row Tally made an entry from
         paired = bank.link(b, service.load(con))
@@ -179,17 +177,29 @@ def _connected(b, con, access: str, item_id: str) -> dict:
     """A new connection: store it, match its accounts to the ledger's where that's clear, then pull its history."""
     iid = _plaid(bank.add_item, b, access, item_id)
     with bank.settling:
-        from .api_setup import adopt, reattach
-        # A ledger built from the banks: a bank connected again first takes back the accounts it had (kept at its
-        # balance), then a new bank's accounts are made as setup would have.
+        from .api_setup import adopt, initialize, reattach
+        # Reconnect existing accounts before creating any new ones.
         back = reattach(b, con, iid) if _auto(con) else []
         matched = back + bank.automap(b, service.load(con), iid)
         made: list[dict] = adopt(b, con, iid) if _auto(con) else []
-    return {"item_id": iid, "matched": matched, "made": made, **_refresh(b, con, [iid])}
+    result = _refresh(b, con, [iid])
+    if made:
+        with bank.settling:
+            initialize(b, con, made)
+    return {"item_id": iid, "matched": matched, "made": made, **result}
 
 
-_used: set[str] = set()  # public tokens already exchanged: the phone and Plaid's webhook both hand them over
+# Both delivery paths share the result for the lifetime of a Link session.
+_used: dict[str, tuple[float, int, bool]] = {}
 _connecting = threading.Lock()
+_TOKEN_TTL = 6 * 3600
+_TOKEN_LIMIT = 512
+
+
+def _remember(pt: str, iid: int, duplicate: bool = False) -> None:
+    if len(_used) >= _TOKEN_LIMIT:
+        del _used[next(iter(_used))]
+    _used[pt] = (time.monotonic() + _TOKEN_TTL, iid, duplicate)
 
 
 def connect_tokens(b, con, tokens: list) -> tuple[list[dict], list[dict]]:
@@ -199,13 +209,22 @@ def connect_tokens(b, con, tokens: list) -> tuple[list[dict], list[dict]]:
     Returns (connected, already connected)."""
     out, already = [], []
     with _connecting:
+        now = time.monotonic()
+        for key in [key for key, (until, _, _) in _used.items() if until <= now]:
+            del _used[key]
         for x in tokens:
             meta = x if isinstance(x, dict) else None
             pt = meta["public_token"] if meta else x
             if pt in _used:
+                _, iid, duplicate = _used[pt]
+                it = b.execute("SELECT institution FROM items WHERE id=?", (iid,)).fetchone()
+                if it and duplicate:
+                    already.append({"item_id": iid, "institution": it[0]})
+                elif it:
+                    out.append({"item_id": iid, "matched": [], "made": [], "synced": {}, "paired": 0, "added": 0})
                 continue
             if meta and (dup := bank_dupes.check_session(b, meta)):
-                _used.add(pt)
+                _remember(pt, dup["item_id"], True)
                 log.warning("left out a second connection to %s (connection %s): not exchanged",
                             dup["institution"], dup["item_id"])
                 already.append(dup)
@@ -214,15 +233,20 @@ def connect_tokens(b, con, tokens: list) -> tuple[list[dict], list[dict]]:
                 access, item_id = plaid.exchange(pt)
             except plaid.PlaidError as e:
                 if e.code == "INVALID_PUBLIC_TOKEN":  # exchanged already (by the other path, before a restart)
-                    _used.add(pt)
                     continue
                 raise HTTPException(424, {"errors": [e.message], "code": e.code})
-            _used.add(pt)
             if not meta and (dup := bank_dupes.check_new(b, access, item_id)) and _drop(access):
+                _remember(pt, dup["item_id"], True)
                 log.warning("removed a second connection to %s (connection %s)", dup["institution"], dup["item_id"])
                 already.append(dup)
                 continue
-            out.append(_connected(b, con, access, item_id))
+            try:
+                out.append(_connected(b, con, access, item_id))
+            finally:
+                # add_item persists the token even if the first accounts request fails.
+                saved = b.execute("SELECT id FROM items WHERE item_id=?", (item_id,)).fetchone()
+                if saved:
+                    _remember(pt, saved[0])
     return out, already
 
 
@@ -266,7 +290,11 @@ def disconnect(iid: int, b: Bank):
     except plaid.PlaidError as e:
         if e.code not in ("ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"):
             raise HTTPException(424, {"errors": [e.message], "code": e.code})
-    with bank.settling:
+    with _connecting, bank.settling:
+        if not bank._connected(b, iid, row[0]):
+            return
+        for pt in [pt for pt, (_, saved, _) in _used.items() if saved == iid]:
+            del _used[pt]
         bank.forget(b, iid)
         b.execute("DELETE FROM items WHERE id=?", (iid,))
         b.execute("DELETE FROM meta WHERE key=?", (f"repair:{iid}",))
@@ -459,16 +487,14 @@ def handle(msg: dict) -> None:
             return
         if kind == "TRANSACTIONS" and code in SYNC_CODES:
             _refresh(b, con, [row["id"]])
-        elif kind == "ITEM" and code == "ERROR":
-            b.execute("UPDATE items SET error=? WHERE id=?", ((msg.get("error") or {}).get("error_code") or "ERROR", row["id"]))
-            b.commit()
-        elif kind == "ITEM" and code in ITEM_TROUBLE:
-            b.execute("UPDATE items SET error=? WHERE id=?", (code, row["id"]))
-            b.commit()
-        elif kind == "ITEM" and code == "LOGIN_REPAIRED":
-            b.execute("UPDATE items SET error=NULL WHERE id=?", (row["id"],))
-            b.commit()
-            _refresh(b, con, [row["id"]])
+        elif kind == "ITEM" and code in ITEM_TROUBLE | {"ERROR", "LOGIN_REPAIRED"}:
+            error = None if code == "LOGIN_REPAIRED" else code
+            if code == "ERROR":
+                error = (msg.get("error") or {}).get("error_code") or "ERROR"
+            with bank.settling, b:
+                b.execute("UPDATE items SET error=? WHERE id=? AND item_id=?", (error, row["id"], msg["item_id"]))
+            if code == "LOGIN_REPAIRED":
+                _refresh(b, con, [row["id"]])
     except Exception:
         log.exception("webhook %s %s failed", kind, code)
     finally:
@@ -525,7 +551,8 @@ def _accept(b, st, r, over: dict, g: Optional[bank.Guess] = None) -> int:
         bad("Pick a category.")
     if "from_id" in over or "to_id" in over or cat != g.category_id:
         acct = bank._mapped(b, st).get(r["account_id"])
-        f, t, amt = bank.shape(st, cat, acct, None, r["amount"])
+        other = g.to_id if g.from_id == acct else g.from_id if g.to_id == acct else None
+        f, t, amt = bank.shape(st, cat, acct, other, r["amount"])
         f = opt_id(over["from_id"], "From") if "from_id" in over else f
         t = opt_id(over["to_id"], "To") if "to_id" in over else t
     else:

@@ -7,10 +7,11 @@ import re
 from typing import Optional
 
 from . import bank
+from .untrusted_text import clean
 
 RELINK = {"ITEM_LOGIN_REQUIRED", "PENDING_EXPIRATION", "PENDING_DISCONNECT", "ITEM_LOCKED", "USER_SETUP_REQUIRED",
           "INSUFFICIENT_CREDENTIALS", "INVALID_CREDENTIALS", "INVALID_MFA", "ACCESS_NOT_GRANTED", "NO_ACCOUNTS",
-          "ITEM_NOT_FOUND", "USER_PERMISSION_REVOKED"}
+          "ITEM_NOT_FOUND", "USER_PERMISSION_REVOKED", "USER_ACCOUNT_REVOKED", "INVALID_ACCESS_TOKEN"}
 MEANING = {
     "ITEM_LOGIN_REQUIRED": "The bank wants you to sign in again (link it again in Tally's Settings).",
     "PENDING_EXPIRATION": "The connection will stop working soon; link it again in Tally's Settings.",
@@ -37,7 +38,7 @@ def _meaning(code: str) -> str:
 
 
 def _cap(v: Optional[str]) -> Optional[str]:
-    return None if v is None else str(v)[:120]
+    return clean(v, 120)
 
 
 def status(bcon, st) -> dict:
@@ -49,7 +50,7 @@ def status(bcon, st) -> dict:
                               "ORDER BY id", (it["id"],)):
             mine = st.acct.get(a["tally_account_id"])
             accts.append({"untrusted_name": _cap(a["name"]), "type": _cap(a["type"]), "subtype": _cap(a["subtype"]),
-                          "tracked_as": mine.name if mine else None, "not_tracked": bool(a["skip"])})
+                          "tracked_as": _cap(mine.name) if mine else None, "not_tracked": bool(a["skip"])})
         banks.append({"untrusted_institution": _cap(it["institution"]), "connected_since": it["created_at"],
                       "last_good_sync": it["synced_at"], "last_tried": it["tried_at"], "error": code,
                       "error_meaning": _meaning(code) if code else None, "needs_relink": code in RELINK,

@@ -5,8 +5,7 @@ engine input is `accounts.opened`, and an empty one (every account before 2026-1
 Split transactions are ordinary rows sharing a `split_group`; budgets/recurring/saved_views are new tables, and
 `name_dismissed` holds the Cleanup suggestions you dismissed (cleanup.py). The `assistant_*` tables keep Ask's
 conversations, messages and the change cards it proposed (assistant_store.py). `connector_actions` is the
-connector's answers with what Undo needs, kept 30 days; `connector_hits` times its requests for the hourly limit,
-kept an hour (connector_log.py). `entry_source` records who set each entry's name and category (provenance.py)."""
+undo log for connector answers (30 days) and Ask cards (durable)."""
 from __future__ import annotations
 import re
 import sqlite3
@@ -21,6 +20,7 @@ COLUMNS: dict[str, list[tuple[str, str]]] = {
                      ("slot", "TEXT")],  # the date a recurring template posted the row for (it may be moved since)
     "favorites":    [("icon", "TEXT"), ("color", "TEXT")],
     "recurring":    [("anchor_day", "INTEGER")],  # the day a monthly/yearly template aims for (31 stays 31 after Feb)
+    "connector_actions": [("source", "TEXT NOT NULL DEFAULT 'connector'")],
     "assistant_messages": [("work", "TEXT"),  # an answer's work log as JSON: its tool calls and length (4.8.0)
                            ("cited", "TEXT")],  # the entries a question was asked about, as JSON (4.12.0)
 }
@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS assistant_proposals(
   id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL, message_id INTEGER NOT NULL, body TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'proposed', before TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS connector_actions(
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL, undone_at TEXT);
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at TEXT NOT NULL, state TEXT NOT NULL, undone_at TEXT,
+  source TEXT NOT NULL DEFAULT 'connector');
 CREATE INDEX IF NOT EXISTS connector_actions_at ON connector_actions(created_at);
 CREATE TABLE IF NOT EXISTS connector_hits(at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS entry_source(
@@ -99,6 +100,7 @@ def _autoincrement(con: sqlite3.Connection, table: str) -> None:
 
 
 def migrate(con: sqlite3.Connection) -> None:
+    backfill_ask = False
     for table, cols in COLUMNS.items():
         have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
         if not have:
@@ -106,9 +108,15 @@ def migrate(con: sqlite3.Connection) -> None:
         for name, ddl in cols:
             if name not in have:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                if table == "connector_actions" and name == "source":
+                    backfill_ask = True
     con.commit()
     for table in ("transactions", "recurring"):  # ids never come back, so Undo can always restore its own
         _autoincrement(con, table)
     con.executescript(TABLES)
+    if backfill_ask:
+        con.execute("UPDATE connector_actions SET source='ask' WHERE id IN ("
+                    "SELECT j.value FROM assistant_proposals p, "
+                    "json_each(CASE WHEN json_valid(p.before) THEN p.before END, '$.actions') j)")
     for key, name in PINNED.items():
         con.execute("INSERT OR IGNORE INTO settings SELECT ?, id FROM categories WHERE name=?", (key, name))

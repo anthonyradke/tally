@@ -30,7 +30,7 @@ def result(token, mask="1111", inst="ins_bank", name="Test Bank"):
 def one(monkeypatch, fake):  # noqa: F811
     f = OneBank()
     monkeypatch.setattr(plaid, "call", f)
-    monkeypatch.setattr(api_bank, "_used", set())
+    monkeypatch.setattr(api_bank, "_used", {})
     f.sessions["link-0"] = ["public-a"]
     return f
 

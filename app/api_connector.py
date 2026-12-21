@@ -11,8 +11,7 @@ Each answer and each undo is one transaction per database: everything is checked
 entry, the renames, the action record) commit together, then the bank's (the row's pairing). SQLite can't commit two
 databases at once; if the bank's commit fails after the ledger's, the action is marked `answer_partial` (still
 counted, not undoable) and the error is logged. After an answer, the same pairing and settle pass as the app's Add
-runs (api_bank._settle: on a ledger kept from the banks it may add other sure rows and hold starting balances to the
-bank's); Undo doesn't reverse that pass."""
+runs (api_bank._settle: on a ledger kept from the banks it may add other sure rows); Undo doesn't reverse that pass."""
 from __future__ import annotations
 import logging
 from typing import Any, Callable, Optional
@@ -138,7 +137,9 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
             limit: bool = True) -> dict:
     """`build(con, st, item, r)`: Ask's answers (assistant_checkin.py) bring the check-in body themselves, made under
     this lock from the row as it is now; `limit=False` there, since the owner answers in the app."""
-    with bank.settling:  # the check-in's own lock: a sync or a tap can't add this row meanwhile
+    with bank.settling, con:
+        if not dry_run:
+            con.execute("BEGIN IMMEDIATE")
         if not dry_run and limit:  # a dry run writes nothing and isn't an answer: only the request limit counts it
             log.purge(con)
             if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
@@ -194,7 +195,7 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
             rows = _linked(b, tid)
             state = {"txn_id": tid, "row_id": bid, "entry": made, "bank_rows": rows, "before": before,
                      "after": {"what": made["what"], "category_id": made["category_id"]}, "plan_hash": plan}
-            aid = log.record(con, "answer", state)
+            aid = log.record(con, "answer", state, "ask" if build is not None else "connector")
             con.commit()
         except BaseException:
             con.rollback()
@@ -232,7 +233,7 @@ def _linked(b, tid: int) -> list[int]:
 
 def _after(b, con, aid: str, state: dict) -> None:
     """The pass the check-in's Add runs after adding a row: pair what can be paired, then (on a ledger kept from the
-    banks) add sure rows and hold balances to the bank's. The answer is already whole; a failure here is logged."""
+    banks) add sure rows. The answer is already whole; a failure here is logged."""
     try:
         bank.link(b, service.load(con))
         api_bank._settle(b, con)
@@ -275,6 +276,64 @@ def answer(row_id: int, b: Body, con: Con):
 
 # ---------- undo ----------
 
+def _validate_undo(b, con, a: dict) -> None:
+    s = a["state"]
+    changed = HTTPException(409, {"errors": ["It changed since (in the app or the bank). Undo it in the app."]})
+    if a["kind"] != "answer":
+        raise changed  # an answer whose bank side never saved
+    tid = s["txn_id"]
+    cur = _full(con, [tid])
+    if not cur or cur[0] != s["entry"]:
+        raise changed
+    for bid in s["bank_rows"]:
+        r = b.execute("SELECT status, txn_id FROM txns WHERE id=?", (bid,)).fetchone()
+        if r is None or r["status"] != "linked" or r["txn_id"] != tid:
+            raise changed
+    before = s["before"]
+    if before:
+        marks = ",".join("?" * len(before))
+        now = {r["id"]: (r["what"], r["category_id"]) for r in con.execute(
+            f"SELECT id, what, category_id FROM transactions WHERE id IN ({marks})", [x["id"] for x in before])}
+        want = (s["after"]["what"], s["after"]["category_id"])
+        if any(now.get(x["id"]) != want for x in before):
+            raise changed
+
+
+def _undo_answers(b, con, actions: list[dict]) -> list[dict]:
+    """Validate the whole card under the writer locks before changing either database."""
+    results = []
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        b.execute("BEGIN IMMEDIATE")
+        for action in actions:
+            _validate_undo(b, con, action)
+        for action in actions:
+            state = action["state"]
+            tid, before = state["txn_id"], state["before"]
+            restored = names.revert(con, before, commit=False, strict=True)["count"] if before else 0
+            _remove(con, [tid], commit=False)
+            log.undone(con, action["id"])
+            for bid in state["bank_rows"]:
+                api_bank.unlink(b, bid)
+            results.append({"action_id": action["id"], "entry_id": tid, "entry_removed": True,
+                            "restored": restored, "back_in_checkin": state["bank_rows"]})
+        con.commit()
+    except BaseException:
+        con.rollback()
+        b.rollback()
+        raise
+    try:
+        b.commit()
+    except Exception as exc:
+        b.rollback()
+        logger.error("connector undo: bank rows not reset (%s)", type(exc).__name__)
+        raise HTTPException(503, {"errors": ["The entry was taken back but its bank row wasn't put back in the "
+                                             "check-in. Check the app."]})
+    for result in results:
+        logger.info("connector undo %s: entry removed, %d past entries restored", result["action_id"], result["restored"])
+    return results
+
+
 def _undo(b, con, action_id: Optional[str]) -> dict:
     with bank.settling:
         a = log.find(con, action_id)
@@ -287,47 +346,7 @@ def _undo(b, con, action_id: Optional[str]) -> dict:
             return undo_fix(con, a)
         if b is None:
             raise HTTPException(404, {"errors": ["This server doesn't connect to banks."]})
-        s = a["state"]
-        changed = HTTPException(409, {"errors": ["It changed since (in the app or the bank). Undo it in the app."]})
-        if a["kind"] != "answer":
-            raise changed  # an answer whose bank side never saved
-        tid = s["txn_id"]
-        cur = _full(con, [tid])
-        if not cur or cur[0] != s["entry"]:
-            raise changed
-        for bid in s["bank_rows"]:
-            r = b.execute("SELECT status, txn_id FROM txns WHERE id=?", (bid,)).fetchone()
-            if r is None or r["status"] != "linked" or r["txn_id"] != tid:
-                raise changed
-        before = s["before"]
-        if before:
-            marks = ",".join("?" * len(before))
-            now = {r["id"]: (r["what"], r["category_id"]) for r in con.execute(
-                f"SELECT id, what, category_id FROM transactions WHERE id IN ({marks})", [x["id"] for x in before])}
-            want = (s["after"]["what"], s["after"]["category_id"])
-            if any(now.get(x["id"]) != want for x in before):
-                raise changed
-        try:  # everything checked: one ledger transaction, then one bank transaction
-            restored = names.revert(con, before, commit=False, strict=True)["count"] if before else 0
-            _remove(con, [tid], commit=False)
-            log.undone(con, a["id"])
-            for bid in s["bank_rows"]:
-                api_bank.unlink(b, bid)
-            con.commit()
-        except BaseException:
-            con.rollback()
-            b.rollback()
-            raise
-        try:
-            b.commit()
-        except Exception as e:
-            b.rollback()
-            logger.error("connector undo %s: entry taken back, bank rows not reset (%s)", a["id"], type(e).__name__)
-            raise HTTPException(503, {"errors": ["The entry was taken back but its bank row wasn't put back in the "
-                                                 "check-in. Check the app."]})
-        logger.info("connector undo %s: entry removed, %d past entries restored", a["id"], restored)
-    return {"undone": {"action_id": a["id"], "entry_id": tid, "entry_removed": True, "restored": restored,
-                       "back_in_checkin": s["bank_rows"]}}
+        return {"undone": _undo_answers(b, con, [a])[0]}
 
 
 @router.post("/undo")

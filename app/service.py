@@ -19,7 +19,6 @@ class State:
     start: date
     today: date
     months: list
-    rows: list
     hidden: frozenset = frozenset()  # ids of accounts switched off in Settings: still counted, left off checklists
 
     # Built once per state: callers look them up per row, and a property rebuilt both dicts on every access.
@@ -30,6 +29,12 @@ class State:
     @cached_property
     def cat(self) -> dict[int, Category]:
         return {c.id: c for c in self.categories}
+
+    @cached_property
+    def rows(self) -> list[MonthRow]:
+        """Compute balances only for consumers that need them. Future entries count on their day."""
+        posted = [t for t in self.txns if t.date <= self.today]
+        return month_table(self.accounts, self.categories, posted, self.typed, self.months)
 
     @property
     def current(self) -> MonthRow:
@@ -112,8 +117,4 @@ def load(con, today: Optional[date] = None) -> State:
     start = date.fromisoformat(db.setting(con, "start_month"))
     last = max([today] + [t.date for t in txns] + [m for _, m in typed])
     months = month_range(start, last)
-    # Month totals and balances count what has happened: a scheduled row (a recurring bill dated later this month)
-    # joins them on its day. Spent, left over and net worth then agree with the figures the app works out by day.
-    posted = [t for t in txns if t.date <= today]
-    rows = month_table(accounts, cats, posted, typed, months)
-    return State(con, accounts, cats, txns, typed, start, today, months, rows, hidden)
+    return State(con, accounts, cats, txns, typed, start, today, months, hidden)

@@ -9,9 +9,9 @@ from datetime import timedelta
 from typing import Optional
 
 from .bank_unclear import rail
+from .payment_rails import PERSON_RAILS
 
 MARK = "owes me"
-PERSON_RAILS = {"Zelle", "Venmo", "Cash App", "PayPal"}
 RECENT_DAYS = 180
 RECENT_MAX = 10
 

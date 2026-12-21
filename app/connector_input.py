@@ -79,8 +79,7 @@ def text(v: Any, what: str, limit: int, required: bool = False) -> Optional[str]
 
 
 def metered(con: Con) -> None:
-    """Router dependency: every connector request counts toward REQUESTS_PER_HOUR (stored in the ledger, so a
-    restart doesn't reset it). Runs only after connector_auth let the request in."""
+    """Count authenticated requests in this process."""
     wait = log.hit(con)
     if wait:
         raise HTTPException(429, {"errors": [f"That's the limit of {log.REQUESTS_PER_HOUR} connector requests an "

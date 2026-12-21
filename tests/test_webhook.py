@@ -71,7 +71,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setenv("PLAID_WEBHOOK_URL", HOOK)
     monkeypatch.setattr(plaid, "call", f)
     monkeypatch.setattr(plaid, "_keys", {})
-    monkeypatch.setattr(api_bank, "_used", set())
+    monkeypatch.setattr(api_bank, "_used", {})
     return f
 
 
@@ -152,7 +152,7 @@ def test_logos_never_carry_over_to_a_new_database(client, fake, monkeypatch, tmp
     assert client.get("/api/logo", params={"item": iid}).status_code == 200
     n = len(asked)
     monkeypatch.setenv("TALLY_BANK_DB", str(tmp_path / "again.db"))
-    monkeypatch.setattr(api_bank, "_used", set())
+    monkeypatch.setattr(api_bank, "_used", {})
     fake.sessions["link-2"] = ["public-z"]
     client.post("/api/bank/connect", json={"link_token": "link-2"})
     assert client.get("/api/bank").json()["items"][0]["id"] == iid  # the same number...
@@ -174,7 +174,7 @@ class TwoBanks(HookPlaid):
 def test_a_bank_added_after_setup_brings_its_accounts(client, fake, monkeypatch):
     f = TwoBanks()
     monkeypatch.setattr(plaid, "call", f)
-    monkeypatch.setattr(api_bank, "_used", set())
+    monkeypatch.setattr(api_bank, "_used", {})
     freeze(monkeypatch, date(2026, 9, 30))
     assert client.post("/api/bank/sandbox/connect").status_code == 201
     accts = client.get("/api/setup").json()["items"][0]["accounts"]

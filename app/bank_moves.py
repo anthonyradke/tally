@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from typing import Iterable, Optional
+from .payment_rails import payment_app
 
 PAIR_DAYS = 5  # days between the two sides of a transfer
 SURE_PFC = ("VERY_HIGH", "HIGH")
@@ -25,7 +26,6 @@ _WORDS = re.compile(r"\b(PAYMENTS?|PMT|PYMT|TRANSFER|XFER|XFR|AUTOPAY|AUTO PAY|E
 # CHK ...", "To Savings", "MONEYLINK").
 _SAYS = re.compile(r"\b(PAYMENTS?|PMT|PYMT|TRANSFERS?|TRNSFR|XFER|XFR|AUTOPAY|AUTO PAY|EPAY|EPAYMENT|THANK YOU|"
                    r"MONEYLINK)\b|^(FROM|TO) (CHECKING|SAVINGS|SAV|CHK)\b")
-_APP = re.compile(r"\b(ZELLE|VENMO|CASH ?APP|SQUARE CASH|PAYPAL|APPLE CASH)\b")
 _BANK_STOP = {"BANK", "NA", "N", "A", "NATIONAL", "THE", "OF", "CO", "INC", "CORP", "FSB", "CREDIT", "UNION",
               "FINANCIAL", "SERVICES", "GROUP", "TRUST", "SAVINGS", "COMPANY"}
 _BANK_ALIAS = {"CHASE": {"JPMORGAN", "CHASE"}, "AMERICAN": {"AMEX", "AMERICAN"}, "AMEX": {"AMEX", "AMERICAN"},
@@ -59,7 +59,7 @@ def bought(r) -> bool:
 def app(r) -> bool:
     """Money sent or received through a payment app (Zelle, Venmo, Cash App, PayPal, Apple Cash)."""
     text = f"{r['raw'] or ''} {r['merchant'] or ''} {r['counterparty'] or ''}".upper()
-    return bool(_APP.search(text))
+    return payment_app(text) is not None
 
 
 def _bank_words(name: Optional[str]) -> set[str]:

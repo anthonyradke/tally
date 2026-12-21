@@ -5,7 +5,8 @@ as the app's own edits and returns `before` for Undo.
 A server without the CLI or its sign-in answers /status with `ready: false` and refuses /chat with 501; nothing else
 in Tally depends on Ask."""
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
+from fastapi.responses import StreamingResponse
 from . import assistant, assistant_cite as cite, assistant_store as store, db
 from .api import Body, Con
 from .inputs import bad, text, whole
@@ -18,14 +19,17 @@ def _finish(job: assistant.Job, final: str) -> None:
     """Stores a finished job's answer and its cards (the job thread calls this, on its own connection)."""
     con = db.connect()
     try:
-        words = job.text()
-        error = job.error if final == "error" else job.error or ("Stopped." if final == "stopped" and not words else None)
-        mid = store.add(con, job.conversation_id, "assistant", words, error, job.work.record())
-        store.propose(con, job.conversation_id, mid, job.proposals)
-        if job.session:
-            con.execute("UPDATE assistant_conversations SET session=? WHERE id=?", (job.session, job.conversation_id))
+        with job.lock:
+            words = job.text()
+            error = job.error or ("Stopped." if final == "stopped" and not words else None)
+            work, proposals, session = job.work.record(), list(job.proposals), job.session
+        mid = store.add(con, job.conversation_id, "assistant", words, error, work)
+        store.propose(con, job.conversation_id, mid, proposals)
+        if session:
+            con.execute("UPDATE assistant_conversations SET session=? WHERE id=?", (session, job.conversation_id))
         con.commit()
-        job.message_id = mid
+        with job.lock:
+            job.message_id = mid
     finally:
         con.close()
 
@@ -65,11 +69,11 @@ def chat(b: Body, con: Con):
         title = " ".join(message.split())
         cid = store.create(con, title if len(title) <= 60 else title[:57].rstrip() + "…")
     mid = store.add(con, cid, "user", message, cited=cited)
-    con.commit()
     prompt = cite.preamble([e["id"] for e in cited]) + message
     fallback = f"Earlier in this conversation:\n\n{earlier}\n\nNow: {prompt}" if earlier else prompt
-    job = assistant.start(cid, prompt, session, fallback)
+    job = assistant.start(cid, prompt, session, fallback, commit=con.commit)
     if job is None:  # another one started in between
+        con.rollback()
         raise HTTPException(409, {"errors": ["Ask is still answering. Wait for it, or stop it."]})
     return {"job": job.view(), "conversation_id": cid,
             "message": {"id": mid, "role": "user", "text": message, "error": None, "proposals": [], "work": None,
@@ -87,6 +91,16 @@ def job(job_id: str, after: str = "0"):
     if j is None:
         raise HTTPException(404, {"errors": ["That answer is gone."]})
     return j.view(max(0, since))
+
+
+@router.get("/jobs/{job_id}/stream")
+def stream(job_id: str, last_event_id: int = Header(0, ge=0)):
+    """Replay SSE events after Last-Event-ID, then stream live until the stored answer or an error."""
+    job = assistant.get(job_id)
+    if job is None:
+        raise HTTPException(404, {"errors": ["That answer is gone."]})
+    return StreamingResponse(job.stream(last_event_id), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @router.post("/jobs/{job_id}/stop")

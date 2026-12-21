@@ -51,23 +51,21 @@ def test_name_guesses(name, want):
     assert logos.domains_for(name) == want
 
 
-def _http(code):
-    def urlopen(req, timeout):
-        raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO())
-    return urlopen
-
-
 def test_only_a_real_answer_is_a_miss(monkeypatch):
-    monkeypatch.setattr(logos.urllib.request, "urlopen", _http(404))
+    monkeypatch.setattr(logos._LogoConnection, "request", lambda *a, **kw: None)
+    response = io.BytesIO()
+    monkeypatch.setattr(logos._LogoConnection, "getresponse", lambda self: response)
+    response.status = 404
     assert logos._get("https://img.logo.dev/x.com") is None
     for code in (429, 500, 503):
-        monkeypatch.setattr(logos.urllib.request, "urlopen", _http(code))
+        response = io.BytesIO()
+        response.status = code
         with pytest.raises(logos.Transient):
             logos._get("https://img.logo.dev/x.com")
 
-    def offline(req, timeout):
+    def offline(self):
         raise urllib.error.URLError("no route")
-    monkeypatch.setattr(logos.urllib.request, "urlopen", offline)
+    monkeypatch.setattr(logos._LogoConnection, "getresponse", offline)
     with pytest.raises(logos.Transient):
         logos._get("https://img.logo.dev/x.com")
 
@@ -166,9 +164,9 @@ def test_black_logos_make_no_wash(client, world, monkeypatch):
     monkeypatch.setenv("LOGO_DEV_KEY", "pk_test")
     black = png(12, 12, lambda x, y: (0, 0, 0, 255))
     monkeypatch.setattr(logos, "_get", lambda url: black)
-    assert client.get("/api/logo/color", params={"name": "Inkwell"}).json() == {"color": None}
+    assert client.get("/api/logo/color", params={"name": "Inkwell"}).json() == {"color": None, "wash": False}
     aid = client.post("/api/accounts", json={"name": "Night Card", "kind": "card", "bank": "Inkwell"}).json()["id"]
-    assert client.get("/api/logo/color", params={"account": aid}).json() == {"color": "#000000"}  # a black card
+    assert client.get("/api/logo/color", params={"account": aid}).json() == {"color": "#000000", "wash": False}  # a black card
     assert logos.washes("#E61428") and logos.washes("#00A05A")
     assert not any(logos.washes(c) for c in ("#000000", "#111111", "#FFFFFF", "#F4F4F4", "#808080", None, "red"))
 

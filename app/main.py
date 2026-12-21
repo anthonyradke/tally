@@ -3,9 +3,10 @@ The web apps were retired: Jinja + HTMX on 2026-09-18, the React PWA on 2026-09-
 Run: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 from __future__ import annotations
 import asyncio, contextlib, csv, decimal, io, logging, sqlite3
+from datetime import date
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from . import app_seen, auth, connector_auth, service, tally_events
+from . import app_seen, assistant, auth, connector_auth, db, recurring, service, tally_events
 from .api import Con, router as api_router
 from .api_ops import router as ops_router
 from .api_admin import router as admin_router
@@ -17,18 +18,47 @@ from .api_bank import hook as bank_hook, router as bank_router, sync_loop
 from .api_logos import cards as cards_router, router as logos_router
 from .api_names import router as names_router
 from .api_setup import router as setup_router
-from .api_deleted import router as deleted_router
-from .api_files import oversize, router as files_router
+from .api_deleted import purge, router as deleted_router
+from .api_files import oversize, sweep, router as files_router
 from .api_recurring import router as recurring_router
 from .engine import month_of
 
+
+def _maintain():
+    with contextlib.closing(db.connect()) as con:
+        recurring.generate(con, date.today())
+        purge(con)
+        sweep(con)
+
+
+async def _maintenance(wake: asyncio.Event):
+    """Run on startup and hourly. Coalesce bursts of writes into one pass per minute."""
+    while True:
+        wake.clear()
+        try:
+            await asyncio.to_thread(_maintain)
+        except Exception:
+            logging.getLogger(__name__).exception("ledger maintenance failed")
+        await asyncio.sleep(60)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(wake.wait(), 3540)
+
+
 @contextlib.asynccontextmanager
 async def _lifespan(app):
+    app.state.maintenance = asyncio.Event()
+    maintenance = asyncio.create_task(_maintenance(app.state.maintenance))
     task = asyncio.create_task(sync_loop())  # returns at once on a server without Plaid keys
     events = asyncio.create_task(tally_events.loop())  # the alert feed's events file, every 30 minutes
-    yield
-    task.cancel()
-    events.cancel()
+    try:
+        yield
+    finally:
+        app.state.maintenance = None
+        maintenance.cancel()
+        task.cancel()
+        events.cancel()
+        await asyncio.gather(task, events, maintenance, return_exceptions=True)
+        await asyncio.to_thread(assistant.shutdown)
 
 
 class _NoQuery(logging.Filter):
@@ -37,8 +67,11 @@ class _NoQuery(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         a = record.args
-        if isinstance(a, tuple) and len(a) >= 3 and isinstance(a[2], str) and "?" in a[2]:
-            record.args = (*a[:2], a[2].split("?", 1)[0], *a[3:])
+        if isinstance(a, tuple) and len(a) >= 3 and isinstance(a[2], str):
+            path = a[2].split("?", 1)[0]
+            if path.startswith("/api/bank/webhook/"):
+                path = "/api/bank/webhook/[redacted]"
+            record.args = (*a[:2], path, *a[3:])
         return True
 
 
@@ -58,7 +91,11 @@ async def _login(request: Request, call_next):
     got = app_seen.headers(request) if auth.app_login(request) else None
     if got is not None:  # which phone build asked, for build reminders; only after the app's own token passed
         await asyncio.to_thread(app_seen.note, *got)  # file I/O off the event loop
-    return await call_next(request)
+    response = await call_next(request)
+    wake = getattr(request.app.state, "maintenance", None)
+    if wake and request.method in {"POST", "PUT", "PATCH", "DELETE"} and response.status_code < 400:
+        wake.set()
+    return response
 
 
 for r in (api_router, ops_router, admin_router, recurring_router, files_router, deleted_router, bank_router,

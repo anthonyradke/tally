@@ -3,10 +3,11 @@ connected bank. The image, or 404 when there's none to show (the app then draws 
 hides a wrong one for good."""
 from __future__ import annotations
 import re
+import sqlite3
 from typing import Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
-from . import bank, logos
+from . import bank, logos, service, untrusted_text
 from .api import Con
 
 router = APIRouter(prefix="/api/logo")
@@ -180,13 +181,14 @@ def get_color(con: Con, name: Optional[str] = None, account: Optional[int] = Non
         plaid_color = _plaid_item("SELECT i.color FROM accounts x JOIN items i ON i.id=x.item_id WHERE x.tally_account_id=?",
                                   account)
     if plaid_color and re.fullmatch(r"#?[0-9a-fA-F]{6}", plaid_color):
-        return {"color": "#" + plaid_color.lstrip("#").upper()}
+        color = "#" + plaid_color.lstrip("#").upper()
+        return {"color": color, "wash": logos.washes(color)}
     _carry_hidden(con, kind, ident, account)
     path = logos.resolve(kind, ident, _sources(con, name, account, item))
     color = logos.color_of(kind, ident, path) if path else None
     if kind == "name" and not logos.washes(color):
         color = None
-    return {"color": color}
+    return {"color": color, "wash": logos.washes(color)}
 
 
 @router.delete("", status_code=204)
@@ -215,18 +217,20 @@ def card_faces(con: Con):
     try:
         b = bank.connect()
         try:
-            for r in b.execute("SELECT x.tally_account_id, x.mask, x.subtype, i.institution, i.color FROM accounts x "
+            balances = bank.reconciliation(b, service.load(con))
+            for r in b.execute("SELECT x.tally_account_id, x.mask, x.subtype, i.institution, i.color, x.id FROM accounts x "
                                "JOIN items i ON i.id=x.item_id WHERE x.tally_account_id IS NOT NULL"):
-                linked[r[0]] = {"mask": r[1], "subtype": r[2], "institution": r[3], "color": r[4]}
+                linked[r["tally_account_id"]] = {
+                    "mask": r["mask"], "subtype": r["subtype"], "color": r["color"],
+                    "institution": untrusted_text.clean(r["institution"], 120), **balances.get(r["id"], {})}
         finally:
             b.close()
-    except Exception:
+    except (OSError, sqlite3.Error):
         pass
     art = {int(k.split(":", 1)[1]): v for k, v in con.execute("SELECT key, value FROM settings WHERE key LIKE 'card_art:%'") if v}
     for (aid,) in con.execute("SELECT id FROM accounts"):
-        x = linked.get(aid, {})
+        x = linked.get(aid, {"mask": None, "subtype": None, "institution": None})
         color = x.get("color")
-        out[str(aid)] = {"art": art.get(aid), "mask": x.get("mask"), "subtype": x.get("subtype"),
-                         "institution": x.get("institution"),
+        out[str(aid)] = {**x, "art": art.get(aid),
                          "color": "#" + color.lstrip("#").upper() if color and re.fullmatch(r"#?[0-9a-fA-F]{6}", color) else None}
     return out

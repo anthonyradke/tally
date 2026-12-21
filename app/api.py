@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from . import bank, bulk as bulk_edit, db, provenance, recurring, search, service
+from . import bank, bulk as bulk_edit, db, notable, owes, provenance, recurring, recurring_detect, search, service
 from .engine import validate
 from .entries import META_COLS, _client_id, _full, _in_range, _landed, _parse, _remove, _sent, _txn, _write
 from .inputs import bad, body, day, ids as id_list, money, opt_id, tag_set, whole
@@ -64,13 +64,9 @@ def _tags(con) -> list[dict]:
 # ---------- read ----------
 @router.get("/bootstrap")
 def bootstrap(con: Con):
-    """Everything a screen needs except the transaction list. Also materialises due recurring rows and clears out
-    receipt files no entry has pointed at for a day. Accounts and categories include hidden ones (`active`)."""
-    from .api_deleted import purge
-    from .api_files import sweep
-    recurring.generate(con, date.today())
-    purge(con)
-    sweep(con)
+    """Materialize due rows only if the background worker has not caught up."""
+    if recurring.due(con, date.today()):
+        recurring.generate(con, date.today())
     st = service.load(con)
     goal, progress = st.ef()
     acc_x, cat_x = _by_id(con, "accounts"), _by_id(con, "categories")
@@ -87,6 +83,28 @@ def bootstrap(con: Con):
             "ef": {"goal": goal, "progress": progress},
             "roth": {"ytd": st.roth_ytd(), "limit": int(settings.get("roth_limit", 0)),
                      "category_id": st.category_for("roth_category", "Roth IRA")}}
+
+
+@router.get("/insights/highlights")
+def highlights(con: Con):
+    """Native insights. Dates are ISO calendar days, amounts are integer cents."""
+    st = service.load(con)
+    series = [{"name": s.name, "category_id": s.category_id, "account_id": s.account_id,
+               "cadence": s.cadence, "source": s.source, "status": s.status, "usual_amount": s.usual,
+               "last_amount": s.amounts[-1], "last_date": s.dates[-1] if s.dates else None,
+               "next_expected": s.next, "times_seen": len(s.dates)} for s in recurring_detect.everything(con, st)]
+    findings = []
+    for item in notable.large(st, days=14):
+        t = item["txn"]
+        findings.append({"kind": "large_charge", "entry_id": t.id, "date": t.date, "name": t.what,
+                         "category_id": t.category_id, "account_id": t.from_id, "amount": t.amount,
+                         "category_median": item["category_median"], "category_p90": item["category_p90"],
+                         "times_median": item["times_median"], "compared_with": item["compared_with"]})
+    findings.extend({"kind": "running_ahead", **item} for item in notable.ahead(st))
+    owed = [{"account_id": x["account"].id, "name": x["account"].name, "balance": x["balance"],
+             "hidden": x["hidden"], "last_lent": x["last_lent"], "last_repaid": x["last_repaid"],
+             "recent": [_txn(t) for t in x["recent"]]} for x in owes.summary(st)]
+    return {"recurring": series, "notable": findings, "owes": owed}
 
 
 @router.get("/transactions")
@@ -113,13 +131,14 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
     name, category and account names (and the amount), and a `#tag` shortcut or `tag` filter is ignored.
     `accounts`: entries on any of these accounts (ids, comma separated), from or to; `account` is one."""
     first, last = day(start, "Start") if start else None, day(end, "End") if end else None
-    st = service.load(con)
-    meta = _meta(st.con)
-    items = list(st.txns)
+    categories = {c.id: c for c in db.load_categories(con, active_only=False)}
+    account_map = {a.id: a for a in db.load_accounts(con, active_only=False)}
+    meta = _meta(con)
+    items = db.load_txns(con)
     if what is not None:
         name = what.strip().lower()
         items = [t for t in items if t.what.lower() == name]
-    s = search.parse(q, st.today) if what is None else search.Query()
+    s = search.parse(q, date.today()) if what is None else search.Query()
     if s.min is not None:
         items = [t for t in items if abs(t.amount) >= s.min]
     if s.max is not None:
@@ -139,11 +158,11 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
 
         def names_of(t) -> list[str]:
             m = meta.get(t.id, {})
-            out = [t.what, *((m.get("note") or "", m.get("tags") or "") if notes else ()), st.cat[t.category_id].name,
-                   search.kind_words(st.cat[t.category_id].type, t.amount), said.get(t.id or 0, "")]
+            out = [t.what, *((m.get("note") or "", m.get("tags") or "") if notes else ()), categories[t.category_id].name,
+                   search.kind_words(categories[t.category_id].type, t.amount), said.get(t.id or 0, "")]
             for a in (t.from_id, t.to_id):
-                if a in st.acct:
-                    acc = st.acct[a]
+                if a in account_map:
+                    acc = account_map[a]
                     out += [acc.name, acc.bank or "", search.KIND_WORDS.get(acc.kind, "")]
             return out
         rows = [(t, names_of(t)) for t in items]
@@ -165,7 +184,7 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
             bad("accounts is a list of account ids.")
         items = [t for t in items if t.from_id in ids or t.to_id in ids]
     if types := {x.strip() for x in type.split(",") if x.strip()}:
-        items = [t for t in items if st.cat[t.category_id].type in types]
+        items = [t for t in items if categories[t.category_id].type in types]
     if first:
         items = [t for t in items if t.date >= first]
     if last:
@@ -184,7 +203,7 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
         items.sort(key=lambda t: t.id not in exact)  # stable: each part keeps its order
     by_type: dict[str, int] = {}
     for t in items:
-        ty = st.cat[t.category_id].type
+        ty = categories[t.category_id].type
         by_type[ty] = by_type.get(ty, 0) + t.amount
     offset, limit = max(0, offset), max(0, limit)  # a negative one sliced from the end
     return {"total": len(items), "sum": sum(t.amount for t in items), "by_type": by_type,

@@ -1,6 +1,6 @@
 """First-time setup from the banks (Tally Lab, where Plaid keys are set): a ledger with no accounts yet takes its
 accounts from the connected banks, gets a starter set of categories, starts counting from the bank history (all of
-it, or this month), adds every row it's sure about, and holds each account at the bank's balance from then on.
+it, or this month), adds every row it's sure about, and initializes each opening balance once.
 
 The banks are connected first with the usual /api/bank/link-token and /api/bank/connect. Nothing here runs on a
 ledger that already has accounts."""
@@ -10,7 +10,7 @@ import re
 import sqlite3
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Request
-from . import bank, db, plaid, service
+from . import bank, db, plaid, service, untrusted_text
 from .api import Con
 from .api_bank import Bank, _on, _settle
 from .engine import month_of
@@ -24,7 +24,7 @@ SHORT = {"american express": "Amex", "wells fargo": "Wells Fargo", "charles schw
 
 def _brand(institution: str | None) -> str:
     """"JPMorgan Chase Bank, N.A." -> "Chase": the name people call the bank."""
-    s = (institution or "").strip()
+    s = untrusted_text.clean(institution, 120) or ""
     low = s.lower()
     for k, v in SHORT.items():
         if k in low:
@@ -45,6 +45,18 @@ def suggest(institution: str | None, a) -> str:
     return own if not brand or brand.lower() in own.lower() else f"{brand} {own}"
 
 
+def _unique(name: str, account, taken: set[str]) -> str:
+    if name.lower() in taken:
+        base = f"{name} {account['mask'] or account['id']}"
+        name = base
+        n = 2
+        while name.lower() in taken:
+            name = f"{base} ({n})"
+            n += 1
+    taken.add(name.lower())
+    return name
+
+
 def _needed(con) -> bool:
     return not con.execute("SELECT 1 FROM accounts LIMIT 1").fetchone()
 
@@ -61,7 +73,7 @@ def status(b: Bank, con: Con):
             accts.append({"id": a["id"], "name": a["name"], "mask": a["mask"], "type": a["type"], "subtype": a["subtype"],
                           "kind": kind, "suggested": suggest(it["institution"], a), "include": kind is not None,
                           "current": a["current"], "rows": n[0], "first": n[1]})
-        items.append({"id": it["id"], "institution": it["institution"], "brand": _brand(it["institution"]),
+        items.append({"id": it["id"], "institution": untrusted_text.clean(it["institution"], 120), "brand": _brand(it["institution"]),
                       "color": it["color"], "logo": bool(it["logo"] or it["website"]), "accounts": accts})
     return {"needed": _needed(con), "env": plaid.env(), "items": items}
 
@@ -101,10 +113,7 @@ def _finish(b, con, raw: dict) -> dict:
             b.execute("UPDATE accounts SET skip=1, tally_account_id=NULL WHERE id=?", (aid,))
             continue
         name = text(p.get("name"), "Name") or suggest(a["institution"], a)
-        if name.lower() in names:
-            name = f"{name} {a['mask'] or aid}"
-        names.add(name.lower())
-        chosen.append((a, name))
+        chosen.append((a, _unique(name, a, names)))
     if not chosen:
         bad("Pick at least one account to track.")
 
@@ -135,14 +144,21 @@ def _finish(b, con, raw: dict) -> dict:
     con.commit()
     b.commit()
     added = _settle(b, con)
-    st = service.load(con)
+    st = initialize(b, con, made)
     return {"accounts": made, "start": start.isoformat(), "added": added, "waiting": bank.waiting(b, st)}
+
+
+def initialize(b, con, made: list[dict]) -> service.State:
+    """Only newly created accounts get an opening balance. Reconnected accounts retain their history."""
+    st = service.load(con)
+    bank.anchor(b, con, st, {a["id"] for a in made})
+    return st
 
 
 def reattach(b, con, iid: int) -> list[dict]:
     """A bank connected again after it was disconnected, on a ledger built from the banks: each of its accounts takes
     back the ledger account it was before (same bank and kind, and the name setup gave it or its last four digits;
-    or the only one of that bank and kind), held at the bank's balance again. Its inbox starts a few days before
+    or the only one of that bank and kind). Its inbox starts a few days before
     that account's last entry, so history the ledger already has isn't offered or added a second time. Only where
     exactly one ledger account fits; the rest are left to automap and adopt."""
     st = service.load(con)
@@ -173,7 +189,7 @@ def reattach(b, con, iid: int) -> list[dict]:
 
 def adopt(b, con, iid: int) -> list[dict]:
     """A bank connected after setup, on a ledger built from the banks (`bank_auto`): each of its accounts nobody has
-    placed becomes a ledger account the way setup makes them (named after the bank's, held at its balance, its inbox
+    placed becomes a ledger account the way setup makes them (named after the bank's, its inbox
     starting where the ledger does), so a new bank needs no answers. Accounts of a kind Tally doesn't keep are left
     alone."""
     made = []
@@ -188,10 +204,7 @@ def adopt(b, con, iid: int) -> list[dict]:
         kind = KIND.get(a["type"] or "")
         if kind is None:
             continue
-        name = suggest(a["institution"], a)
-        if name.lower() in taken:
-            name = f"{name} {a['mask'] or a['id']}"
-        taken.add(name.lower())
+        name = _unique(suggest(a["institution"], a), a, taken)
         tid = con.execute("INSERT INTO accounts(name, kind, bank, start_balance, sort) VALUES(?,?,?,0,?)",
                           (name, kind, _brand(a["institution"]), sort)).lastrowid
         sort += 1

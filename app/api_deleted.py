@@ -13,7 +13,7 @@ KEEP_DAYS = 30
 
 
 def purge(con, days: int = KEEP_DAYS) -> int:
-    """Forget entries deleted more than `days` ago (their receipt files go with the next sweep). Runs from bootstrap."""
+    """Forget entries deleted more than `days` ago (their receipt files go with the next sweep). Runs during maintenance."""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
     if not con.execute("SELECT 1 FROM deleted WHERE deleted_at < ? LIMIT 1", (cutoff,)).fetchone():
         return 0  # a DELETE that matched nothing still took the write lock until the request ended

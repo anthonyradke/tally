@@ -14,7 +14,8 @@ from typing import Any, Optional
 from fastapi import HTTPException
 
 from . import assistant_tools as tools, bank, connector_read as read, names, owes, service
-from .engine import Txn
+from .engine import Txn, validate
+from .entries import _in_range
 
 BATCH = 30  # rows one "add as guessed" card takes at most
 FITS = {"out": ("Spending", "Saving", "Loan", "Transfer"), "in": ("Money in", "Spending", "Transfer")}
@@ -46,14 +47,14 @@ def checkin_list(con, limit: int = 20) -> dict:
     for row in rows:  # what Add would do without a word from the person: whether it can go in a batch as guessed
         row["can_add_as_guessed"] = bool(row["guess"]["category"]) and not row["asks"]
     return {"bank_sync": True, "count": len(items), "shown": len(rows), "rows": rows,
-            "owes_me_accounts": [a.name for a in owes.accounts(st)],
-            "accounts": [a.name for a in st.accounts if a.id not in st.hidden], "untrusted": tools.UNTRUSTED}
+            "owes_me_accounts": [read.cap(a.name) for a in owes.accounts(st)],
+            "accounts": [read.cap(a.name) for a in st.accounts if a.id not in st.hidden], "untrusted": tools.UNTRUSTED}
 
 
 # ---------- the body an answer sends (the check-in's Add), from the row as it is ----------
 
 def _account(st, ref) -> int:
-    a = tools._find({k: v for k, v in st.acct.items() if k not in st.hidden}, ref, "account")
+    a = tools._target(st, ref, "account")
     if a is None:
         raise ValueError("Name the other account.")
     return a.id
@@ -68,6 +69,8 @@ def body(con, st, item: dict, ask: dict) -> dict:
     way = "out" if item["amount"] > 0 else "in"
     here = item["account_id"]
     if ask.get("lent_to") not in (None, ""):
+        if ask.get("other_account") not in (None, ""):
+            raise ValueError("Use lent_to or other_account, not both.")
         if way != "out":
             raise ValueError("Only money that went out can be lent.")
         acct = owes.find(st, ask["lent_to"])
@@ -92,12 +95,14 @@ def body(con, st, item: dict, ask: dict) -> dict:
         over["category_id"] = c.id
     other = ask.get("other_account")
     if other not in (None, ""):
+        if c.type not in bank.MOVES:
+            raise ValueError(f"{c.name} doesn't take another account.")
         o = _account(st, other)
         if o == here:
             raise ValueError("The other account can't be the row's own account.")
         over.update({"from_id": here, "to_id": o} if way == "out" else {"from_id": o, "to_id": here})
         over.setdefault("category_id", c.id)
-    elif c.type == "Transfer" and (c.id != g.get("category_id") or not (g.get("from_id") and g.get("to_id"))):
+    elif c.type == "Transfer" and not (g.get("from_id") and g.get("to_id")):
         raise ValueError(f"A transfer needs its other account: say where the money {'went' if way == 'out' else 'came from'}.")
     return over
 
@@ -109,11 +114,20 @@ def _shown(st, item: dict, over: dict) -> dict:
     if "from_id" in over or "to_id" in over:
         f, t, amt = over.get("from_id"), over.get("to_id"), abs(item["amount"])
     elif "category_id" in over:
-        f, t, amt = bank.shape(st, cid, item["account_id"], None, item["amount"])
+        here = item["account_id"]
+        other = g.get("to_id") if g.get("from_id") == here else g.get("from_id")
+        f, t, amt = bank.shape(st, cid, here, other, item["amount"])
     else:
         f, t, amt = g.get("from_id"), g.get("to_id"), g.get("amount")
     day = date.fromisoformat(item["authorized_date"] or item["date"])
-    return tools._entry(st, Txn(None, day, over.get("what") or g.get("what") or "", cid, f, t, amt))
+    txn = Txn(None, day, over.get("what") or g.get("what") or "", cid, f, t, amt)
+    if f in st.hidden or t in st.hidden or not st.con.execute(
+            "SELECT 1 FROM categories WHERE id=? AND active=1", (cid,)).fetchone():
+        raise ValueError("Pick a visible category and accounts.")
+    if errors := validate(txn, st.cat[cid].type, st.acct):
+        raise ValueError(" ".join(errors))
+    _in_range(st, day)
+    return tools._entry(st, txn)
 
 
 # ---------- proposals (nothing written) ----------
@@ -184,7 +198,10 @@ def apply(con, card: dict) -> tuple[dict, int]:
     try:
         if card.get("kind") == "answer":
             ask = card.get("ask") or {}
-            build = lambda c, st, item, r: _checked(lambda: body(c, st, item, ask))
+            def build(c, st, item, r):
+                over = _checked(lambda: body(c, st, item, ask))
+                _checked(lambda: _shown(st, item, over))
+                return over
             out = _answer(b, con, int(card["row_id"]), None, None, bool(card.get("same_for_all")), build=build,
                           limit=False)
             return {"actions": [out["action_id"]]}, 1
@@ -203,8 +220,9 @@ def apply(con, card: dict) -> tuple[dict, int]:
 
 def _as_guessed(con, st, item, r) -> dict:
     g = item["guess"] or {}
-    if not g.get("category_id"):
-        raise HTTPException(409, {"errors": ["Tally has no guess for that row any more."]})
+    if not g.get("category_id") or g.get("unclear"):
+        raise HTTPException(409, {"errors": ["Tally no longer has a clear guess for that row."]})
+    _checked(lambda: _shown(st, item, {}))
     return {}
 
 
@@ -218,16 +236,17 @@ def _checked(make) -> dict:
 def undo(con, before: dict) -> int:
     """Takes the card's actions back, newest first (the connector's Undo: refused when something changed since)."""
     from . import connector_log as log
-    from .api_connector import _bank, _undo
+    from .api_connector import _bank, _undo_answers
     b = _bank()
     try:
-        n = 0
-        for aid in reversed(before.get("actions") or []):
-            a = log.find(con, aid)
-            if a is not None and a["undone_at"]:
-                continue  # taken back by an earlier Undo that stopped partway
-            _undo(b, con, aid)
-            n += 1
-        return n
+        with bank.settling:
+            actions = []
+            for aid in reversed(before.get("actions") or []):
+                action = log.find(con, aid, source="ask")
+                if action is None:
+                    raise HTTPException(409, {"errors": ["An answer is missing. Check the entries in the app."]})
+                if not action["undone_at"]:
+                    actions.append(action)
+            return len(_undo_answers(b, con, actions))
     finally:
         b.close()

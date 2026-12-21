@@ -1,6 +1,6 @@
 """/api/connector/* general updates (docs/connector-api.md): recurring charges, renewals, price changes, what stands
 out lately and how the bank connections are doing. Read only: every route reads through read-only connections
-(assistant_tools.ro; the request limit's timestamp is the only write), and the connector's own login applies
+(assistant_tools.ro), and the connector's own login applies
 (connector_auth, by path)."""
 from __future__ import annotations
 from typing import Annotated
@@ -25,7 +25,7 @@ def _ledger(fn):
 def _series(st, s: rd.Series) -> dict:
     c = st.cat.get(s.category_id)
     a = st.acct.get(s.account_id)
-    return {"untrusted_name": cap(s.name), "category": c.name if c else None, "account": a.name if a else None,
+    return {"untrusted_name": cap(s.name), "category": c.name if c else None, "account": cap(a.name) if a else None,
             "cadence": s.cadence, "source": s.source, "status": s.status, "usual_amount": usd(s.usual),
             "last_amount": usd(s.amounts[-1]), "last_date": s.dates[-1].isoformat() if s.dates else None,
             "next_expected": s.next.isoformat(), "times_seen": len(s.dates)}
@@ -35,7 +35,7 @@ def _expected(con, st) -> list[dict]:
     """Expected monthly payments (expected_payments.py) this month. The match text never leaves the server."""
     b = tools.bank_ro() if plaid.enabled() else None
     try:
-        return [{"label": p["label"], "due_by_day": p["due_by_day"], "month": p["month"].strftime("%Y-%m"),
+        return [{"label": cap(p["label"]), "due_by_day": p["due_by_day"], "month": p["month"].strftime("%Y-%m"),
                  "status": p["status"], "seen_on": p["seen_on"].isoformat() if p["seen_on"] else None}
                 for p in expected.status(con, b, st.today)]
     finally:
@@ -56,7 +56,7 @@ def _move(st, acct_id: int, t) -> dict:
     lent = t.to_id == acct_id
     other = t.from_id if lent else t.to_id
     return {"date": t.date.isoformat(), "kind": "lent" if lent else "repaid", "amount": usd(abs(t.amount)),
-            "untrusted_name": cap(t.what), "other_account": st.acct[other].name if other in st.acct else None}
+            "untrusted_name": cap(t.what), "other_account": cap(st.acct[other].name) if other in st.acct else None}
 
 
 @router.get("/owed")
@@ -64,7 +64,7 @@ def owed():
     """What each owes-me account holds (owes.py): the engine's balance, and recent lending and repayments."""
     def run(con, st):
         rows = owes.summary(st)
-        out = [{"account": x["account"].name, "owed": usd(x["balance"]), "hidden": x["hidden"],
+        out = [{"account": cap(x["account"].name), "owed": usd(x["balance"]), "hidden": x["hidden"],
                 "last_lent": x["last_lent"].isoformat() if x["last_lent"] else None,
                 "last_repaid": x["last_repaid"].isoformat() if x["last_repaid"] else None,
                 "recent": [_move(st, x["account"].id, t) for t in x["recent"]]} for x in rows]
@@ -100,7 +100,7 @@ def notable(days: Annotated[int, Query(ge=1, le=90)] = 14):
             t = x["txn"]
             a = st.acct.get(t.from_id)
             big.append({"entry_id": t.id, "date": t.date.isoformat(), "untrusted_name": cap(t.what),
-                        "category": st.cat[t.category_id].name, "account": a.name if a else None,
+                        "category": st.cat[t.category_id].name, "account": cap(a.name) if a else None,
                         "amount": usd(t.amount), "category_median": usd(x["category_median"]),
                         "category_p90": usd(x["category_p90"]), "times_median": x["times_median"],
                         "compared_with_charges": x["compared_with"]})

@@ -11,6 +11,7 @@ import hmac
 import http.client
 import json
 import os
+import random
 import threading
 import time
 import urllib.error
@@ -39,6 +40,17 @@ def env() -> str:
 
 def call(path: str, body: dict, timeout: float = 30) -> dict:
     """POST one request. Raises PlaidError with Plaid's own error_code (ITEM_LOGIN_REQUIRED, ...) on failure."""
+    for attempt in range(3):
+        try:
+            return _post(path, body, timeout)
+        except PlaidError as exc:
+            retryable = exc.code == "NETWORK" or exc.status == 429 or 500 <= exc.status < 600
+            if not retryable or attempt == 2:
+                raise
+            time.sleep(0.25 * (2 ** attempt) + random.uniform(0, 0.2))
+
+
+def _post(path: str, body: dict, timeout: float) -> dict:
     payload = {"client_id": os.environ["PLAID_CLIENT_ID"].strip(), "secret": os.environ["PLAID_SECRET"].strip(), **body}
     req = urllib.request.Request(HOSTS[env()] + path, data=json.dumps(payload).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "Plaid-Version": "2020-09-14"})
@@ -47,8 +59,11 @@ def call(path: str, body: dict, timeout: float = 30) -> dict:
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:
-            err = json.load(e)
-        except ValueError:
+            with e:
+                err = json.load(e)
+            if not isinstance(err, dict):
+                raise ValueError
+        except (ValueError, OSError, http.client.HTTPException):
             raise PlaidError("HTTP_ERROR", f"Plaid answered {e.code}", e.code)
         raise PlaidError(err.get("error_code") or "UNKNOWN", err.get("display_message") or err.get("error_message")
                          or "Plaid refused the request", e.code)
@@ -106,7 +121,7 @@ def set_webhook(access_token: str, url: str | None) -> None:
 
 
 # ---------- webhook verification (https://plaid.com/docs/api/webhooks/webhook-verification/) ----------
-_keys: dict[str, object] = {}
+_keys: dict[str, tuple[float, object]] = {}
 _keys_lock = threading.Lock()
 MAX_AGE = 5 * 60
 
@@ -118,8 +133,11 @@ def _b64url(s: str) -> bytes:
 def _key(kid: str):
     from cryptography.hazmat.primitives.asymmetric import ec
     with _keys_lock:
+        now = time.monotonic()
+        for stale in [k for k, (expires, _) in _keys.items() if expires <= now]:
+            del _keys[stale]
         if kid in _keys:
-            return _keys[kid]
+            return _keys[kid][1]
     jwk = call("/webhook_verification_key/get", {"key_id": kid})["key"]
     if jwk.get("kty") != "EC" or jwk.get("crv") != "P-256":
         raise PlaidError("BAD_KEY", "Unexpected webhook key type")
@@ -128,7 +146,7 @@ def _key(kid: str):
     if jwk.get("expired_at"):
         return pub  # an expired key still checks old messages, but isn't cached
     with _keys_lock:
-        _keys[kid] = pub
+        _keys[kid] = (time.monotonic() + 3600, pub)
     return pub
 
 

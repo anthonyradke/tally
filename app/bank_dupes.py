@@ -7,7 +7,7 @@ accounts is not a repeat."""
 from __future__ import annotations
 import logging
 from typing import Optional
-from . import plaid
+from . import bank, plaid
 
 log = logging.getLogger(__name__)
 
@@ -20,8 +20,9 @@ def _institution_ids(bcon) -> None:
         except plaid.PlaidError:
             continue  # the name still compares
         if inst:
-            bcon.execute("UPDATE items SET institution_id=? WHERE id=?", (inst, r["id"]))
-    bcon.commit()
+            with bank.settling, bcon:
+                bcon.execute("UPDATE items SET institution_id=? WHERE id=? AND access_token=?",
+                             (inst, r["id"], r["access_token"]))
 
 
 def duplicate_of(bcon, institution_id: Optional[str], institution: Optional[str], accounts: list[dict],

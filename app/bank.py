@@ -24,13 +24,14 @@ import os
 import re
 import sqlite3
 import threading
+import weakref
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from . import plaid
+from . import plaid, untrusted_text
 from .bank_moves import PAIR_DAYS, SURE_PFC, app, maybe, obvious, pairs
 from .bank_nameless import nameless
 from .bank_names import _generic, _title, clean, keys, name_for  # noqa: F401 - bank.clean, bank.keys, ... for callers
@@ -67,7 +68,7 @@ CREATE TABLE IF NOT EXISTS forgotten(account INTEGER NOT NULL, day TEXT NOT NULL
 
 
 # Added after the first tables (2026-11-24): where the inbox starts on an account, an answered "not one of mine", a
-# ledger account made from the bank and kept at the bank's balance (`anchor`), the institution's site, logo and
+# ledger account made from the bank and initialized at the bank's balance (`anchor`), the institution's site, logo and
 # color, and each row's merchant site and how sure Plaid is of its category.
 MIGRATIONS = (("accounts", "since", "TEXT"), ("accounts", "skip", "INTEGER NOT NULL DEFAULT 0"),
               ("accounts", "anchor", "INTEGER NOT NULL DEFAULT 0"), ("items", "website", "TEXT"),
@@ -87,10 +88,10 @@ WARNINGS = ("PENDING_EXPIRATION", "PENDING_DISCONNECT")
 
 
 _setup = threading.Lock()
-_wal: set[str] = set()
-# One sync at a time: a webhook, the timer and the app can all ask at once, and two runs of one connection would
-# race on its cursor. Held while Plaid is asked, which can take a while.
-syncing = threading.RLock()
+_ready: set[str] = set()
+# Serialize cursor reads through commits for one item. Other banks can use Plaid concurrently.
+_sync_locks = weakref.WeakValueDictionary()
+_lock_guard = threading.Lock()
 # One writer of bank decisions at a time: storing a sync's rows, pairing, adding entries (by itself or on a tap),
 # skipping and anchoring. Two settles at once both saw the same row waiting and both added it. Held only for the
 # database work, so a tap doesn't wait for the banks to answer.
@@ -99,24 +100,27 @@ settling = threading.RLock()
 
 def connect(path: Optional[str] = None) -> sqlite3.Connection:
     path = path or os.environ.get("TALLY_BANK_DB", "data/bank.db")
-    fresh = path != ":memory:" and not os.path.exists(path)
-    if path != ":memory:":
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if path != ":memory:" and not os.path.exists(path):
+        with _setup:
+            if not os.path.exists(path):
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                # Create with private permissions before SQLite can create WAL sidecars.
+                os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
+                _ready.discard(path)
     con = sqlite3.connect(path, check_same_thread=False)
+    con.execute("PRAGMA busy_timeout=10000")
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
-    with _setup:  # requests arrive together on a new file; two adding the same column fail
-        con.executescript(SCHEMA)
-        for table, col, decl in MIGRATIONS:
-            if col not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
-                con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
-        con.commit()
-        if fresh:
-            os.chmod(path, 0o600)  # it holds the access tokens; the WAL files SQLite makes next copy this mode
-        if path != ":memory:" and path not in _wal:
-            # Readers don't wait for a writer, and a writer doesn't hold the whole file while the app reads.
-            con.execute("PRAGMA journal_mode=WAL")
-            _wal.add(path)
+    if path == ":memory:" or path not in _ready:
+        with _setup:
+            if path == ":memory:" or path not in _ready:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.executescript(SCHEMA)
+                for table, col, decl in MIGRATIONS:
+                    if col not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+                        con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+                con.commit()
+                _ready.add(path)
     return con
 
 
@@ -144,12 +148,14 @@ def plaid_user(bcon) -> Optional[str]:
     one (Link then adds one bank at a time, as before)."""
     if uid := get_meta(bcon, "plaid_user_id"):
         return uid
-    if get_meta(bcon, "plaid_user_failed"):
+    cut = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")
+    if (get_meta(bcon, "plaid_user_failed") or "") > cut:
         return None
     try:
         uid = plaid.create_user("tally-" + os.urandom(6).hex())
-    except plaid.PlaidError:
-        set_meta(bcon, "plaid_user_failed", _now())
+    except plaid.PlaidError as exc:
+        if exc.code in ("PRODUCT_NOT_ENABLED", "INVALID_REQUEST"):
+            set_meta(bcon, "plaid_user_failed", _now())
         return None
     set_meta(bcon, "plaid_user_id", uid)
     return uid
@@ -166,9 +172,9 @@ def point_webhooks(bcon) -> int:
             plaid.set_webhook(it["access_token"], url)
         except plaid.PlaidError:
             continue
-        bcon.execute("UPDATE items SET webhook=? WHERE id=?", (url, it["id"]))
-        n += 1
-    bcon.commit()
+        with settling, bcon:
+            n += bcon.execute("UPDATE items SET webhook=? WHERE id=? AND access_token=?",
+                              (url, it["id"], it["access_token"])).rowcount
     return n
 
 
@@ -191,7 +197,7 @@ def add_item(bcon, access_token: str, item_id: str) -> int:
         bcon.execute("INSERT INTO items(item_id, access_token, webhook) VALUES(?,?,?) ON CONFLICT(item_id) DO UPDATE "
                      "SET access_token=excluded.access_token, error=NULL", (item_id, access_token, plaid.webhook_url()))
         bcon.commit()
-    iid = bcon.execute("SELECT id FROM items WHERE item_id=?", (item_id,)).fetchone()[0]
+        iid = bcon.execute("SELECT id FROM items WHERE item_id=?", (item_id,)).fetchone()[0]
     info: dict = {}
     inst = None
     try:
@@ -202,18 +208,20 @@ def add_item(bcon, access_token: str, item_id: str) -> int:
     if info or inst:
         with settling:
             bcon.execute("UPDATE items SET institution=COALESCE(?, institution), website=COALESCE(?, website), logo="
-                         "COALESCE(?, logo), color=COALESCE(?, color), institution_id=? WHERE id=?",
-                         (info.get("name"), info.get("url"), info.get("logo"), info.get("primary_color"),
-                          inst, iid))
+                         "COALESCE(?, logo), color=COALESCE(?, color), institution_id=? WHERE id=? AND access_token=?",
+                         (untrusted_text.clean(info.get("name"), 120), info.get("url"), info.get("logo"), info.get("primary_color"),
+                          inst, iid, access_token))
             bcon.commit()
     try:
         accounts = plaid.accounts(access_token)
     except plaid.PlaidError as e:
         with settling:
-            bcon.execute("UPDATE items SET error=? WHERE id=?", (e.code, iid))
+            bcon.execute("UPDATE items SET error=? WHERE id=? AND access_token=?", (e.code, iid, access_token))
             bcon.commit()
         raise
     with settling:
+        if not _connected(bcon, iid, access_token):
+            raise plaid.PlaidError("ITEM_NOT_FOUND", "The bank was disconnected.")
         _store_accounts(bcon, iid, accounts)
         bcon.commit()
     return iid
@@ -249,7 +257,7 @@ def _upsert(bcon, t: dict, accounts: dict[str, int]) -> None:
     if aid is None:
         return
     r = _row(t)
-    old = bcon.execute("SELECT status, amount, date, authorized_date, was_amount FROM txns WHERE plaid_id=?",
+    old = bcon.execute("SELECT status, how, amount, date, authorized_date, was_amount FROM txns WHERE plaid_id=?",
                        (t["transaction_id"],)).fetchone()
     bcon.execute(
         "INSERT INTO txns(plaid_id, date, authorized_date, raw, merchant, entity, counterparty, amount, pending,"
@@ -258,26 +266,53 @@ def _upsert(bcon, t: dict, accounts: dict[str, int]) -> None:
         " raw=excluded.raw, merchant=excluded.merchant, entity=excluded.entity, counterparty=excluded.counterparty,"
         " amount=excluded.amount, pending=excluded.pending, pfc=excluded.pfc, pfc_detail=excluded.pfc_detail,"
         " logo=excluded.logo, website=excluded.website, pfc_conf=excluded.pfc_conf", (*r, aid))
+    if old and old["how"] == "zero" and r[7]:
+        bcon.execute("UPDATE txns SET status='new', how=NULL, decided_at=NULL, txn_id=NULL "
+                     "WHERE plaid_id=? AND how='zero'", (t["transaction_id"],))
     if old and old["status"] == "linked" and old["was_amount"] is None:
         was_day = old["authorized_date"] or old["date"]
         if old["amount"] != r[7] or was_day != (r[2] or r[1]):  # a tip added, a date corrected
             bcon.execute("UPDATE txns SET was_amount=?, was_day=? WHERE plaid_id=?",
                          (old["amount"], was_day, t["transaction_id"]))
     pend = t.get("pending_transaction_id")
-    if pend and not t.get("pending"):
+    if pend and pend != t["transaction_id"] and not t.get("pending"):
         # The posted copy of a charge seen while pending: keep what was decided about it.
         old = bcon.execute("SELECT status, txn_id, how, decided_at FROM txns WHERE plaid_id=?", (pend,)).fetchone()
-        if old and old["status"] != "new":
+        if old and old["status"] != "new" and not (old["how"] == "zero" and r[7]):
             bcon.execute("UPDATE txns SET status=?, txn_id=?, how=?, decided_at=? WHERE plaid_id=?",
                          (*old, t["transaction_id"]))
         bcon.execute("DELETE FROM txns WHERE plaid_id=?", (pend,))
 
 
+def _connected(bcon, iid: int, token: str) -> bool:
+    # SQLite can reuse a disconnected item's integer id.
+    return bool(bcon.execute("SELECT 1 FROM items WHERE id=? AND access_token=?", (iid, token)).fetchone())
+
+
+def _sync_error(bcon, it, code: str) -> None:
+    """A temporary failure should never replace an outstanding request to relink."""
+    from .bank_status import RELINK
+    with settling, bcon:
+        current = bcon.execute("SELECT error FROM items WHERE id=? AND access_token=?",
+                               (it["id"], it["access_token"])).fetchone()
+        if current and (code in RELINK or current[0] not in RELINK):
+            bcon.execute("UPDATE items SET error=? WHERE id=?", (code, it["id"]))
+
+
 def sync_item(bcon, iid: int) -> dict:
+    with _lock_guard:
+        lock = _sync_locks.setdefault(iid, threading.Lock())
+    with lock:
+        return _sync_item(bcon, iid)
+
+
+def _sync_item(bcon, iid: int) -> dict:
     """Pull everything new for one connection. The cursor is saved only once a whole run of pages is in, and a run
     the bank changed under us starts over from the saved cursor, as Plaid asks."""
-    it = bcon.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
     with settling:
+        it = bcon.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
+        if not it:
+            return {}
         bcon.execute("UPDATE items SET tried_at=? WHERE id=?", (_now(), iid))
         bcon.commit()
     counts = Counter()
@@ -293,9 +328,7 @@ def sync_item(bcon, iid: int) -> dict:
         except plaid.PlaidError as e:
             if e.code == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION":
                 continue
-            with settling:
-                bcon.execute("UPDATE items SET error=? WHERE id=?", (e.code, iid))
-                bcon.commit()
+            _sync_error(bcon, it, e.code)
             raise
         break
     else:
@@ -303,8 +336,10 @@ def sync_item(bcon, iid: int) -> dict:
     try:
         accounts = plaid.accounts(it["access_token"])
     except plaid.PlaidError:
-        accounts = None  # balances are a bonus; the transactions are in
-    with settling:
+        accounts = None  # known accounts can still take transactions
+    with settling, bcon:
+        if not _connected(bcon, iid, it["access_token"]):
+            return {}
         if accounts is not None:
             _store_accounts(bcon, iid, accounts)
         accts = {r["plaid_id"]: r["id"] for r in bcon.execute("SELECT id, plaid_id FROM accounts WHERE item_id=?",
@@ -312,6 +347,9 @@ def sync_item(bcon, iid: int) -> dict:
         for page in pages:
             for kind in ("added", "modified"):
                 for t in page.get(kind, []):
+                    if accounts is None and t["account_id"] not in accts:
+                        # Retry this page from the last committed cursor once we can map the new account.
+                        raise plaid.PlaidError("ACCOUNTS_UNAVAILABLE", "Couldn't load a new account. Try again shortly.")
                     _upsert(bcon, t, accts)
                     counts[kind] += 1
             for t in page.get("removed", []):
@@ -319,36 +357,40 @@ def sync_item(bcon, iid: int) -> dict:
                 # goes whatever was decided: nothing stands for it, and it would count as pending forever.
                 counts["removed"] += bcon.execute("DELETE FROM txns WHERE plaid_id=? AND (status='new' OR pending=1)",
                                                   (t["transaction_id"],)).rowcount
-        # A $0 line (a card check, an authorization) can never be an entry: out of the inbox as it arrives.
-        bcon.execute("UPDATE txns SET status='ignored', how='zero', decided_at=? WHERE status='new' AND amount=0",
+        # A zero-dollar hold can post for a real amount. Only dismiss posted zeroes.
+        bcon.execute("UPDATE txns SET status='ignored', how='zero', decided_at=? WHERE status='new' AND pending=0 AND amount=0",
                      (_now(),))
         # A row skipped (or whose entry was deleted) before its bank was disconnected stays skipped when it comes
         # back with the bank (forget()).
-        bcon.execute("UPDATE txns SET status='ignored', how='removed', decided_at=? WHERE status='new' AND EXISTS("
+        bcon.execute("UPDATE txns SET status='ignored', how='removed', decided_at=? "
+                     "WHERE status='new' AND pending=0 AND EXISTS("
                      "SELECT 1 FROM forgotten f JOIN accounts a ON a.tally_account_id=f.account WHERE a.id=txns.account_id"
                      " AND f.day=COALESCE(txns.authorized_date, txns.date) AND f.amount=txns.amount AND f.raw=txns.raw)",
                      (_now(),))
         repaired = get_meta(bcon, f"repair:{iid}") is not None  # update mode was opened for it since
-        bcon.execute(f"UPDATE items SET cursor=?, synced_at=?, error=CASE WHEN error IN ({','.join('?' * len(WARNINGS))})"
-                     " AND NOT ? THEN error END WHERE id=?", (cursor, _now(), *WARNINGS, repaired, iid))
+        # Preserve a newer item error sent by a webhook while the network request was in flight.
+        bcon.execute("UPDATE items SET cursor=?, synced_at=?, error=CASE WHEN error IS NOT ? OR "
+                     f"(error IN ({','.join('?' * len(WARNINGS))}) AND NOT ?) THEN error END WHERE id=?",
+                     (cursor, _now(), it["error"], *WARNINGS, repaired, iid))
         bcon.execute("DELETE FROM meta WHERE key=?", (f"repair:{iid}",))
-        bcon.commit()
     return dict(counts)
 
 
 def fresh(bcon, max_age: int) -> bool:
-    """Every connection was checked within the last `max_age` seconds. A connection in error counts from when it was
+    """Every connection was checked within the last `max_age` seconds. A connection requiring relink counts from when it was
     last tried, so a broken bank isn't asked again on every open of the app."""
     cut = (datetime.now(timezone.utc) - timedelta(seconds=max_age)).isoformat(timespec="seconds")
-    rows = bcon.execute("SELECT synced_at, tried_at FROM items").fetchall()
-    return all(max(r[0] or "", r[1] or "") > cut for r in rows)
+    from .bank_status import RELINK
+    rows = bcon.execute("SELECT synced_at, tried_at, error FROM items")
+    return all((r["synced_at"] or "") > cut or (r["error"] in RELINK and (r["tried_at"] or "") > cut)
+               for r in rows)
 
 
 def sync_all(bcon) -> dict:
     """Sync every connection; one that fails (Plaid's refusal, the network, anything else) is marked and the rest
     still run."""
     out = {}
-    for it in bcon.execute("SELECT id, institution FROM items").fetchall():
+    for it in bcon.execute("SELECT id, access_token FROM items").fetchall():
         try:
             out[it["id"]] = sync_item(bcon, it["id"])
         except plaid.PlaidError as e:
@@ -356,8 +398,7 @@ def sync_all(bcon) -> dict:
         except Exception:  # noqa: BLE001 - one bank's surprise mustn't stop the others
             log.exception("bank sync of connection %s failed", it["id"])
             bcon.rollback()
-            bcon.execute("UPDATE items SET error='SYNC_FAILED' WHERE id=?", (it["id"],))
-            bcon.commit()
+            _sync_error(bcon, it, "SYNC_FAILED")
             out[it["id"]] = {"error": "SYNC_FAILED", "message": "Syncing this bank failed; it will be tried again."}
     return out
 
@@ -381,13 +422,14 @@ def claim_refresh(bcon, min_age: int, skip_errors: bool = False) -> list[tuple[i
     """The connections not asked to refresh within `min_age` seconds, as (id, access token), marked as asked now so
     a second caller doesn't ask again. `skip_errors`: leave out connections in error (a warning that one will expire
     soon isn't one; it still works)."""
+    from .bank_status import RELINK
     if refresh_paused(bcon):
         return []
     cut = (datetime.now(timezone.utc) - timedelta(seconds=min_age)).isoformat(timespec="seconds")
     with settling:
         rows = bcon.execute("SELECT id, access_token, error, refreshed_at FROM items ORDER BY id").fetchall()
         due = [(r["id"], r["access_token"]) for r in rows if (r["refreshed_at"] or "") < cut
-               and not (skip_errors and r["error"] and r["error"] not in WARNINGS)]
+               and not (skip_errors and r["error"] in RELINK and r["error"] not in WARNINGS)]
         now = _now()
         bcon.executemany("UPDATE items SET refreshed_at=? WHERE id=?", [(now, iid) for iid, _ in due])
         bcon.commit()
@@ -503,12 +545,12 @@ def forget(bcon, iid: int) -> None:
     their entries again."""
     bcon.execute("INSERT OR IGNORE INTO forgotten(account, day, amount, raw) SELECT a.tally_account_id, "
                  "COALESCE(t.authorized_date, t.date), t.amount, t.raw FROM txns t JOIN accounts a ON a.id=t.account_id "
-                 "WHERE a.item_id=? AND a.tally_account_id IS NOT NULL AND t.status='ignored' AND t.pending=0", (iid,))
+                 "WHERE a.item_id=? AND a.tally_account_id IS NOT NULL AND t.status='ignored' AND t.pending=0 AND t.amount!=0", (iid,))
 
 
 def ask(bcon) -> list[dict]:
     """Everyday accounts (checking, savings, cards) nobody has said yet are or aren't one of the ledger's."""
-    return [{"id": r["id"], "name": r["name"], "mask": r["mask"], "institution": r["institution"],
+    return [{"id": r["id"], "name": r["name"], "mask": r["mask"], "institution": untrusted_text.clean(r["institution"], 120),
              "kinds": list(kinds_for(r))}
             for r in bcon.execute(
                 "SELECT a.*, i.institution FROM accounts a JOIN items i ON i.id=a.item_id WHERE a.tally_account_id IS "
@@ -587,10 +629,13 @@ def link(bcon, st) -> int:
             if r["id"] in done:
                 continue
             acct, day = mapped[r["account_id"]], _day(r)
-            hit = next((t for t in index.get((acct, abs(r["amount"])), ())
+            candidates = [t for t in index.get((acct, abs(r["amount"])), ())
                         if (acct, t.id) not in taken and fits(t, acct, r["amount"]) and mine(r, t)
-                        and abs((t.date - day).days) == gap and (gap <= WINDOW or (t.from_id and t.to_id))), None)
-            if hit:
+                        and abs((t.date - day).days) == gap and (gap <= WINDOW or (t.from_id and t.to_id))]
+            if candidates:
+                # Keep date/id ordering on a tie, but prefer the merchant when equal charges share a day.
+                words = _tokens(r["merchant"], r["counterparty"], r["raw"])
+                hit = max(candidates, key=lambda t: len(words & _tokens(t.what)))
                 bcon.execute("UPDATE txns SET status='linked', txn_id=?, how='matched', decided_at=? WHERE id=?",
                              (hit.id, _now(), r["id"]))
                 taken.add((acct, hit.id))
@@ -901,7 +946,7 @@ def follow(bcon, con, st) -> int:
     """Carry the bank's changes to a posted row (a $40 charge that becomes $45 once the tip settles, a corrected
     date) to the entry Tally made from it: one it added by itself or you added from the inbox, that stands for that
     row alone and still has the amount and date the row had. Anything else (an entry you typed or edited, a transfer)
-    is left as it is and the anchor absorbs the difference. Returns how many entries changed."""
+    is left as it is. Returns how many entries changed."""
     entries = {t.id: t for t in st.txns}
     n = 0
     for r in bcon.execute("SELECT * FROM txns WHERE was_amount IS NOT NULL").fetchall():
@@ -923,9 +968,29 @@ def follow(bcon, con, st) -> int:
     return n
 
 
-def anchor(bcon, con, st) -> int:
-    """Keep each ledger account made from a bank at the bank's balance today: its starting balance absorbs whatever
-    the entries don't explain (history before Tally, rows still waiting, a pending charge). Returns how many moved."""
+def reconciliation(bcon, st) -> dict[int, dict]:
+    """Per bank account, in cents. Totals use Plaid signs and the same cutoff as Check-In."""
+    result = {}
+    for a in bcon.execute("""
+        SELECT a.id, a.tally_account_id, a.current, a.balance_at,
+               SUM(CASE WHEN t.pending=1 THEN t.amount ELSE 0 END) pending_total,
+               COUNT(CASE WHEN t.pending=0 THEN 1 END) unreviewed_count,
+               SUM(CASE WHEN t.pending=0 THEN t.amount ELSE 0 END) unreviewed_total
+        FROM accounts a LEFT JOIN txns t ON a.id=t.account_id AND t.status='new'
+          AND (a.since IS NULL OR COALESCE(t.authorized_date,t.date)>=a.since)
+        WHERE a.tally_account_id IS NOT NULL GROUP BY a.id
+    """):
+        acct = st.acct.get(a["tally_account_id"])
+        if acct:
+            result[a["id"]] = {"bank_current": a["current"], "balance_at": a["balance_at"],
+                               "ledger_balance": st.current.balances.get(acct.id, acct.start_balance),
+                               **{k: a[k] if acct.kind in SYNCED_KINDS else 0
+                                  for k in ("pending_total", "unreviewed_count", "unreviewed_total")}}
+    return result
+
+
+def anchor(bcon, con, st, account_ids: set[int] | None = None) -> int:
+    """Initialize or explicitly reconcile selected accounts. Never called by routine settlement."""
     row = next((r for r in st.rows if r.month == st.today.replace(day=1)), st.rows[-1] if st.rows else None)
     if row is None:
         return 0
@@ -933,6 +998,8 @@ def anchor(bcon, con, st) -> int:
     for a in bcon.execute("SELECT tally_account_id, current FROM accounts WHERE anchor=1 AND current IS NOT NULL "
                           "AND tally_account_id IS NOT NULL"):
         acct = st.acct.get(a["tally_account_id"])
+        if account_ids is not None and a["tally_account_id"] not in account_ids:
+            continue
         if not acct or acct.id not in row.balances or a["current"] == row.balances[acct.id]:
             continue
         # A balance typed at a month end (investments, loans) is what the month carries from then on: the starting

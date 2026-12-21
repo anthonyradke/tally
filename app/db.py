@@ -54,6 +54,7 @@ def connect(path: Optional[str] = None) -> sqlite3.Connection:
     if path != ":memory:":
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     con = sqlite3.connect(path, detect_types=0, check_same_thread=False)
+    con.execute("PRAGMA busy_timeout=10000")
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     if path == ":memory:" or path not in _ready:

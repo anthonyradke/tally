@@ -333,10 +333,7 @@ def test_fixes_share_the_hourly_change_limit(cx, client, rows):
 def test_fixes_count_toward_the_request_limit(cx, hand, monkeypatch):
     from app import connector_log
     monkeypatch.setattr(connector_log, "REQUESTS_PER_HOUR", 2)
-    con = db.connect()
-    con.execute("DELETE FROM connector_hits")
-    con.commit()
-    con.close()
+    connector_log._hits.clear()
     assert _fix(cx, hand["m1"], name="A", dry_run=True).status_code == 200
     assert _fix(cx, hand["m1"], name="A", dry_run=True).status_code == 200
     assert _fix(cx, hand["m1"], name="A").status_code == 429

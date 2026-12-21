@@ -69,11 +69,11 @@ def test_logos_cached_in_the_old_order_are_looked_up_again(client, world, site):
 def test_the_color_follows_the_same_image(client, world, site):
     iid = add_bank("item-x", PLAID, tally_account=world["card"])
     logos.store("item", "item-x", SITE)  # an old cached website logo, blue on white
-    assert client.get("/api/logo/color", params={"item": iid}).json() == {"color": "#000000"}
-    assert client.get("/api/logo/color", params={"account": world["card"]}).json() == {"color": "#000000"}
+    assert client.get("/api/logo/color", params={"item": iid}).json() == {"color": "#000000", "wash": False}
+    assert client.get("/api/logo/color", params={"account": world["card"]}).json() == {"color": "#000000", "wash": False}
     # Plaid's own brand color still comes first where it has one.
     other = add_bank("item-y", PLAID, color="#0a50c8")
-    assert client.get("/api/logo/color", params={"item": other}).json() == {"color": "#0A50C8"}
+    assert client.get("/api/logo/color", params={"item": other}).json() == {"color": "#0A50C8", "wash": True}
 
 
 def test_an_account_logo_hidden_before_stays_hidden(client, world, site):

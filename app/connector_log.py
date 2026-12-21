@@ -1,11 +1,11 @@
-"""The connector's actions (table `connector_actions`, migrate.py): each answer and each fix of a filed entry with
-what its Undo needs, kept 30 days. Also where the limits are counted, so they hold across restarts: changes (60 an
-hour, answers and fixes together, from the actions) and every connector request (600 an hour, `connector_hits`: one
-timestamp per request, kept an hour, nothing else)."""
+"""Durable answers and Undo snapshots. Request throttling uses a process-local sliding window."""
 from __future__ import annotations
 import hashlib
 import json
 import secrets
+import threading
+import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -23,28 +23,29 @@ def _iso(t: datetime) -> str:
 
 
 def purge(con) -> None:
-    con.execute("DELETE FROM connector_actions WHERE created_at < ?", (_iso(_now() - timedelta(days=KEEP_DAYS)),))
+    con.execute("DELETE FROM connector_actions WHERE source='connector' AND created_at < ?", (_iso(_now() - timedelta(days=KEEP_DAYS)),))
 
 
 def answers_last_hour(con) -> int:
     """Changes made through the connector, complete or not: answers (`answer`, `answer_partial`) and fixes."""
-    return con.execute("SELECT COUNT(*) FROM connector_actions WHERE kind IN ('answer', 'answer_partial', 'fix') "
+    return con.execute("SELECT COUNT(*) FROM connector_actions WHERE source='connector' AND kind IN ('answer', 'answer_partial', 'fix') "
                        "AND created_at >= ?", (_iso(_now() - timedelta(hours=1)),)).fetchone()[0]
 
 
-def hit(con) -> int:
-    """Count one connector request (and commit it). Returns 0 when it may go on, else the seconds until the oldest
-    request in the last hour drops out of the count."""
-    now = _now()
-    con.execute("DELETE FROM connector_hits WHERE at < ?", (_iso(now - timedelta(hours=1)),))
-    n, oldest = con.execute("SELECT COUNT(*), MIN(at) FROM connector_hits").fetchone()
-    if n >= REQUESTS_PER_HOUR:
-        con.commit()
-        wait = (datetime.fromisoformat(oldest) + timedelta(hours=1) - now).total_seconds()
-        return max(1, int(wait) + 1)
-    con.execute("INSERT INTO connector_hits(at) VALUES(?)", (_iso(now),))
-    con.commit()
-    return 0
+_hits: deque[float] = deque()
+_hits_lock = threading.Lock()
+
+
+def hit(con=None) -> int:
+    """Seconds until another request can run, or zero when admitted. No ledger writes."""
+    with _hits_lock:
+        now = time.monotonic()
+        while _hits and _hits[0] <= now - 3600:
+            _hits.popleft()
+        if len(_hits) >= REQUESTS_PER_HOUR:
+            return max(1, int(_hits[0] + 3600 - now) + 1)
+        _hits.append(now)
+        return 0
 
 
 def partial(con, action_id: str) -> None:
@@ -58,22 +59,23 @@ def set_state(con, action_id: str, state: dict) -> None:
     con.commit()
 
 
-def record(con, kind: str, state: dict) -> str:
+def record(con, kind: str, state: dict, source: str = "connector") -> str:
     """Store an action (no commit) and return its id."""
     aid = "act_" + secrets.token_hex(8)
-    con.execute("INSERT INTO connector_actions(id, kind, created_at, state) VALUES(?,?,?,?)",
-                (aid, kind, _iso(_now()), json.dumps(state)))
+    con.execute("INSERT INTO connector_actions(id, kind, created_at, state, source) VALUES(?,?,?,?,?)",
+                (aid, kind, _iso(_now()), json.dumps(state), source))
     return aid
 
 
-def find(con, action_id: Optional[str]) -> Optional[dict]:
-    """One action by id, or the newest one not undone yet; None when there's none (or it's past 30 days)."""
+def find(con, action_id: Optional[str], *, source: str = "connector") -> Optional[dict]:
+    """Only the connector has implicit last-action Undo and a 30-day retention limit."""
     cut = _iso(_now() - timedelta(days=KEEP_DAYS))
     if action_id is None:
-        r = con.execute("SELECT * FROM connector_actions WHERE undone_at IS NULL AND kind IN ('answer', 'fix') "
+        r = con.execute("SELECT * FROM connector_actions WHERE source='connector' AND undone_at IS NULL AND kind IN ('answer', 'fix') "
                         "AND created_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1", (cut,)).fetchone()
     else:
-        r = con.execute("SELECT * FROM connector_actions WHERE id=? AND created_at >= ?", (action_id, cut)).fetchone()
+        r = con.execute("SELECT * FROM connector_actions WHERE id=? AND source=? AND (source='ask' OR created_at >= ?)",
+                        (action_id, source, cut)).fetchone()
     if r is None:
         return None
     return {"id": r["id"], "kind": r["kind"], "created_at": r["created_at"], "undone_at": r["undone_at"],

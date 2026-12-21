@@ -46,7 +46,8 @@ def _bearer(request: Request) -> Optional[bytes]:
 def _loopback_addr(request: Request) -> bool:
     host = request.client.host if request.client else ""
     try:
-        return ipaddress.ip_address(host).is_loopback
+        addr = ipaddress.ip_address(host)
+        return (getattr(addr, "ipv4_mapped", None) or addr).is_loopback
     except ValueError:
         return False
 

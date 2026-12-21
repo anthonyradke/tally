@@ -16,13 +16,15 @@ One lookup per name at a time (`resolve` holds a lock per logo), within BUDGET s
 from __future__ import annotations
 import base64
 import hashlib
+import http.client
+import ipaddress
+import socket
+import ssl
 import os
 import re
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import uuid
 import weakref
 from pathlib import Path
@@ -159,22 +161,57 @@ def _timeout() -> float:
     return min(6.0, left)
 
 
-def _get(url: str) -> Optional[bytes]:
-    """The image at `url`; None when the answer is that there is none (404, 410, not an image). Raises Transient
-    for anything else: a timeout, a 429 or 5xx, a network error."""
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Tally"})
-        with urllib.request.urlopen(req, timeout=_timeout()) as r:
-            data = r.read(512 * 1024)
-    except urllib.error.HTTPError as e:
-        if e.code in (400, 404, 410):
+def _public_endpoint(host: str, port: int) -> str | None:
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for _, _, _, _, address in addresses:
+        ip = ipaddress.ip_address(address[0])
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
             return None
-        raise Transient(f"HTTP {e.code}") from None
-    except Transient:
-        raise
-    except Exception as e:  # URLError, timeouts, resets
-        raise Transient(str(e)) from None
-    return data if _sniff(data) else None
+    return addresses[0][4][0] if addresses else None
+
+
+class _LogoConnection(http.client.HTTPSConnection):
+    """Connect to the vetted numeric address. TLS still verifies the original host."""
+    def connect(self):
+        address = _public_endpoint(self.host, self.port)
+        if address is None:
+            raise ValueError("Non-public logo destination")
+        with socket.create_connection((address, self.port), timeout=_timeout()) as sock:
+            self.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=self.host)
+
+
+def _get(url: str) -> Optional[bytes]:
+    """Fetch a bounded image. Resolve and validate every hop, including relative redirects."""
+    try:
+        for _ in range(5):
+            target = urllib.parse.urlsplit(url)
+            if target.scheme != "https" or not target.hostname or target.username is not None or "%" in target.hostname:
+                return None
+            conn = _LogoConnection(target.hostname, target.port or 443, timeout=_timeout())
+            try:
+                path = urllib.parse.urlunsplit(("", "", target.path or "/", target.query, ""))
+                conn.request("GET", path, headers={"User-Agent": "Tally"})
+                with conn.getresponse() as response:
+                    if response.status in (301, 302, 303, 307, 308):
+                        location = response.getheader("Location")
+                        if not location:
+                            return None
+                        url = urllib.parse.urljoin(url, location)
+                        continue
+                    if response.status in (400, 404, 410):
+                        return None
+                    if response.status != 200:
+                        raise Transient(f"HTTP {response.status}")
+                    data = response.read(512 * 1024)
+                    return data if _sniff(data) else None
+            finally:
+                conn.close()
+    except (ValueError, UnicodeError, http.client.InvalidURL):
+        return None
+    except (OSError, http.client.HTTPException) as exc:
+        raise Transient(str(exc)) from None
+    return None
 
 
 def from_domain(domain: str) -> Optional[bytes]:

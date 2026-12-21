@@ -76,7 +76,7 @@ def orphaned(names: list[str]) -> None:
 
 
 def sweep(con, grace: int = GRACE, every: int = 3600) -> int:
-    """Delete receipt files no entry points at, once they've sat unused for `grace` seconds. Runs from bootstrap,
+    """Delete receipt files no entry points at, once they've sat unused for `grace` seconds. Runs during maintenance,
     at most once per `every` seconds per process."""
     global _swept
     now = time.time()
@@ -96,14 +96,14 @@ def sweep(con, grace: int = GRACE, every: int = 3600) -> int:
 
 
 @router.post("/transactions/{txn_id}/receipt")
-async def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...)):
+def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...)):
     ext = EXT.get(file.content_type or "")
     if not ext:
         raise HTTPException(422, {"errors": ["Use a JPEG, PNG, WebP, HEIC or PDF."]})
     row = con.execute("SELECT receipt FROM transactions WHERE id=?", (txn_id,)).fetchone()
     if not row:
         raise HTTPException(404)
-    data = await file.read(MAX_BYTES + 1)  # no more than the cap into memory
+    data = file.file.read(MAX_BYTES + 1)  # no more than the cap into memory
     if len(data) > MAX_BYTES:
         raise HTTPException(413, {"errors": ["That file is over 12 MB."]})
     # The declared type picks the extension the file is later served as, so the bytes must agree with it.
@@ -151,14 +151,14 @@ def _art_name(con, aid: int) -> Optional[str]:
 
 
 @router.put("/accounts/{aid}/art")
-async def upload_art(aid: int, con: Con, file: UploadFile = File(...)):
+def upload_art(aid: int, con: Con, file: UploadFile = File(...)):
     """A photo or image of the account's card, shown as its card on Accounts. Kept with the receipts."""
     from .db import set_setting
     if not con.execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone():
         raise HTTPException(404)
     if file.content_type not in ART:
         raise HTTPException(422, {"errors": ["Use a JPEG, PNG, WebP or HEIC image."]})
-    data = await file.read(MAX_BYTES + 1)
+    data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, {"errors": ["That image is over 12 MB."]})
     if sniff(data) != file.content_type:

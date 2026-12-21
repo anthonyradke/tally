@@ -11,8 +11,10 @@ Each event has an `id` and a `seq`. A change to an event (a tool finishing) send
 
 Times are milliseconds from the start of the answer, not clock times, so the phone's clock never matters."""
 from __future__ import annotations
+import threading
 import time
 from datetime import date, timedelta
+from functools import wraps
 from typing import Any, Optional
 
 BASE = {"search_entries": "Searching entries", "month_summary": "Month summary", "list_categories": "Reading categories",
@@ -94,8 +96,18 @@ def label(name: str, args: Any) -> str:
     return out if len(out) <= LONGEST else out[:LONGEST - 1].rstrip(" ,·") + "…"
 
 
+def locked(method):
+    @wraps(method)
+    def guarded(self, *args, **kwargs):
+        with self.lock:
+            return method(self, *args, **kwargs)
+    return guarded
+
+
 class Work:
     def __init__(self, started: Optional[float] = None):
+        self.lock = threading.RLock()  # shared with the owning Job
+        self.on_event = None
         self.t0 = started if started is not None else time.monotonic()
         self.seq = 0
         self._events: dict[str, dict] = {}
@@ -105,6 +117,7 @@ class Work:
         self.text_open = False
         self.end: Optional[int] = None  # set when the answer finished: its length
 
+    @locked
     def ms(self) -> int:
         return self.end if self.end is not None else int((time.monotonic() - self.t0) * 1000)
 
@@ -112,18 +125,24 @@ class Work:
         self.seq += 1
         ev = {**ev, "seq": self.seq}
         self._events[ev["id"]] = ev
+        if self.on_event:
+            self.on_event(ev)
         return ev
 
+    @locked
     def since(self, after: int = 0) -> list[dict]:
         return sorted((e for e in self._events.values() if e["seq"] > after), key=lambda e: e["seq"])
 
+    @locked
     def tools(self) -> list[dict]:
         return sorted((e for e in self._events.values() if e["kind"] == "tool"), key=lambda e: e["start_ms"])
 
+    @locked
     def steps(self) -> list[dict]:
         """Tool calls and thinking, in the order they started."""
         return sorted((e for e in self._events.values() if e["kind"] in ("tool", "thinking")), key=lambda e: e["start_ms"])
 
+    @locked
     def thinking(self) -> None:
         """The model started reasoning (one row until it writes or calls a tool)."""
         if self._think is None:
@@ -136,14 +155,17 @@ class Work:
             self._emit({**self._events[self._think], "status": status, "end_ms": self.ms()})
             self._think = None
 
+    @locked
     def running(self) -> Optional[str]:
         """The tool call running now, in words without its details (the `tool` older app builds show)."""
         now = [e for e in self.tools() if e["status"] == "running"]
         return BASE.get(now[-1]["name"], "Working") if now else None
 
+    @locked
     def status(self, status: str) -> None:
         self._emit({"id": "status", "kind": "status", "status": status, "at_ms": self.ms()})
 
+    @locked
     def text(self) -> None:
         """Text is being written: a new stretch begins unless one is already open."""
         if not self.text_open:
@@ -152,6 +174,7 @@ class Work:
             self._emit({"id": f"text{self._parts}", "kind": "text", "part": self._parts, "at_ms": self.ms()})
             self._parts += 1
 
+    @locked
     def tool(self, tid: str, name: str, args: Any = None) -> None:
         """A tool call starts, or its input arrived (the label gets its details)."""
         self.text_open = False
@@ -163,22 +186,30 @@ class Work:
         elif args and old["label"] != label(name, args):
             self._emit({**old, "label": label(name, args)})
 
+    @locked
     def tool_done(self, tid: str, error: bool = False) -> None:
         old = self._events.get(tid)
         if old is not None and old["status"] == "running":
             self._emit({**old, "status": "error" if error else "done", "end_ms": self.ms()})
 
+    @locked
     def proposal(self, pid: str, title: str) -> None:
         self._emit({"id": pid, "kind": "proposal", "title": title, "at_ms": self.ms()})
 
-    def finish(self, final: str) -> None:
+    @locked
+    def finish_steps(self, final: str) -> None:
         """Tools still running when the answer ends stopped with it."""
         self._thought("done" if final == "done" else "stopped")
         for e in [e for e in self._events.values() if e["kind"] == "tool" and e["status"] == "running"]:
             self._emit({**e, "status": "error" if final == "error" else "stopped", "end_ms": self.ms()})
-        self.status(final)
         self.end = self.ms()
 
+    @locked
+    def finish(self, final: str) -> None:
+        self.finish_steps(final)
+        self.status(final)
+
+    @locked
     def record(self) -> dict:
         """What is kept with the stored answer: its steps (tool calls, and thinking as name "thinking") and how
         long it took."""

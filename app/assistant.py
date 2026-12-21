@@ -4,7 +4,7 @@ config folder, below); Tally never reads or handles that sign-in itself. The mod
 tools are the read-only ledger tools of assistant_mcp.py. Changes it suggests come back as proposals the app shows
 as cards (assistant_store.py).
 
-The app can't read a streamed body, so a question is a job: POST starts it, GET polls the text so far and the work
+A question is a job: POST starts it, GET streams or polls the text so far and the work
 log of what it's doing (assistant_events.py, read from the stream by assistant_stream.py), only what changed since
 the last poll. One job runs at a time. A job stops when it runs past TIMEOUT or when nobody has polled it for IDLE
 seconds (the app was closed).
@@ -12,9 +12,10 @@ seconds (the app was closed).
 Settings (environment): TALLY_ASSISTANT_BIN (the CLI, default ~/.local/bin/claude), TALLY_ASSISTANT_MODEL,
 TALLY_ASSISTANT_EFFORT (low/medium/high/xhigh/max), TALLY_ASSISTANT_TIMEOUT (seconds)."""
 from __future__ import annotations
+import asyncio
+import contextlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -27,7 +28,7 @@ from datetime import date
 from pathlib import Path
 from typing import Callable, Optional
 
-from .assistant_events import Work
+from .assistant_events import Work, locked
 from .assistant_mcp import NAME, TOOLS
 from .assistant_stream import SIGNED_OUT, feed
 
@@ -105,18 +106,14 @@ def child_env() -> dict[str, str]:
 
 
 def workdir() -> str:
-    """An empty folder to run in. Always the same path: the CLI files a session under its working folder, and
-    --resume only finds it from there."""
-    d = os.path.join(tempfile.gettempdir(), "tally-assistant")
-    shutil.rmtree(d, ignore_errors=True)
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    return d
+    """Parent for private per-job directories. Session loss falls back to the stored transcript."""
+    return str(Path(os.environ.get("TALLY_DB", "data/tally.db")).resolve().parent)
 
 
 def spawn(args: list[str], env: dict, cwd: str) -> subprocess.Popen:
     """Starts the CLI (tests replace this with a recorded transcript)."""
     return subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
-                            cwd=cwd, text=True, bufsize=1, start_new_session=True)
+                            cwd=cwd, text=True, errors="replace", bufsize=1, start_new_session=os.name == "posix")
 
 
 @dataclass
@@ -140,18 +137,84 @@ class Job:
     _texts: set = field(default_factory=set)  # (message id, text) already taken, so a repeated block isn't doubled
     _result: str = ""
 
+    _stream: list[tuple[str, dict]] = field(default_factory=list)
+    _last_text: str = ""
+    _listeners: set = field(default_factory=set)
+    worker: Optional[threading.Thread] = None
+
+    @property
+    def lock(self):
+        return self.work.lock
+
+    @locked
     def text(self) -> str:
         return "\n\n".join(p for p in [*self.parts, self.partial] if p.strip()).strip()
 
     def __post_init__(self) -> None:
         self.work.t0 = self.started
+        self.work.on_event = self._work_event
         self.work.status("running")
 
+    def _publish(self, kind: str, data: dict) -> None:
+        # Append-only journal, unlike polling's latest version of each work row.
+        self._stream.append((kind, data))
+        for loop, wake in self._listeners:
+            with contextlib.suppress(RuntimeError):  # a disconnected subscriber's loop closed
+                loop.call_soon_threadsafe(wake.set)
+
+    def _work_event(self, event: dict) -> None:
+        if event["kind"] == "proposal":
+            self._publish("proposal", self.proposals[-1])
+        elif event["kind"] == "status" and event["status"] != "running":
+            self._publish("error" if self.status == "error" else "done",
+                          {"status": self.status, "message_id": self.message_id, "error": self.error, "text": self.text()})
+        else:
+            self._publish("work", event)
+
+    @locked
+    def publish_text(self) -> None:
+        text = self.text()
+        if text != self._last_text:
+            # Normally only a delta. The CLI can replace a draft with different final wording.
+            data = {"delta": text[len(self._last_text):]} if text.startswith(self._last_text) else {"replace": text}
+            self._last_text = text
+            # Polling always contains the full text. Count deltas so its cursor also works for SSE.
+            self.work.seq += 1
+            self._publish("text", data)
+
+    async def stream(self, after: int):
+        listener = (asyncio.get_running_loop(), asyncio.Event())
+        _, wake = listener
+        with self.lock:
+            self._listeners.add(listener)
+        try:
+            while True:
+                with self.lock:
+                    self.seen = time.monotonic()
+                    batch = self._stream[after:]
+                    finished = self.status != "running"
+                    wake.clear()
+                for kind, data in batch:
+                    after += 1
+                    yield f"id: {after}\nevent: {kind}\ndata: {json.dumps(data)}\n\n"
+                if finished:
+                    break
+                try:
+                    await asyncio.wait_for(wake.wait(), timeout=min(IDLE / 3, 10))
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+        finally:
+            with self.lock:
+                self._listeners.discard(listener)
+
+    @locked
     def view(self, after: int = 0) -> dict:
-        """The answer so far. `events` holds only those changed after `after` (the app's last `seq`)."""
+        """The answer so far. Work rows and cards are replaced, never mutated after publication."""
+        self.seen = time.monotonic()
         return {"id": self.id, "conversation_id": self.conversation_id, "status": self.status, "text": self.text(),
-                "tool": self.work.running(), "proposals": self.proposals, "error": self.error, "message_id": self.message_id,
-                "events": self.work.since(after), "seq": self.work.seq, "elapsed_ms": self.work.ms()}
+                "tool": self.work.running(), "proposals": list(self.proposals), "error": self.error,
+                "message_id": self.message_id, "events": self.work.since(after), "seq": self.work.seq,
+                "elapsed_ms": self.work.ms()}
 
 
 # ---------- running ----------
@@ -162,111 +225,187 @@ finish: Callable[[Job, str], None] = lambda job, final: None  # set by api_assis
 
 
 def busy() -> Optional[Job]:
-    return _current if _current is not None and _current.status == "running" else None
+    with _lock:
+        return _current
 
 
 def get(job_id: str) -> Optional[Job]:
-    job = _jobs.get(job_id)
+    with _lock:
+        job = _jobs.get(job_id)
     if job is not None:
-        job.seen = time.monotonic()
+        with job.lock:
+            job.seen = time.monotonic()
     return job
 
 
-def start(conversation_id: str, prompt: str, session: Optional[str], fallback: str = "") -> Optional[Job]:
-    """Starts a job, or returns None when one is already running. `fallback` is the prompt with the conversation
-    so far, used when the CLI no longer has `session` (its config folder was reset)."""
+def start(conversation_id: str, prompt: str, session: Optional[str], fallback: str = "",
+          commit: Callable[[], None] = lambda: None) -> Optional[Job]:
+    """Claim the slot before committing the question. A refused chat rolls back with its request."""
     global _current
     with _lock:
-        if busy():
+        if _current is not None:
             return None
         job = Job(conversation_id)
         _current = job
-        _jobs[job.id] = job
-        for k in [k for k, j in _jobs.items() if j.status != "running" and time.monotonic() - j.seen > 600]:
-            del _jobs[k]
-    threading.Thread(target=_run, args=(job, prompt, session, fallback), daemon=True).start()
+        try:
+            commit()
+            for key, old in list(_jobs.items()):
+                with old.lock:
+                    if time.monotonic() - old.seen > 600 or len(_jobs) >= 64:
+                        del _jobs[key]
+            _jobs[job.id] = job
+            job.worker = threading.Thread(target=_run, args=(job, prompt, session, fallback), daemon=True)
+            job.worker.start()
+        except BaseException:
+            _current = None
+            _jobs.pop(job.id, None)
+            raise
     return job
 
 
 def cancel(job: Job) -> None:
-    job.stop = True
+    with job.lock:
+        job.stop = True
+
+
+def shutdown() -> None:
+    job = busy()
+    if job:
+        cancel(job)
+        if job.worker:
+            job.worker.join(timeout=5)
 
 
 def _kill(proc) -> None:
-    """The CLI and the tool server it started (its own process group, start_new_session)."""
+    """Give the CLI and its tool server two seconds to exit before forcing the group down."""
+    group = os.name == "posix" and isinstance(proc, subprocess.Popen)
     try:
-        if isinstance(proc, subprocess.Popen):
+        if group:
+            os.killpg(proc.pid, signal.SIGTERM)
+        elif hasattr(proc, "terminate"):
+            proc.terminate()
+        else:
+            proc.kill()
+            return
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            if proc.poll() is not None:
+                if not group:
+                    return
+                os.killpg(proc.pid, 0)  # children may still own the pipes
+            time.sleep(0.05)
+        if group:
             os.killpg(proc.pid, signal.SIGKILL)
         else:
             proc.kill()
     except OSError:
-        pass
+        pass  # already gone
 
 
-def _watch(job: Job, proc) -> None:
+def _watch(job: Job, proc, finished: threading.Event) -> None:
     limit = timeout()
-    while proc.poll() is None:
-        now = time.monotonic()
-        if job.stop or now - job.seen > IDLE or now - job.started > limit:
+    while not finished.wait(0.1):
+        if os.name == "posix" and isinstance(proc, subprocess.Popen) and proc.poll() is not None:
+            _kill(proc)  # a child may still own stdout or stderr
+            return
+        with job.lock:
+            now = time.monotonic()
+            if not (job.stop or now - job.seen > IDLE or now - job.started > limit):
+                continue
             job.timed_out = now - job.started > limit
             job.stop = True
-            _kill(proc)
-            return
-        time.sleep(0.25)
+        _kill(proc)
+        return
 
 
-def _once(job: Job, prompt: str, session: Optional[str]) -> tuple[int, str]:
-    proc = spawn(argv(session), child_env(), workdir())
-    threading.Thread(target=_watch, args=(job, proc), daemon=True).start()
+def _once(job: Job, prompt: str, session: Optional[str], cwd: str) -> tuple[int, str]:
+    proc = spawn(argv(session), child_env(), cwd)
+    finished = threading.Event()
+    err = ""
+
+    def drain():
+        nonlocal err
+        if proc.stderr:
+            for chunk in iter(lambda: proc.stderr.read(8192), ""):
+                err = (err + chunk)[-65536:]
+
+    reader = threading.Thread(target=drain, name="ask-stderr", daemon=True)
+    watcher = threading.Thread(target=_watch, name="ask-watch", args=(job, proc, finished), daemon=True)
+    out = proc.stdout
     try:
-        proc.stdin.write(prompt)
-        proc.stdin.close()
-    except (BrokenPipeError, OSError):
-        pass
-    for line in proc.stdout:
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(ev, dict):
-            feed(job, ev)
-    rc = proc.wait()
-    err = proc.stderr.read() if proc.stderr else ""
-    return rc, err or ""
+        reader.start()
+        watcher.start()
+        with contextlib.suppress(OSError):
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        for line in out:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                feed(job, ev)
+        rc = proc.wait()
+        reader.join()
+        return rc, err
+    finally:
+        finished.set()
+        if watcher.ident is not None:
+            watcher.join()
+        if proc.poll() is None or (os.name == "posix" and isinstance(proc, subprocess.Popen)):
+            # A tool server can outlive the CLI, even after a successful answer.
+            _kill(proc)
+            proc.wait()
+        if reader.ident is not None:
+            reader.join(timeout=2)
+        for pipe in (proc.stdin, out, proc.stderr):
+            if pipe is not None:
+                with contextlib.suppress(OSError):
+                    pipe.close()
 
 
 def _run(job: Job, prompt: str, session: Optional[str], fallback: str) -> None:
-    """Runs the job to the end, stores the answer (finish), and only then marks it finished, so a poll that sees it
-    finished finds the stored message too."""
     global _current
     final = "error"
     try:
-        rc, err = _once(job, prompt, session)
-        lost = session and not job.text() and "no conversation found" in f"{job.error or ''} {err}".lower()
-        if lost and not job.stop:  # the CLI lost the session: start a new one with the conversation so far
-            job.error, job.session = None, None
-            rc, err = _once(job, fallback or prompt, None)
-        if job.stop:
-            final = "stopped"
-            job.error = "Ask took too long and stopped." if job.timed_out else None
-        elif job.error or (rc != 0 and not job.text()):
-            low = f"{job.error or ''} {err}".lower()
-            job.signed_out = job.signed_out or any(s in low for s in SIGNED_OUT)
-            job.error = "Ask isn't signed in on the server." if job.signed_out else "Ask couldn't answer. Try again."
-        else:
-            final = "done"
-            if not job.text() and job._result:
-                job.parts.append(job._result.strip())
-    except Exception:  # the CLI missing since the check, a pipe error: say so instead of spinning forever
-        job.error = "Ask couldn't start on the server."
+        with tempfile.TemporaryDirectory(prefix="ask-", dir=workdir()) as cwd:
+            rc, err = _once(job, prompt, session, cwd)
+            with job.lock:
+                lost = session and not job.stop and not job.text() and "no conversation found" in (
+                    f"{job.error or ''} {err}".lower())
+                if lost:
+                    job.error, job.session = None, None
+            if lost:
+                rc, err = _once(job, fallback or prompt, None, cwd)
+        with job.lock:
+            if job.stop:
+                final = "stopped"
+                job.error = "Ask took too long and stopped." if job.timed_out else None
+            elif job.error or (rc != 0 and not job.text()):
+                low = f"{job.error or ''} {err}".lower()
+                job.signed_out = job.signed_out or any(s in low for s in SIGNED_OUT)
+                job.error = "Ask isn't signed in on the server." if job.signed_out else "Ask couldn't answer. Try again."
+            else:
+                final = "done"
+                if not job.parts and (job._result or job.partial):
+                    job.parts.append((job._result or job.partial).strip())
+    except Exception:
+        with job.lock:
+            job.error = "Ask couldn't start on the server."
     finally:
-        if final != "stopped":
-            job.partial = ""
-        job.work.finish(final)
+        with job.lock:
+            if final != "stopped":
+                job.partial = ""
+            job.publish_text()
+            job.work.finish_steps(final)
         try:
             finish(job, final)
-        finally:
+        except Exception:
+            final = "error"
+            with job.lock:
+                job.error = "Ask couldn't save this answer."
+        with _lock, job.lock:
             job.status = final
-            with _lock:
-                if _current is job:
-                    _current = None
+            job.work.status(final)
+            if _current is job:
+                _current = None

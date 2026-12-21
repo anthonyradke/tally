@@ -348,8 +348,8 @@ def test_a_typed_month_end_balance_stops_the_anchor(client, fake, monkeypatch):
     assert aug["balances"][str(ira["id"])] == 200000
 
 
-def test_a_loan_with_interest_lands_on_the_banks_balance_in_one_sync(client, fake, monkeypatch):
-    from app import db
+def test_a_loan_with_interest_can_be_explicitly_reconciled(client, fake, monkeypatch):
+    from app import db, service
     freeze(monkeypatch, date(2026, 9, 30))
     fake.accounts.append({"account_id": "acc-loan", "name": "Car Loan", "mask": "4444", "type": "loan",
                           "subtype": "auto", "balances": {"current": 8000.0}})
@@ -361,6 +361,10 @@ def test_a_loan_with_interest_lands_on_the_banks_balance_in_one_sync(client, fak
     con.execute("UPDATE accounts SET loan_rate=0.12 WHERE id=?", (loan["id"],))
     con.commit()
     client.post("/api/bank/sync")
+    assert _account(client, "loan")["start_balance"] == loan["start_balance"]
+    b = bank.connect()
+    assert bank.anchor(b, con, service.load(con)) == 1
+    b.close()
     sep = next(m for m in client.get("/api/bootstrap").json()["months"] if m["month"] == "2026-09-01")
     assert sep["balances"][str(loan["id"])] == 800000
     start = _account(client, "loan")["start_balance"]

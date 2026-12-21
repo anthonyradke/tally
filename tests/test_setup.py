@@ -64,7 +64,7 @@ def test_setup_builds_the_ledger_from_the_banks(fresh):
     assert sorted(x["what"] for x in recent) == ["Acme", "Credit Card Payment", "Shell"]
 
 
-def test_adding_the_rest_keeps_the_bank_balance(fresh, fake):
+def test_adding_the_rest_keeps_the_opening_balance(fresh, fake):
     accts = fresh.get("/api/setup").json()["items"][0]["accounts"]
     fresh.post("/api/setup", json={"history": "all", "accounts": [{"id": a["id"]} for a in accts]})
     odd = fresh.get("/api/bank/inbox").json()[0]
@@ -72,14 +72,14 @@ def test_adding_the_rest_keeps_the_bank_balance(fresh, fake):
     assert fresh.post(f"/api/bank/inbox/{odd['id']}/accept", json={"category_id": other}).status_code == 201
     b = fresh.get("/api/bootstrap").json()
     card = next(a["id"] for a in b["accounts"] if a["kind"] == "card")
-    assert b["months"][-1]["balances"][str(card)] == 5000
-    # A later sync brings a new charge Plaid is sure of: added by itself, balance follows the bank.
+    assert b["months"][-1]["balances"][str(card)] == 6200
+    # A later sync brings a new charge Plaid is sure of: added by itself, the existing difference remains visible.
     fake.accounts[1]["balances"]["current"] = 75.0
     fake.push(added=[prow("more", "acc-card", 25.00, "2026-09-29", "SHELL OIL 5544", "Shell", "TRANSPORTATION_GAS",
                           "VERY_HIGH")])
     assert fresh.post("/api/bank/sync").json()["added"] == 1
     b = fresh.get("/api/bootstrap").json()
-    assert b["months"][-1]["balances"][str(card)] == 7500
+    assert b["months"][-1]["balances"][str(card)] == 8700
 
 
 def test_this_month_only(fresh):
@@ -157,7 +157,7 @@ def test_history_arriving_later_comes_in(fresh, fake):
     assert fresh.get("/api/bootstrap").json()["start"] == "2026-06-01"
     assert "SQ *ELSE 1" in [b["raw"] for b in fresh.get("/api/bank/inbox").json()]
     card = next(a["id"] for a in fresh.get("/api/bootstrap").json()["accounts"] if a["kind"] == "card")
-    assert fresh.get("/api/bootstrap").json()["months"][-1]["balances"][str(card)] == 5000  # still the bank's
+    assert fresh.get("/api/bootstrap").json()["months"][-1]["balances"][str(card)] == 8000  # older charge is now in the ledger
 
 
 def test_accept_many_skips_what_cannot_be_whole(fresh):

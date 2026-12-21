@@ -31,6 +31,12 @@ def _card(job, b: dict) -> None:
 
 
 def feed(job, ev: dict) -> None:
+    with job.lock:
+        _feed(job, ev)
+        job.publish_text()
+
+
+def _feed(job, ev: dict) -> None:
     """Takes one stream-json event from the CLI into the job: text as it's written, each tool call as it starts and
     ends (with its input once known), and the proposals propose_change returned."""
     kind = ev.get("type")

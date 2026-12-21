@@ -43,8 +43,8 @@ def test_color_route(client, monkeypatch):
     monkeypatch.setenv("LOGO_DEV_KEY", "pk_test")
     img = png(12, 12, lambda x, y: (0, 160, 90, 255))
     monkeypatch.setattr(logos, "_get", lambda url: img if "costco.com" in url else None)
-    assert client.get("/api/logo/color", params={"name": "Costco"}).json() == {"color": "#00A05A"}
-    assert client.get("/api/logo/color", params={"name": "Zzq Nowhere"}).json() == {"color": None}
+    assert client.get("/api/logo/color", params={"name": "Costco"}).json() == {"color": "#00A05A", "wash": True}
+    assert client.get("/api/logo/color", params={"name": "Zzq Nowhere"}).json() == {"color": None, "wash": False}
 
 
 def test_card_art(client, world):

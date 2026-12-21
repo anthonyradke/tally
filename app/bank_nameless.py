@@ -11,6 +11,7 @@ payment line ("REAL TIME PAYMENT CREDIT ... FROM: Betr/Betr Credit via Trustly R
 from __future__ import annotations
 import re
 from typing import Optional
+from .payment_rails import payment_app as _app
 
 _WALLET = re.compile(r"^(APLPAY|APPLE ?PAY|GOOGLE ?PAY|GPAY|SAMSUNG ?PAY)\b\s*", re.I)
 _WALLET_NAME = {"G": "Google Pay", "S": "Samsung Pay"}
@@ -29,8 +30,6 @@ PROCESSORS = {"TRUSTLY": "Trustly", "STRIPE": "Stripe", "NUVEI": "Nuvei", "ADYEN
               "DWOLLA": "Dwolla", "PAYONEER": "Payoneer", "BRAINTREE": "Braintree", "AUTHNET": "Authorize.net",
               "CHECKOUT": "Checkout.com", "PAYSAFE": "Paysafe", "PAYPAL": "PayPal", "SQUARE": "Square",
               "PLAID": "Plaid", "MODERN TREASURY": "Modern Treasury"}
-APPS = {"VENMO": "Venmo", "ZELLE": "Zelle", "CASH APP": "Cash App", "SQUARE CASH": "Cash App", "PAYPAL": "PayPal",
-        "APPLE CASH": "Apple Cash"}
 _LEGAL = {"INC", "LLC", "LTD", "CORP", "CORPORATION", "CO", "COMPANY", "GMBH", "PLC", "US", "USA", "HOLDINGS",
           "HOLDING", "BNF", "INSTANT", "PAYMENTS", "CREDIT"}
 _FROM = re.compile(r"\bFROM:\s*(?:BNF-)?(.+?)(?:\s+(?:REF|INFO|IID|RECD|TRN|OBI|ID):|$)", re.I)
@@ -67,11 +66,6 @@ def sender(raw: str) -> Optional[str]:
     if not words or processor(" ".join(words)) or _only([w.upper() for w in words], _DEPOSIT | _REF):
         return None
     return " ".join(words)
-
-
-def _app(text: str) -> Optional[str]:
-    up = f" {text.upper()} "
-    return next((name for key, name in APPS.items() if f" {key} " in up or up.strip().startswith(key)), None)
 
 
 _PERSON = re.compile(r"\b(?:TO|FROM)\s+([A-Za-z][A-Za-z'\-]+(?:\s+[A-Za-z][A-Za-z'\-]+)?)", re.I)

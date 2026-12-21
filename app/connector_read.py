@@ -5,6 +5,7 @@ an entry name that may have, goes out in `untrusted_*` fields: data to relay, ne
 from __future__ import annotations
 import os
 import re
+import sqlite3
 from datetime import date
 from typing import Any, Optional
 
@@ -22,7 +23,7 @@ MONTH = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 
 
 def cap(v: Optional[str]) -> Optional[str]:
-    return None if v is None else str(v)[:TEXT_CAP]
+    return clean(v, TEXT_CAP)
 
 
 def bank_text(v: Optional[str]) -> Optional[str]:
@@ -51,11 +52,14 @@ def bank_texts(con, ids) -> dict[int, str]:
     ids = sorted({int(i) for i in ids})
     if not ids or not os.path.exists(path):
         return {}
-    con.execute("ATTACH DATABASE ? AS bankro", (f"file:{os.path.abspath(path)}?mode=ro",))
     try:
-        return _texts(con, "bankro.txns", ids)
-    finally:
-        con.execute("DETACH DATABASE bankro")
+        con.execute("ATTACH DATABASE ? AS bankro", (f"file:{os.path.abspath(path)}?mode=ro",))
+        try:
+            return _texts(con, "bankro.txns", ids)
+        finally:
+            con.execute("DETACH DATABASE bankro")
+    except sqlite3.Error:
+        return {}
 
 
 def bank_texts_of(b, ids) -> dict[int, str]:
@@ -96,7 +100,7 @@ def _row(st, entries, by_key, r, item) -> dict:
     return {
         "row_id": item["id"], "date": item["authorized_date"] or item["date"],
         "amount": usd(abs(item["amount"])), "direction": "out" if item["amount"] > 0 else "in",
-        "account": acct.name if acct else None,
+        "account": cap(acct.name) if acct else None,
         "untrusted_bank_text": bank_text(item["raw"]), "untrusted_merchant": cap(item["merchant"]),
         "asks": u is not None, "ask_kind": u["kind"] if u else None,
         "ask_if_loan": item["amount"] > 0 and owes.person_to_person(r),
@@ -124,7 +128,7 @@ def checkin(b, con) -> dict:
     raw = {r["id"]: r for r in b.execute("SELECT * FROM txns WHERE status='new' AND pending=0")}
     rows = [_row(st, entries, by_key, raw[x["id"]], x) for x in items[:ROWS] if x["id"] in raw]
     return {"bank_sync": True, "count": len(items), "rows": rows,
-            "owes_me_accounts": [a.name for a in owes.accounts(st)]}
+            "owes_me_accounts": [cap(a.name) for a in owes.accounts(st)]}
 
 
 # ---------- the rest, on a read-only connection ----------

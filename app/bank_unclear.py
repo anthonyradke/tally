@@ -23,11 +23,10 @@ from . import names
 from .bank_moves import SURE_PFC
 from .bank_nameless import NEUTRAL, nameless, neutral
 from .bank_names import WHY, WORDS, _title, clean, keys, name_for, tidy, towns, vocabulary, weak
+from .payment_rails import PERSON_RAILS, RAILS
 
-_RAILS = (("Venmo", re.compile(r"\bVENMO\b")), ("Zelle", re.compile(r"\bZELLE\b")),
-          ("Cash App", re.compile(r"\bCASH ?APP\b|\bSQUARE CASH\b|\bSQC\*")),
-          ("PayPal", re.compile(r"\bPAYPAL\b|^PP\*")), ("ATM", re.compile(r"\bATM\b")),
-          ("Check", re.compile(r"^(CHECK|CHK|DRAFT)\b|\bCHECK ?#? ?\d{2,}")))
+_RAILS = RAILS + (("ATM", re.compile(r"\bATM\b")),
+                  ("Check", re.compile(r"^(CHECK|CHK|DRAFT)\b|\bCHECK ?#? ?\d{2,}")))
 _PERSON = re.compile(r"\b(TO|FROM)\s+([A-Za-z][A-Za-z'\-]+(?:\s+[A-Za-z][A-Za-z'\-]+)?)", re.I)
 _NOT_PEOPLE = {"CHK", "CHECKING", "SAVINGS", "SAV", "ACCOUNT", "BANK", "CARD", "THE", "YOUR", "MY"}
 CATCH_ALL = ("other", "other income", "misc", "miscellaneous", "uncategorized", "general")
@@ -72,7 +71,7 @@ def rail(r) -> Optional[str]:
 
 def person(r, via: str) -> Optional[str]:
     """"Zelle to Pat Lee" from "Zelle payment to PAT LEE 4400", for Zelle, Venmo and Cash App."""
-    if via not in ("Zelle", "Venmo", "Cash App"):
+    if via not in PERSON_RAILS or via == "PayPal":
         return None
     m = _PERSON.search(r["raw"] or "")
     if not m or m.group(2).split()[0].upper() in _NOT_PEOPLE:

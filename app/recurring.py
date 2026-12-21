@@ -38,9 +38,13 @@ def _due(r, today: date) -> bool:
     return date.fromisoformat(r["next_date"]) <= today + timedelta(days=r["horizon_days"])
 
 
+def due(con: sqlite3.Connection, today: date) -> bool:
+    return any(_due(r, today) for r in con.execute("SELECT next_date, horizon_days FROM recurring WHERE active=1"))
+
+
 def generate(con: sqlite3.Connection, today: date) -> int:
     """Returns the number of rows inserted."""
-    if not any(_due(r, today) for r in con.execute("SELECT next_date, horizon_days FROM recurring WHERE active=1")):
+    if not due(con, today):
         return 0
     # Re-read under a write lock: two devices opening the app together must not both post the same dates.
     con.execute("BEGIN IMMEDIATE")

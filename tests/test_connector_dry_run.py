@@ -61,10 +61,7 @@ def test_dry_run_does_not_count_as_an_answer(cx, rows):
 def test_dry_run_counts_toward_the_request_limit(cx, rows, monkeypatch):
     from app import connector_log
     monkeypatch.setattr(connector_log, "REQUESTS_PER_HOUR", 2)
-    con = db.connect()
-    con.execute("DELETE FROM connector_hits")
-    con.commit()
-    con.close()
+    connector_log._hits.clear()
     url = f"/api/connector/checkin/{rows['saloon']}/answer"
     assert cx.post(url, json={**SAME, "dry_run": True}).status_code == 200
     assert cx.post(url, json={**SAME, "dry_run": True}).status_code == 200

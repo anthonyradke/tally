@@ -3,7 +3,8 @@ only, categories that fit the row's direction, answers and undos that land whole
 `bearer`, and an access log without query strings. All data is made up."""
 from __future__ import annotations
 import logging
-from datetime import datetime, timedelta, timezone
+from collections import deque
+import time
 import pytest
 from fastapi.testclient import TestClient
 from app import connector_log, db
@@ -31,12 +32,10 @@ def test_search_never_matches_notes_or_tags(cx, client, rows, world):
 
 # ---------- the hourly request limit ----------
 
-def test_requests_are_limited_per_hour_and_answers_count(cx, rows):
+def test_requests_are_limited_per_hour_and_answers_count(cx, rows, monkeypatch):
     con = db.connect()
-    now = datetime.now(timezone.utc)
-    con.executemany("INSERT INTO connector_hits(at) VALUES(?)",
-                    [((now - timedelta(minutes=30)).isoformat(timespec="seconds"),)] * (connector_log.REQUESTS_PER_HOUR - 1))
-    con.commit()
+    now = time.monotonic()
+    monkeypatch.setattr(connector_log, "_hits", deque([now - 1800] * (connector_log.REQUESTS_PER_HOUR - 1)))
     assert cx.get("/api/connector/categories").status_code == 200  # the 600th
     for r in (cx.get("/api/connector/categories"), cx.get("/api/connector/recurring"), cx.get("/api/connector/owed"),
               cx.post("/api/connector/search", json={}), cx.get("/api/connector/checkin"),
@@ -44,19 +43,20 @@ def test_requests_are_limited_per_hour_and_answers_count(cx, rows):
               cx.post("/api/connector/undo", json={})):
         assert r.status_code == 429, r.url
         assert 1700 <= int(r.headers["retry-after"]) <= 1802  # until the oldest is an hour old
-    assert con.execute("SELECT COUNT(*) FROM connector_hits").fetchone()[0] == connector_log.REQUESTS_PER_HOUR
-    # An hour on, they drop out.
-    con.execute("UPDATE connector_hits SET at=?", ((now - timedelta(hours=2)).isoformat(timespec="seconds"),))
-    con.commit()
+    assert len(connector_log._hits) == connector_log.REQUESTS_PER_HOUR
+    assert con.execute("SELECT COUNT(*) FROM connector_hits").fetchone()[0] == 0
+    monkeypatch.setattr(connector_log, "_hits", deque([now - 7200] * connector_log.REQUESTS_PER_HOUR))
     con.close()
     assert cx.get("/api/connector/categories").status_code == 200
 
 
 def test_refused_requests_are_not_counted(cx, client, rows, monkeypatch):
+    before = len(connector_log._hits)
     bad = TestClient(cx.app, raise_server_exceptions=False, client=("127.0.0.1", 50000),
                      base_url="http://127.0.0.1:8000")
     for _ in range(3):
         assert bad.get("/api/connector/categories", headers={"Authorization": "Bearer " + "d" * 40}).status_code == 401
+    assert len(connector_log._hits) == before
     con = db.connect()
     assert con.execute("SELECT COUNT(*) FROM connector_hits").fetchone()[0] == 0
     con.close()

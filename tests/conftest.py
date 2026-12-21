@@ -20,7 +20,8 @@ os.environ.pop("LOGO_DEV_KEY", None)  # no test reaches logo.dev
 @pytest.fixture(autouse=True)
 def _own_folders(tmp_path, monkeypatch):
     """Every test, including ones with their own client fixture, gets its own receipts folder and database."""
-    from app import api_files
+    from app import api_files, connector_log
+    connector_log._hits.clear()
     monkeypatch.setenv("TALLY_DB", str(tmp_path / "t.db"))
     monkeypatch.setenv("TALLY_RECEIPTS", str(tmp_path / "receipts"))
     monkeypatch.setenv("TALLY_BANK_DB", str(tmp_path / "bank.db"))
