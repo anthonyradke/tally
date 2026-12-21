@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>NSFaceIDUsageDescription</key><string>Unlock Tally to see your finances.</string>
+<key>TallyServer</key><string>$(TALLY_SERVER)</string>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+<key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array><string>tally</string></array></dict></array>
+</dict></plist>

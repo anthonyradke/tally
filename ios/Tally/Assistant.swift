@@ -1,0 +1,154 @@
+import Foundation
+
+struct SSE {
+  struct Event {
+    let type: String
+    let data: Data
+    let id: String
+  }
+  private var buffer = Data()
+  private var type = "message"
+  private var id = ""
+  private var payload: [String] = []
+  mutating func feed(_ byte: UInt8) -> Event? {
+    if byte != 10 {
+      if byte != 13 { buffer.append(byte) }
+      return nil
+    }
+    let line = String(decoding: buffer, as: UTF8.self)
+    buffer.removeAll(keepingCapacity: true)
+    if line.isEmpty {
+      defer {
+        payload = []
+        type = "message"
+      }
+      return payload.isEmpty
+        ? nil : Event(type: type, data: Data(payload.joined(separator: "\n").utf8), id: id)
+    }
+    let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+    guard parts.count == 2 else { return nil }
+    let value = String(parts[1].dropFirst(parts[1].first == " " ? 1 : 0))
+    switch parts[0] {
+    case "data": payload.append(value)
+    case "event": type = value
+    case "id": id = value
+    default: break
+    }
+    return nil
+  }
+}
+struct Citation: Decodable {
+  var id: Int?
+  let what: String
+  let amount: Decimal
+  var date, category: String?
+  var cents: Int { NSDecimalNumber(decimal: amount * 100).intValue }
+}
+struct Proposal: Decodable, Identifiable {
+  var id, kind, title, summary, state: String
+  var detail: String?
+  var entries: [Citation]?
+}
+struct Step: Decodable {
+  var id, kind, label, status: String?
+  var seq: Int?
+}
+struct Log: Decodable {
+  var tools: [Step]
+  var duration_ms: Int
+}
+struct Message: Decodable, Identifiable {
+  let id: Int
+  let role, text: String
+  var error: String?
+  var work: Log?
+  var cited: [Citation]?
+  var proposals: [Proposal]
+}
+struct Job: Decodable, Identifiable {
+  let id: String
+  var text, status: String
+  var proposals: [Proposal]
+  var events: [Step]?
+  var seq, elapsed_ms: Int?
+  var error: String?
+  mutating func merge(_ updates: [Step]) {
+    var rows = events ?? []
+    for update in updates {
+      if let i = rows.firstIndex(where: { $0.id == update.id }) {
+        rows[i] = update
+      } else {
+        rows.append(update)
+      }
+    }
+    events = rows
+  }
+  mutating func apply(_ e: SSE.Event) throws {
+    struct Delta: Decodable { var delta, replace, text, status, error: String? }
+    let decoder = JSONDecoder()
+    switch e.type {
+    case "text":
+      let d = try decoder.decode(Delta.self, from: e.data)
+      text = d.replace ?? (text + (d.delta ?? ""))
+    case "work": merge([try decoder.decode(Step.self, from: e.data)])
+    case "proposal":
+      let card = try decoder.decode(Proposal.self, from: e.data)
+      proposals.removeAll { $0.id == card.id }
+      proposals.append(card)
+    case "error", "done":
+      let d = try decoder.decode(Delta.self, from: e.data)
+      text = d.text ?? text
+      status = d.status ?? e.type
+      error = d.error
+    default: break
+    }
+  }
+}
+struct ThreadInfo: Decodable, Identifiable { let id, title, preview: String }
+struct Conversation: Decodable {
+  let messages: [Message]
+  var job: Job?
+}
+struct Started: Decodable {
+  let job: Job
+  let conversation_id: String
+  let message: Message
+}
+extension Client {
+  func follow(_ initial: Job, update: @MainActor @Sendable (Job) -> Void) async throws {
+    let path = "assistant/jobs/" + initial.id
+    var job = initial
+    do {
+      var r = try request(path + "/stream")
+      r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+      let (bytes, response) = try await Self.session.bytes(for: r)
+      if (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType == "text/event-stream"
+      {
+        var parser = SSE()
+        // The stream replays the journal from its beginning, including on reopen.
+        job.text = ""
+        job.events = []
+        job.proposals = []
+        for try await byte in bytes {
+          if let event = parser.feed(byte) {
+            try job.apply(event)
+            await update(job)
+            if job.status != "running" { return }
+          }
+        }
+      }
+    } catch { try Task.checkCancellation() }
+    var after = 0
+    while job.status == "running" {
+      try Task.checkCancellation()
+      var next = try await get(path, Job.self, query: ["after": String(after)])
+      let changes = next.events ?? []
+      next.events = after == 0 ? [] : job.events
+      next.merge(changes)
+      after = next.seq ?? 0
+      job = next
+      await update(next)
+      if job.status == "running" { try await Task.sleep(for: .milliseconds(300)) }
+    }
+  }
+}

@@ -1,0 +1,291 @@
+import SwiftUI
+
+enum ConcentricRadius {
+  static func inner(
+    _ radius: CGFloat, padding: CGFloat, border: CGFloat = 0, natural: CGFloat? = nil
+  ) -> CGFloat {
+    guard radius > 0 else { return 0 }
+    let inset = max(0, padding + border)
+    let t = min(1, max(0, (inset / radius - 0.5) * 2))
+    let r = max(radius / 2, radius - inset)
+    return r + ((natural ?? radius) - r) * t * t * (3 - 2 * t)
+  }
+}
+extension Color {
+  init(rgb: Int) {
+    self.init(
+      red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255,
+      blue: Double(rgb & 255) / 255)
+  }
+  static func adaptive(_ light: Int, _ dark: Int) -> Color {
+    Color(
+      uiColor: UIColor { trait in
+        UIColor(Color(rgb: trait.userInterfaceStyle == .dark ? dark : light))
+      })
+  }
+  static let canvas = adaptive(0xF6F7F9, 0x0B0D10)
+  static let surface = adaptive(0xFFFFFF, 0x14181E)
+  static let elevated = adaptive(0xE9EDF2, 0x1C222A)
+  static let popover = adaptive(0xFFFFFF, 0x252C36)
+  static let hairline = adaptive(0, 0xFFFFFF).opacity(0.08)
+  static let muted = adaptive(0x596271, 0xA6AFBE)
+  static let gain = adaptive(0x087960, 0x62DBB2)
+  static let ocean = adaptive(0x205CBE, 0x86B7FF)
+  static let accents: [Color] = [
+    .ocean, .gain, .adaptive(0x7047B8, 0xBEA4FF), .adaptive(0xAA4933, 0xFFA58E),
+  ]
+}
+struct Pigment {
+  let r, g, b: Double
+  // OKLCH → linear sRGB, clipped to the display gamut before measuring contrast.
+  init(hue: Double, lightness: Double = 0.755, chroma: Double = 0.137) {
+    let a = chroma * cos(hue * .pi / 180)
+    let b = chroma * sin(hue * .pi / 180)
+    let l = pow(lightness + 0.3963377774 * a + 0.2158037573 * b, 3)
+    let m = pow(lightness - 0.1055613458 * a - 0.0638541728 * b, 3)
+    let s = pow(lightness - 0.0894841775 * a - 1.291485548 * b, 3)
+    func clip(_ x: Double) -> Double { min(1, max(0, x)) }
+    r = clip(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s)
+    g = clip(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s)
+    self.b = clip(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s)
+  }
+  var luminance: Double { 0.2126 * r + 0.7152 * g + 0.0722 * b }
+  var contrast: Double { max((luminance + 0.05) / 0.05, 1.05 / (luminance + 0.05)) }
+  var ink: Color { luminance > 0.179 ? .black : .white }
+  var color: Color { Color(.sRGBLinear, red: r, green: g, blue: b) }
+}
+extension Category {
+  var pigment: Pigment {
+    let hues: [Double] = [254, 164, 44, 304, 196, 84, 348, 135, 277, 20, 221, 105]
+    return Pigment(hue: hues[(Int(id.magnitude % UInt(hues.count)) + 9) % hues.count])
+  }
+  var symbol: String {
+    let names = [
+      ("rent", "house.fill"), ("grocer", "basket.fill"), ("din", "fork.knife"),
+      ("gas", "fuelpump.fill"), ("subscr", "play.rectangle.fill"), ("shop", "bag.fill"),
+      ("util", "bolt.fill"), ("health", "cross.fill"), ("travel", "airplane"),
+      ("card payment", "creditcard.fill"), ("car ", "car.fill"), ("pay", "banknote.fill"),
+      ("coffee", "cup.and.saucer.fill"), ("food", "fork.knife"), ("pet", "pawprint.fill"),
+    ]
+    return names.first { name.localizedCaseInsensitiveContains($0.0) }?.1
+      ?? ["tag.fill", "arrow.down.left", "arrow.left.arrow.right"][flow]
+  }
+}
+extension View {
+  func surface(_ inset: CGFloat = 18, radius: CGFloat = 26) -> some View {
+    padding(inset).background(
+      Color.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(
+        Color.hairline, lineWidth: 0.7))
+  }
+  func screen() -> some View {
+    scrollContentBackground(.hidden).background(Color.canvas.ignoresSafeArea())
+  }
+  func page(_ title: String) -> some View { modifier(PageChrome(title: title)) }
+  func feedback() -> some View { modifier(Banner()) }
+  func cleanRow() -> some View {
+    listRowBackground(Color.clear).listRowInsets(
+      .init(top: 0, leading: 20, bottom: 0, trailing: 20))
+  }
+}
+struct PageChrome: ViewModifier {
+  @Environment(Store.self) var store
+  var title: String
+  func body(content: Content) -> some View {
+    content.screen().navigationTitle(title).navigationBarTitleDisplayMode(.large)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button("Settings", systemImage: "gearshape") { store.panel = .settings }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button("Ask", systemImage: "bubble.left.and.text.bubble.right") {
+            store.panel = .ask([], "")
+          }
+          Button("Add", systemImage: "plus") { store.panel = .edit(nil) }.accessibilityIdentifier(
+            "newEntry")
+        }
+      }
+  }
+}
+struct Banner: ViewModifier {
+  @Environment(Store.self) var store
+  func body(content: Content) -> some View {
+    content.overlay(alignment: .bottom) {
+      if let n = store.toast {
+        HStack(spacing: 14) {
+          Text(n.title).font(.subheadline.weight(.medium)).lineLimit(4)
+          if let undo = n.undo {
+            Button("Undo") {
+              store.toast = nil
+              undo()
+            }.bold()
+          }
+          Button("Dismiss", systemImage: "xmark") { store.toast = nil }.labelStyle(.iconOnly).font(
+            .footnote)
+        }.padding(.horizontal, 20).padding(.vertical, 14).glassEffect(in: .rect(cornerRadius: 24))
+          .padding()
+          .transition(.move(edge: .bottom).combined(with: .opacity)).id(n.id)
+      }
+    }.animation(.snappy, value: store.toast?.id)
+  }
+}
+struct Amount: View {
+  var value: Int
+  var size: CGFloat = 48
+  var plus = false
+  var body: some View {
+    let s = money(value, plus: plus)
+    var string = AttributedString(s)
+    if size >= 30, let range = string.range(of: String(s.suffix(3)), options: .backwards) {
+      string[range].font = .system(size: size * 0.66, weight: .semibold, design: .rounded)
+        .monospacedDigit()
+      string[range].foregroundColor = .muted
+    }
+    return Text(string).font(
+      .system(size: size, weight: size >= 30 ? .bold : .semibold, design: .rounded)
+    )
+    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+    .contentTransition(.numericText(value: Double(value))).animation(
+      .snappy(duration: 0.28), value: value
+    )
+    .accessibilityLabel(s)
+  }
+}
+struct Segments: View {
+  var titles: [String]
+  @Binding var selected: Int
+  @Namespace private var highlight
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  init(_ titles: [String], _ selected: Binding<Int>) {
+    self.titles = titles
+    _selected = selected
+  }
+  var body: some View {
+    HStack(spacing: 0) {
+      ForEach(titles.indices, id: \.self) { i in
+        Button {
+          selected = i
+        } label: {
+          Text(titles[i]).font(
+            (titles.first == "All" ? Font.caption : Font.subheadline).weight(.semibold)
+          ).lineLimit(1).minimumScaleFactor(0.68)
+            .foregroundStyle(i == selected ? Color.primary : Color.muted)
+            .frame(maxWidth: .infinity, minHeight: 34)
+            .background {
+              if i == selected {
+                RoundedRectangle(cornerRadius: ConcentricRadius.inner(20, padding: 3))
+                  .fill(Color.popover).shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+                  .matchedGeometryEffect(id: "track", in: highlight)
+              }
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(i == selected ? .isSelected : [])
+      }
+    }.padding(3).background(Color.elevated, in: Capsule())
+      .animation(reduce ? nil : .spring(duration: 0.34, bounce: 0.14), value: selected)
+      .sensoryFeedback(.selection, trigger: selected)
+  }
+}
+struct Press: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1).animation(
+      .snappy(duration: 0.2), value: configuration.isPressed)
+  }
+}
+struct ActionButton: View {
+  var title: String
+  var symbol = "checkmark"
+  var disabled = false
+  var action: @MainActor () async throws -> Void
+  @Environment(Store.self) var store
+  @State private var phase = 0
+  var body: some View {
+    Button {
+      phase = 1
+      Task {
+        do {
+          try await action()
+          phase = 2
+          try? await Task.sleep(for: .milliseconds(360))
+        } catch { store.notice(error.localizedDescription) }
+        phase = 0
+      }
+    } label: {
+      HStack {
+        Image(systemName: phase == 2 ? "checkmark.circle.fill" : phase == 1 ? "clock" : symbol)
+          .contentTransition(.symbolEffect(.replace)).frame(width: 24)
+        Text(title).lineLimit(1).minimumScaleFactor(0.77)
+      }.font(.headline).frame(maxWidth: .infinity, minHeight: 52)
+        .background(.tint, in: Capsule()).foregroundStyle(Color.adaptive(0xFFFFFF, 0x071322))
+        .scaleEffect(phase == 2 ? 1.03 : 1).animation(.snappy, value: phase)
+    }.buttonStyle(Press()).disabled(disabled || phase != 0).opacity(disabled ? 0.5 : 1)
+  }
+}
+struct Badge: View {
+  let category: Category?
+  var size: CGFloat = 38
+  var body: some View {
+    let paint = category?.pigment ?? Pigment(hue: 245, chroma: 0.04)
+    Image(systemName: category?.symbol ?? "creditcard.fill").font(
+      .system(size: size * 0.42, weight: .semibold)
+    )
+    .foregroundStyle(paint.ink).frame(width: size, height: size).background(
+      paint.color, in: Circle())
+  }
+}
+
+struct RemoteImage<Fallback: View>: View {
+  @Environment(Store.self) var store
+  let path: String
+  var query: [String: String] = [:]
+  var fit = false
+  @ViewBuilder var fallback: () -> Fallback
+  @State private var image: UIImage?
+  var body: some View {
+    let key = path + query.sorted { $0.key < $1.key }.description
+    Group {
+      if let image {
+        Image(uiImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+      } else {
+        fallback()
+      }
+    }.task(id: key) {
+      image = store.images.object(forKey: key as NSString)
+      guard image == nil, let r = try? store.client.request(path, query: query),
+        let data = try? await store.client.send(r), let result = UIImage(data: data),
+        !Task.isCancelled
+      else { return }
+      store.images.setObject(result, forKey: key as NSString)
+      image = result
+    }
+  }
+}
+struct Logo: View {
+  @Environment(Store.self) var store
+  var name: String
+  var category: Category?
+  var account: Int?
+  var size: CGFloat = 40
+  var body: some View {
+    Group {
+      if store.hiddenLogos.contains(name) {
+        Badge(category: category, size: size)
+      } else {
+        RemoteImage(path: "logo", query: account.map { ["account": String($0)] } ?? ["name": name])
+        {
+          Badge(category: category, size: size)
+        }
+      }
+    }.frame(width: size, height: size).background(.white).clipShape(Circle()).overlay(
+      Circle().strokeBorder(Color.hairline))
+  }
+}
+struct Close: ToolbarContent {
+  @Environment(\.dismiss) private var dismiss
+  var body: some ToolbarContent {
+    ToolbarItem(placement: .cancellationAction) {
+      Button("Close", systemImage: "xmark") { dismiss() }
+    }
+  }
+}
