@@ -11,7 +11,6 @@ struct BanksView: View {
   @SwiftUI.Environment(\.dismiss) var dismiss
   @State private var link: PlaidLinkSession?
   @State private var repairing: Int?
-  @State private var disconnect: BankItem?
   @State private var setup = Banks()
   @State private var selected = Set<Int>()
   @State private var names: [Int: String] = [:]
@@ -39,7 +38,7 @@ struct BanksView: View {
               ) { try await begin(nil) }
               if !store.banks.items.isEmpty {
                 Button("Sync Now", systemImage: "arrow.clockwise") {
-                  Task { await store.refresh(sync: true) }
+                  Task { await store.refreshWithStatus() }
                 }.disabled(store.syncing)
               }
             } footer: {
@@ -56,31 +55,26 @@ struct BanksView: View {
                 if let issue = item.error { Text(issue).foregroundStyle(Color.muted) }
                 ForEach(item.accounts) { a in Mapper(account: a) }
                 Button("Relink") { store.attempt { try await begin(item.id) } }
-                Button("Disconnect", role: .destructive) { disconnect = item }
+                Text("Disconnecting keeps existing transactions in Tally.").font(.footnote)
+                  .foregroundStyle(Color.muted)
+                HoldToDelete(title: "Disconnect") {
+                  store.attempt {
+                    try await store.client.write("bank/items/\(item.id)", "DELETE")
+                    await store.refresh()
+                    await load()
+                  }
+                }
               }
             }
           }
         }
       }
-    }.navigationTitle(setup.needed == true ? "Set Up Tally" : "Connected Banks")
-      .toolbar { if store.panel?.id == "banks" { Close() } }
-      .task { await load() }
-      .confirmationDialog(
-        "Disconnect this bank? Existing transactions will stay in Tally.",
-        isPresented: Binding(get: { disconnect != nil }, set: { if !$0 { disconnect = nil } }),
-        titleVisibility: .visible
-      ) {
-        if let item = disconnect {
-          Button("Disconnect", role: .destructive) {
-            store.attempt {
-              try await store.client.write("bank/items/\(item.id)", "DELETE")
-              await store.refresh()
-              await load()
-            }
-          }
-        }
-      }
-      .fullScreenCover(item: $link) { session in session.sheet().interactiveDismissDisabled() }
+    }.overlay(alignment: .top) { SyncPill() }.navigationTitle(
+      setup.needed == true ? "Set Up Tally" : "Connected Banks"
+    )
+    .toolbar { if store.panel?.id == "banks" { Close() } }
+    .task { await load() }
+    .fullScreenCover(item: $link) { session in session.sheet().interactiveDismissDisabled() }
   }
   @ViewBuilder var setupForm: some View {
     ForEach(setup.items) { item in
@@ -233,14 +227,107 @@ extension Store {
 struct CheckIn: View {
   @SwiftUI.Environment(Store.self) var store
   @State var chat = false
+  @State private var list = false
+  @State private var editing: BankRow?
+  @State private var flights = Flights()
+  @SwiftUI.Environment(\.accessibilityReduceMotion) var reduce
+  @SwiftUI.Environment(\.accessibilityVoiceOverEnabled) var voiceOver
   var body: some View {
+    Group {
+      if list || voiceOver {
+        reviews
+      } else if store.reviewCount == 0 {
+        VStack(spacing: 24) {
+          MilestoneBadgeStack(symbol: "checkmark", celebrate: true)
+          Text("All Caught Up!").font(.largeTitle.bold())
+          Text("Spending this month").foregroundStyle(.secondary)
+          Amount(value: store.ledger.current?.spent ?? 0, size: 50).shadow(
+            color: .black, radius: 1, y: 3)
+          if !store.recent.isEmpty { Button("Recently added") { list = true }.buttonStyle(.glass) }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+          .background(MilestoneBadgeStack.backdrop).environment(\.colorScheme, .dark)
+      } else {
+        ScrollView {
+          VStack(spacing: 22) {
+            HStack {
+              VStack(alignment: .leading, spacing: 6) {
+                Text("Spending this month").font(.caption).foregroundStyle(Color.muted)
+                Amount(value: store.ledger.current?.spent ?? 0, size: 32)
+                  .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .global)
+                  } action: { frame in
+                    flights.target = CGPoint(x: frame.midX, y: frame.midY)
+                  }
+              }
+              Spacer()
+              Text("\(store.inbox.count) waiting").font(.subheadline.bold()).monospacedDigit()
+                .contentTransition(.numericText()).animation(
+                  reduce ? nil : .snappy, value: store.inbox.count)
+            }
+            if !store.inbox.isEmpty {
+              ZStack {
+                ForEach(Array(store.inbox.prefix(3).enumerated()), id: \.element.id) { index, row in
+                  SwipeReview(row: row, flights: flights, front: index == 0) { editing = row }
+                    .scaleEffect(1 - Double(index) * 0.066, anchor: .bottom)
+                    .rotationEffect(.degrees(reduce ? 0 : Double(index) * 2.3))
+                    .offset(y: CGFloat(index) * 13)
+                    .zIndex(Double(3 - index)).allowsHitTesting(index == 0).accessibilityHidden(
+                      index != 0
+                    )
+                    .transition(.opacity)
+                }
+              }.padding(.bottom, 36)
+                .animation(
+                  reduce ? nil : .spring(duration: 0.4, bounce: 0.18), value: store.inbox.map(\.id))
+            }
+            if let ask = store.banks.ask { ForEach(ask) { Mapper(account: $0) } }
+            catchUp
+            if !store.recent.isEmpty { Button("Recently added") { list = true } }
+          }.padding(20).padding(.bottom, 65)
+        }.screen()
+      }
+    }
+    .overlay { MetricTrailOverlay(flights: flights) }
+    .navigationTitle("Bank Check-In").navigationBarTitleDisplayMode(.inline)
+    .toolbar {
+      if store.panel?.id == "check" { Close() }
+      if !voiceOver {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button(list ? "Cards" : "List", systemImage: list ? "square.stack" : "list.bullet") {
+            list.toggle()
+          }
+        }
+      }
+    }
+    .sheet(item: $editing) { row in
+      NavigationStack {
+        Form { Review(row: row, open: true) }.navigationTitle("Review").toolbar { Close() }
+      }.feedback()
+        .onChange(of: store.inbox.map(\.id)) { _, ids in if !ids.contains(row.id) { editing = nil }
+        }
+    }
+    .sheet(isPresented: $chat) {
+      NavigationStack { Ask(entries: [], prompt: "Help me catch up on my check-in.") }.feedback()
+    }
+    .refreshable { await store.refreshWithStatus() }
+  }
+  var catchUp: some View {
+    Button {
+      chat = true
+    } label: {
+      Label("Catch Up in Ask", systemImage: "bubble.left.and.text.bubble.right")
+        .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
+        .background(Color.surface, in: Capsule())
+        .modifier(AgentRimModifier(active: !store.inbox.isEmpty, subtle: true))
+    }.buttonStyle(Press())
+  }
+  var reviews: some View {
     let clear = Array(
       store.inbox.lazy.filter { $0.guess?.category_id != nil && $0.guess?.unclear == nil }.prefix(
         500))
-    List {
+    return List {
       Section {
-        Button("Catch Up in Chat", systemImage: "bubble.left.and.text.bubble.right") { chat = true }
-          .font(.headline)
+        catchUp
         if !clear.isEmpty { Button("Add All \(clear.count)") { store.decide(clear) } }
       }
       if let ask = store.banks.ask, !ask.isEmpty {
@@ -271,11 +358,104 @@ struct CheckIn: View {
           }
         }
       }
-    }.navigationTitle("Bank Check-In").toolbar { if store.panel?.id == "check" { Close() } }
-      .sheet(isPresented: $chat) {
-        NavigationStack { Ask(entries: [], prompt: "Help me catch up on my check-in.") }.feedback()
+    }
+  }
+}
+
+struct SwipeReview: View {
+  @SwiftUI.Environment(Store.self) var store
+  @SwiftUI.Environment(\.accessibilityReduceMotion) var reduce
+  let row: BankRow
+  let flights: Flights
+  let front: Bool
+  var edit: () -> Void
+  @GestureState private var dx: CGFloat = 0
+  @State private var frame = CGRect.zero
+  var category: Category? { store.ledger.category(row.guess?.category_id) }
+  func decide(_ add: Bool) {
+    if add && (category == nil || row.guess?.unclear != nil) {
+      edit()
+      return
+    }
+    flights.launch(frame, category?.pigment.color ?? .ocean, dust: !add)
+    store.decide([row], skip: !add)
+  }
+  var body: some View {
+    VStack(spacing: 14) {
+      Logo(name: row.name, category: category, size: 66)
+      Text(row.name).font(.title2.bold()).multilineTextAlignment(.center).lineLimit(2)
+      Text(row.date.day.label("MMM d") + "   " + (store.ledger.account(row.account_id)?.name ?? ""))
+        .font(.subheadline).foregroundStyle(Color.muted)
+      Amount(value: row.guess?.amount ?? row.amount, size: 44)
+      Button(action: edit) {
+        Label(category?.name ?? "Choose category", systemImage: "pencil")
+      }.buttonStyle(.bordered).font(.subheadline)
+      if let issue = row.guess?.unclear {
+        Text(issue.question).font(.footnote).foregroundStyle(Color.muted).multilineTextAlignment(
+          .center)
       }
-      .refreshable { await store.refresh(sync: true) }
+      HStack(spacing: 12) {
+        Button {
+          decide(false)
+        } label: {
+          Label("Skip", systemImage: "forward.fill").frame(maxWidth: .infinity, minHeight: 45)
+            .background(Color.elevated, in: Capsule())
+        }
+        Button {
+          decide(true)
+        } label: {
+          Label(
+            category == nil || row.guess?.unclear != nil ? "Review" : "Add", systemImage: "plus"
+          )
+          .frame(maxWidth: .infinity, minHeight: 45).foregroundStyle(
+            Color.adaptive(0xffffff, 0x062A1E)
+          )
+          .background(Color.gain, in: Capsule())
+        }
+      }.font(.headline).buttonStyle(Press()).padding(.top, 8)
+    }.opacity(front ? 1 : 0).padding(20).frame(maxWidth: .infinity, minHeight: 340)
+      .background {
+        RoundedRectangle(cornerRadius: 30).fill(Color.surface)
+          .overlay(
+            LinearGradient(
+              colors: [(category?.pigment.color ?? .ocean).opacity(0.18), .clear],
+              startPoint: .topLeading, endPoint: .center
+            ).clipShape(RoundedRectangle(cornerRadius: 30))
+          )
+          .brushed(0.18).shadow(color: .black.opacity(0.19), radius: 14, y: 9)
+      }
+      .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(Color.hairline))
+      .overlay(alignment: dx > 0 ? .topLeading : .topTrailing) {
+        Text(dx > 0 ? "Add" : "Skip").font(.title2.bold())
+          .padding(9).overlay(RoundedRectangle(cornerRadius: 8).stroke(lineWidth: 3))
+          .foregroundStyle(dx > 0 ? Color.gain : .orange)
+          .accessibilityHidden(true).rotationEffect(.degrees(reduce ? 0 : dx > 0 ? -13 : 13))
+          .padding(20).opacity(min(1, abs(dx) / 70))
+      }
+      .onGeometryChange(for: CGRect.self) {
+        $0.frame(in: .global)
+      } action: { rect in
+        if dx == 0 { frame = rect }
+      }
+      .rotation3DEffect(.degrees(reduce ? 0 : dx / 11), axis: (x: 0.16, y: 1, z: 0.7))
+      .offset(x: reduce ? 0 : dx * 0.77)
+      .sensoryFeedback(.impact(weight: .light), trigger: abs(dx) > 84)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 14).updating($dx) { v, s, tx in
+          if abs(v.translation.width) > abs(v.translation.height) {
+            tx.animation = .interactiveSpring
+            s = v.translation.width
+          }
+        }.onEnded { v in
+          let x = v.translation.width
+          if abs(x) > abs(v.translation.height)
+            && (abs(x) > 84 || (abs(x) > 34 && abs(v.predictedEndTranslation.width) > 155))
+          {
+            decide(x > 0)
+          }
+        }
+      )
+      .accessibilityIdentifier("reviewCard")
   }
 }
 struct Review: View {
@@ -288,13 +468,13 @@ struct Review: View {
   @State var to: Int
   @State var all = false
   @State var expanded: Bool
-  init(row: BankRow) {
+  init(row: BankRow, open: Bool = false) {
     self.row = row
     _name = State(initialValue: row.name)
     _category = State(initialValue: row.guess?.category_id ?? 0)
     _from = State(initialValue: row.guess?.from_id ?? 0)
     _to = State(initialValue: row.guess?.to_id ?? 0)
-    _expanded = State(initialValue: row.guess?.unclear != nil)
+    _expanded = State(initialValue: open || row.guess?.unclear != nil)
   }
   var body: some View {
     let flow = store.ledger.category(category)?.flow

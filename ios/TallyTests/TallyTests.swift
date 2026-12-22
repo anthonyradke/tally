@@ -178,6 +178,24 @@ extension TallyTests {
     XCTAssertEqual(highlights.owes.first?.balance, 456)
     XCTAssertEqual(highlights.notable.first?.ahead_by, 22)
   }
+  func testCleanupSuggestionsAndBrandColor() throws {
+    let cleanup = #"""
+      [{"id":"weak:SHOP","title":"SHOP","detail":"Bank text","ids":[11],"fix":{"what":null}},
+       {"id":"split:Cafe","title":"Cafe","detail":"Move category","ids":[12,13],"fix":{"category_id":2}}]
+      """#
+    let suggestions = try JSONDecoder().decode([Suggestion].self, from: Data(cleanup.utf8))
+    XCTAssertNil(suggestions[0].fix.what)
+    XCTAssertEqual(suggestions[1].fix.category_id, 2)
+    XCTAssertEqual(suggestions[1].ids, [12, 13])
+    let color = ##"{"color":"#10AF83","wash":true}"##
+    let brand = try JSONDecoder().decode(Detail.Brand.self, from: Data(color.utf8))
+    XCTAssertEqual(brand.color, "#10AF83")
+    XCTAssertEqual(brand.wash, true)
+    let missing = try JSONDecoder().decode(
+      Detail.Brand.self, from: Data(#"{"color":null,"wash":false}"#.utf8))
+    XCTAssertNil(missing.color)
+    XCTAssertEqual(missing.wash, false)
+  }
   func testProposalDollarsAndStreamCompletion() throws {
     var job = Job(id: "job", text: "", status: "running", proposals: [])
     let card =
@@ -219,3 +237,117 @@ extension TallyTests {
     XCTAssertEqual(log, ["saved", "undone"])
   }
 }
+
+extension TallyTests {
+  func testDecimalPad() {
+    var pad = DecimalPad()
+    for key in ["1", "2", ".", "5", "0"] { XCTAssertTrue(pad.enter(key)) }
+    XCTAssertEqual(pad.cents, 1250)
+    XCTAssertFalse(pad.enter("1"))
+    XCTAssertFalse(pad.enter("."))
+    pad.erase()
+    pad.erase()
+    XCTAssertEqual(pad.cents, 1200)
+    pad = DecimalPad()
+    XCTAssertTrue(pad.enter("5"))
+    XCTAssertEqual(pad.cents, 500)
+    pad = DecimalPad()
+    XCTAssertTrue(pad.enter("."))
+    XCTAssertTrue(pad.enter("0"))
+    XCTAssertTrue(pad.enter("1"))
+    XCTAssertEqual(pad.cents, 1)
+  }
+
+  @MainActor func testSplitConservesCents() {
+    XCTAssertEqual(SplitMergeView.shares(1234, count: 3), [412, 411, 411])
+    XCTAssertEqual(SplitMergeView.shares(1235, count: 3), [412, 412, 411])
+  }
+
+  func testJournalResumeAndToolUpdates() throws {
+    let client = Client(server: Server("https://example.invalid"))
+    let start = try client.streamRequest("abc", after: 0)
+    XCTAssertEqual(start.url?.path, "/api/assistant/jobs/abc/stream")
+    XCTAssertNil(start.value(forHTTPHeaderField: "Last-Event-ID"))
+    XCTAssertEqual(start.value(forHTTPHeaderField: "Accept"), "text/event-stream")
+    var job = Job(id: "abc", text: "", status: "running", proposals: [])
+    var parser = SSE()
+    let prefix = """
+      id: 1
+      event: work
+      data: {"kind":"tool","id":"tool","status":"running","label":"Checking"}
+
+      id: 2
+      event: text
+      data: {"delta":"Café"}
+
+      id: 3
+      event: text
+      data: {"delta":
+      """
+    let events = prefix.utf8.compactMap { parser.feed($0) }
+    XCTAssertEqual(events.count, 2)
+    for e in events { try job.apply(e) }
+    let resume = try client.streamRequest(
+      job.id, after: XCTUnwrap(Int(try XCTUnwrap(events.last?.id))))
+    XCTAssertEqual(resume.value(forHTTPHeaderField: "Last-Event-ID"), "2")
+    parser = SSE()
+    let suffix = """
+      id: 3
+      event: text
+      data: {"delta":" costs"}
+
+      id: 4
+      event: work
+      data: {"kind":"tool","id":"tool","status":"done"}
+
+      id: 5
+      event: proposal
+      data: {"id":"card","title":"Add","summary":"Purchase","kind":"add","state":"proposed"}
+
+      id: 6
+      event: done
+      data: {"status":"done"}
+
+
+      """
+    for e in suffix.utf8.compactMap({ parser.feed($0) }) { try job.apply(e) }
+    XCTAssertEqual(job.status, "done")
+    XCTAssertEqual(job.events?.count, 1)
+    XCTAssertEqual(job.events?.first?.status, "done")
+    XCTAssertEqual(job.text, "Café costs")
+    XCTAssertEqual(job.proposals.first?.id, "card")
+    let error = "id: 1\nevent: error\ndata: {\"status\":\"error\",\"error\":\"Offline\"}\n\n"
+    for e in error.utf8.compactMap({ parser.feed($0) }) { try job.apply(e) }
+    XCTAssertEqual(job.error, "Offline")
+  }
+}
+
+#if TALLY_DEMOS
+  extension TallyTests {
+    /// Exercise the production decoders directly against the seeded loopback API.
+    @MainActor func testDemoWireContracts() async throws {
+      let client = Client(server: Server("http://127.0.0.1:18099"))
+      let ledger = try await client.get("bootstrap", Ledger.self)
+      let account = try XCTUnwrap(ledger.accounts.first)
+      XCTAssertEqual(account.bank, "Juniper Bank")
+      let cards = try await client.get("cards", [String: CardFace].self)
+      let face = try XCTUnwrap(cards[String(account.id)])
+      let rows = try await client.get("checkin", [BankRow].self)
+      let checking = rows.filter { $0.account_id == account.id }
+      XCTAssertEqual(face.ledger_balance, ledger.current?.balance(account.id))
+      XCTAssertNotNil(face.bank_current)
+      XCTAssertNotNil(face.balance_at)
+      XCTAssertEqual(face.unreviewed_count, checking.filter(\.reviewable).count)
+      XCTAssertEqual(
+        face.pending_total, checking.filter { $0.pending == true }.reduce(0) { $0 + $1.amount })
+      let brand = try await client.get(
+        "logo/color", Detail.Brand.self, query: ["account": String(account.id)])
+      XCTAssertEqual(brand.color, face.color)
+      XCTAssertNotNil(brand.wash)
+      let highlights = try await client.get("insights/highlights", Highlights.self)
+      XCTAssertFalse(highlights.recurring.isEmpty)
+      let suggestions = try await client.get("cleanup", [Suggestion].self)
+      XCTAssertTrue(suggestions.allSatisfy { !$0.ids.isEmpty })
+    }
+  }
+#endif

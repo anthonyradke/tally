@@ -2,7 +2,9 @@ import SwiftUI
 
 struct Highlights: Decodable {
   struct Item: Decodable {
-    var name, category, cadence, next_expected: String?
+    var name, category, cadence, next_expected, status: String?
+    var account_id, entry_id: Int?
+    var hidden: Bool?
     var usual_amount, last_amount, amount, balance, ahead_by: Int?
     var description: String {
       if balance != nil { return "Owed to you" }
@@ -11,7 +13,7 @@ struct Highlights: Decodable {
         return "Up from " + money(usual_amount)
       }
       if let cadence {
-        return cadence.capitalized + (next_expected.map { "  •  " + $0.day.label("MMM d") } ?? "")
+        return cadence.capitalized + (next_expected.map { " on " + $0.day.label("MMM d") } ?? "")
       }
       return "Unusually large charge"
     }
@@ -25,6 +27,8 @@ struct Insights: View {
   @State private var offset = 0
   @State private var selected: Int?
   @State private var highlights: Highlights?
+  @State private var blooming: Int?
+  @Environment(\.accessibilityReduceMotion) var reduce
   var body: some View {
     let ledger = store.ledger
     let months = ledger.past.dropLast(min(offset, max(0, ledger.past.count - 1))).suffix(6).map {
@@ -36,18 +40,29 @@ struct Insights: View {
       month...month.day.adding(.month, 1).adding(.day, -1).key, flow: flow)
     let values = ledger.trends(months, flow: flow)
     ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
+      VStack(alignment: .leading, spacing: 12) {
         HStack(spacing: 10) {
           Segments(["Spending", "Income"], $flow)
-          Segments(["Mix", "Trends"], $style)
+          Button {
+            style = 1 - style
+          } label: {
+            Label(
+              style == 0 ? "Trends" : "Mix",
+              systemImage: style == 0 ? "chart.bar.fill" : "chart.pie.fill"
+            )
+            .font(.subheadline.bold()).frame(width: 99, height: 40)
+          }.buttonStyle(.plain).glassEffect()
         }
         VStack(spacing: 10) {
           StepperTitle(
             title: month.day.label("MMMM yyyy"),
             back: offset + (style == 0 ? 1 : 6) < ledger.past.count, next: offset > 0, move: move)
           if style == 0 {
-            Ring(shares: shares, total: shares.reduce(0) { $0 + $1.value })
-              .frame(height: 258).id(month + String(flow))
+            Ring(
+              shares: shares, total: shares.reduce(0) { $0 + $1.value },
+              categories: ledger.categories
+            )
+            .frame(height: 218)
           } else {
             VStack(alignment: .leading, spacing: 5) {
               Amount(value: values.indices.contains(index) ? values[index] : 0, size: 38)
@@ -56,29 +71,12 @@ struct Insights: View {
               Plot(
                 values: values, labels: months.map { $0.month.day.label("MMM") }, columns: true,
                 average: true, selected: $selected, page: move
-              ).frame(height: 176)
-            }.frame(height: 258)
+              ).frame(height: 149)
+            }.frame(height: 218)
           }
-        }.surface()
+        }.surface(12)
         if let highlights, flow == 0, offset == 0 {
-          let list = highlights.notable + highlights.owes + highlights.recurring
-          if !list.isEmpty {
-            VStack(alignment: .leading, spacing: 14) {
-              Label("Highlights", systemImage: "lightbulb").font(.headline)
-              ForEach(Array(list.enumerated()), id: \.offset) { _, item in
-                HStack {
-                  VStack(alignment: .leading) {
-                    Text(item.name ?? item.category ?? "Spending").font(.subheadline.bold())
-                    Text(item.description).font(.caption).foregroundStyle(Color.muted)
-                  }
-                  Spacer()
-                  Amount(
-                    value: item.amount ?? item.balance ?? item.last_amount ?? item.ahead_by ?? 0,
-                    size: 16)
-                }
-              }
-            }.surface()
-          }
+          HighlightRows(highlights: highlights, today: ledger.today)
         }
         Text("By Category").font(.title3.bold())
         if shares.isEmpty { Text("No transactions this month").foregroundStyle(Color.muted) }
@@ -88,17 +86,36 @@ struct Insights: View {
               CategoryDetail(category: share.category)
             } label: {
               HStack(spacing: 13) {
-                Badge(category: share.category)
-                Text(share.category.name).font(.body.weight(.medium))
-                Spacer()
-                Amount(value: share.value, size: 16)
+                let sum = shares.reduce(0) { $0 + max(0, $1.value) }
+                let ratio = Double(max(0, share.value)) / Double(max(1, sum))
+                IconBloom(category: share.category, trigger: blooming == share.id ? 1 : 0)
+                VStack(spacing: 8) {
+                  HStack {
+                    Text(share.category.name).font(.body.weight(.medium))
+                    Text(ratio, format: .percent.precision(.fractionLength(0))).font(
+                      .caption.monospacedDigit()
+                    ).foregroundStyle(Color.muted)
+                    Spacer()
+                    Amount(value: share.value, size: 16)
+                  }
+                  GeometryReader { g in
+                    Capsule().fill(Color.elevated).overlay(alignment: .leading) {
+                      Capsule().fill(share.category.pigment.color).frame(
+                        width: max(0, g.size.width * ratio)
+                      )
+                      .animation(reduce ? nil : .spring(duration: 0.52), value: ratio)
+                    }
+                  }.frame(height: 4)
+                }
                 Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.tertiary)
               }.padding(.vertical, 11).contentShape(Rectangle())
             }.buttonStyle(.plain)
+              .simultaneousGesture(TapGesture().onEnded { blooming = share.id })
+              .onAppear { if blooming == share.id { blooming = nil } }
             Divider().padding(.leading, 51)
           }
         }
-      }.padding(16)
+      }.padding(.horizontal, 16).padding(.vertical, 8)
     }.page("Insights")
       .onChange(of: style) { _, _ in
         selected = nil
@@ -117,11 +134,17 @@ struct Insights: View {
 struct Ring: View {
   let shares: [Share]
   let total: Int
+  let categories: [Category]
+  @Environment(\.accessibilityReduceMotion) var reduce
   @State private var index: Int?
   var body: some View {
-    let items = shares.filter { $0.value > 0 }
+    let items = categories.map { c in
+      Share(category: c, value: max(0, shares.first { $0.id == c.id }?.value ?? 0))
+    }
     let sum = Double(max(1, items.reduce(0) { $0 + $1.value }))
-    let active = index.flatMap { items.indices.contains($0) ? items[$0] : nil }
+    let active = index.flatMap {
+      items.indices.contains($0) && items[$0].value > 0 ? items[$0] : nil
+    }
     ZStack {
       ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
         let start = Double(items.prefix(i).reduce(0) { $0 + $1.value }) / sum
@@ -130,12 +153,15 @@ struct Ring: View {
         Circle().trim(from: start + gap, to: start + length - gap)
           .stroke(
             item.category.pigment.color,
-            style: StrokeStyle(lineWidth: index == i ? 39 : 32, lineCap: .butt)
+            style: StrokeStyle(lineWidth: index == i ? 32 : 26, lineCap: .butt)
           )
           .rotationEffect(.degrees(-90)).padding(22)
-          .animation(.snappy, value: index)
+          .animation(reduce ? nil : .spring(duration: 0.52, bounce: 0.1), value: [start, length])
+          .animation(reduce ? nil : .snappy, value: index)
       }
-      if items.isEmpty { Circle().stroke(Color.elevated, lineWidth: 32).padding(22) }
+      if !items.contains(where: { $0.value > 0 }) {
+        Circle().stroke(Color.elevated, lineWidth: 26).padding(22)
+      }
       VStack(spacing: 4) {
         Text(active?.category.name ?? "Total").font(.subheadline.weight(.medium)).foregroundStyle(
           .secondary
@@ -145,7 +171,7 @@ struct Ring: View {
           Text("\(Int(Double(active.value)*100/sum))%  ›").font(.caption.bold()).foregroundStyle(
             .tint)
         }
-      }.frame(width: 155)
+      }.frame(width: 134)
       if let active {
         NavigationLink {
           CategoryDetail(category: active.category)
@@ -155,11 +181,12 @@ struct Ring: View {
         .accessibilityLabel("Open " + active.category.name)
       }
     }.aspectRatio(1, contentMode: .fit)
+      .onChange(of: shares.map(\.value)) { _, _ in index = nil }
       .simultaneousGesture(
         DragGesture(minimumDistance: 0).onChanged { v in
-          let dx = v.location.x - 129
-          let dy = v.location.y - 129
-          guard hypot(dx, dy) > 82 else { return }
+          let dx = v.location.x - 109
+          let dy = v.location.y - 109
+          guard hypot(dx, dy) > 68 else { return }
           let f = (atan2(dy, dx) / (2 * .pi) + 1.25).truncatingRemainder(dividingBy: 1)
           var end = 0.0
           index = items.firstIndex {
@@ -208,5 +235,63 @@ struct CategoryDetail: View {
             "transactions", Page.self, query: ["category": String(category.id), "limit": "100000"]))?
           .items
       }
+  }
+}
+
+struct HighlightRows: View {
+  let highlights: Highlights
+  let today: String
+  @Environment(Store.self) var store
+  @State private var expanded = false
+  @State private var person: Int?
+  var body: some View {
+    let bills = highlights.recurring.filter { ($0.next_expected ?? "") >= today }
+      .sorted { ($0.next_expected ?? "") < ($1.next_expected ?? "") }
+    let owed = highlights.owes.filter { $0.hidden != true && ($0.balance ?? 0) > 0 }
+    let items = highlights.notable + owed + bills
+    if !items.isEmpty {
+      VStack(alignment: .leading, spacing: 13) {
+        HStack {
+          Label("Highlights", systemImage: "lightbulb.fill").font(.headline)
+          Spacer()
+          if items.count > 2 {
+            Button(expanded ? "Less" : "All \(items.count)") { expanded.toggle() }.font(
+              .subheadline)
+          }
+        }
+        ForEach(Array(items.prefix(expanded ? items.count : 2).enumerated()), id: \.offset) {
+          _, item in
+          HStack {
+            VStack(alignment: .leading, spacing: 3) {
+              Text(item.name ?? item.category ?? "Spending").font(.subheadline.bold())
+              Text(item.description).font(.caption).foregroundStyle(Color.muted)
+            }
+            Spacer()
+            Amount(
+              value: item.amount ?? item.balance ?? item.last_amount ?? item.ahead_by ?? 0, size: 16
+            )
+            if item.balance != nil, let id = item.account_id {
+              Button("Split") { person = id }.font(.caption.bold()).buttonStyle(.bordered)
+            }
+          }
+        }
+      }.surface(16, radius: 22)
+        .sheet(isPresented: Binding(get: { person != nil }, set: { if !$0 { person = nil } })) {
+          NavigationStack {
+            List(
+              store.posted.filter {
+                store.ledger.category($0.category_id)?.flow == 0 && $0.amount > 1
+                  && $0.split_group == nil
+              }
+            ) { entry in
+              NavigationLink {
+                SplitMergeView(entry: entry, initial: person)
+              } label: {
+                EntryRow(entry: entry)
+              }
+            }.navigationTitle("Choose a Purchase").toolbar { Close() }
+          }.feedback()
+        }
+    }
   }
 }

@@ -162,10 +162,17 @@ struct Client: Sendable {
     }
     return data
   }
-  func get<T: Decodable & Sendable>(_ path: String, _ type: T.Type, query: [String: String] = [:])
+  func get<T: Decodable & Sendable>(
+    _ path: String, _ type: T.Type, query: [String: String] = [:], legacyPath: String? = nil
+  )
     async throws -> T
   {
-    try await decode(request(path, query: query), type)
+    do { return try await decode(request(path, query: query), type) } catch let failure as Failure
+      where failure.status == 404
+    {
+      guard let legacyPath else { throw failure }
+      return try await decode(request(legacyPath, query: query), type)
+    }
   }
   func decode<T: Decodable & Sendable>(_ request: URLRequest, _ type: T.Type) async throws -> T {
     let data = try await send(request)

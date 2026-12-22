@@ -191,6 +191,12 @@ def get_color(con: Con, name: Optional[str] = None, account: Optional[int] = Non
     return {"color": color, "wash": logos.washes(color)}
 
 
+@router.get("/{slug}")
+def merchant_logo(slug: str, con: Con):
+    """The URL-escaped merchant name. Reserved names and paths can use ?name=."""
+    return get_logo(con, name=slug)
+
+
 @router.delete("", status_code=204)
 def hide_logo(con: Con, name: Optional[str] = None, account: Optional[int] = None):
     logos.hide(*_ident(con, name, account))

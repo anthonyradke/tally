@@ -1,9 +1,11 @@
+import CoreMotion
 import PhotosUI
 import SwiftUI
 
 struct Wallet: View {
   @Environment(Store.self) var store
   @Namespace private var zoom
+  @State private var detail: Account?
   @State private var expanded = false
   @State private var index: Int?
   @State private var dragged: Int?
@@ -12,11 +14,25 @@ struct Wallet: View {
   var deck: [Account] {
     store.ledger.accounts.filter { $0.active && ["card", "cash"].contains($0.kind) }
   }
-  var step: CGFloat { expanded ? 208 : 76 }
+  @GestureState private var fan: CGFloat = 0
+  @State private var tilt = WalletTilt()
+  @Environment(\.scenePhase) var phase
+  var step: CGFloat { min(222, max(71, (expanded ? 208 : 75) + fan * 0.66)) }
+  var fanDrag: some Gesture {
+    DragGesture(minimumDistance: 10).updating($fan) { v, state, tx in
+      if dragged == nil && !reduced {
+        tx.animation = .interactiveSpring
+        state = v.translation.height
+      }
+    }.onEnded { v in
+      guard dragged == nil else { return }
+      if abs(v.translation.height) > 42 { expanded = v.translation.height > 0 }
+    }
+  }
   var body: some View {
     let ledger = store.ledger
     ScrollView {
-      VStack(alignment: .leading, spacing: 18) {
+      VStack(alignment: .leading, spacing: 13) {
         BalanceHistory(index: $index)
         HStack {
           Text("Wallet").font(.title3.bold())
@@ -30,11 +46,18 @@ struct Wallet: View {
         if !deck.isEmpty {
           ZStack(alignment: .top) {
             ForEach(Array(deck.enumerated()), id: \.element.id) { i, a in
-              NavigationLink {
-                AccountDetail(account: a).navigationTransition(.zoom(sourceID: a.id, in: zoom))
-              } label: {
-                Card(account: a).matchedTransitionSource(id: a.id, in: zoom)
-              }.buttonStyle(Press())
+              Card(account: a, tilt: tilt, compact: !expanded)
+                .matchedTransitionSource(id: a.id, in: zoom)
+                .contentShape(RoundedRectangle(cornerRadius: 24))
+                .simultaneousGesture(TapGesture().onEnded { detail = a })
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { detail = a }
+                .accessibilityIdentifier("wallet-\(a.id)")
+                .rotation3DEffect(
+                  .degrees(Double(min(12, max(-12, fan * 0.06)))), axis: (x: 1, y: 0.18, z: 0),
+                  anchor: .top
+                )
                 .scaleEffect(dragged == a.id ? 1.025 : 1)
                 .offset(y: CGFloat(i) * step + (dragged == a.id ? shift : 0))
                 .zIndex(dragged == a.id ? 1000 : Double(i))
@@ -42,9 +65,13 @@ struct Wallet: View {
                 .accessibilityAction(named: "Move up") { move(i, i - 1) }
                 .accessibilityAction(named: "Move down") { move(i, i + 1) }
             }
-          }.frame(height: 192 + CGFloat(deck.count - 1) * step, alignment: .top)
-            .animation(reduced ? nil : .spring(duration: 0.46, bounce: 0.18), value: expanded)
-            .animation(.snappy, value: deck.map(\.id))
+          }.frame(
+            height: (expanded ? 192 : 150) + CGFloat(max(0, deck.count - 1)) * step, alignment: .top
+          )
+          .simultaneousGesture(fanDrag, isEnabled: !reduced)
+          .animation(reduced ? nil : .spring(duration: 0.46, bounce: 0.19), value: fan == 0)
+          .animation(reduced ? nil : .spring(duration: 0.46, bounce: 0.18), value: expanded)
+          .animation(.snappy, value: deck.map(\.id))
         }
         group("Investments", ledger.accounts.filter { $0.active && $0.kind == "investment" })
         group("Loans", ledger.accounts.filter { $0.active && $0.kind == "loan" })
@@ -62,8 +89,26 @@ struct Wallet: View {
           }
           .surface()
         }.buttonStyle(Press())
-      }.padding(16)
-    }.refreshable { await store.refresh(sync: true) }.page("Accounts")
+      }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 112).wave(
+        String(store.syncPulse))
+    }.refreshable { await store.refreshWithStatus() }
+      .navigationDestination(item: $detail) { a in
+        if reduced {
+          AccountDetail(account: a)
+        } else {
+          AccountDetail(account: a).navigationTransition(.zoom(sourceID: a.id, in: zoom))
+        }
+      }
+      .overlay {
+        if detail != nil && !reduced {
+          Color.black.opacity(0.25).ignoresSafeArea().allowsHitTesting(false)
+        }
+      }
+      .background { Contours().ignoresSafeArea() }
+      .page("Accounts").overlay(alignment: .top) { SyncPill() }
+      .onChange(of: !reduced && phase == .active, initial: true) { _, on in tilt.enable(on) }
+      .onAppear { tilt.enable(!reduced && phase == .active) }
+      .onDisappear { tilt.enable(false) }
   }
   func reorder(_ a: Account, _ i: Int) -> some Gesture {
     LongPressGesture(minimumDuration: 0.34).sequenced(before: DragGesture(minimumDistance: 0))
@@ -98,13 +143,13 @@ struct Wallet: View {
   }
   @ViewBuilder func group(_ title: String, _ accounts: [Account]) -> some View {
     if !accounts.isEmpty {
-      Text(title).font(.headline).padding(.top, 4)
+      Text(title).font(.headline).padding(.top, 24)
       ForEach(accounts) { a in
         NavigationLink {
           AccountDetail(account: a)
         } label: {
           HStack {
-            Logo(name: a.name, account: a.id, size: 36)
+            Image(systemName: a.glyph).foregroundStyle(Color.ocean).frame(width: 36, height: 36)
             Text(a.name).lineLimit(1)
             Spacer()
             Amount(value: store.ledger.current?.balance(a.id) ?? 0, size: 17)
@@ -125,7 +170,7 @@ struct BalanceHistory: View {
     let current = rows.indices.contains(i) ? rows[i] : rows.last
     let values = rows.map { m in account.map { m.balance($0.id) } ?? m.net_worth }
     let value = values.indices.contains(i) ? values[i] : 0
-    VStack(alignment: .leading, spacing: 9) {
+    VStack(alignment: .leading, spacing: 6) {
       HStack {
         Text(account == nil ? "Net Worth" : "Balance").font(.headline)
         Spacer()
@@ -146,7 +191,7 @@ struct BalanceHistory: View {
           $0.offset % max(1, (rows.count + 4) / 5) == 0 ? $0.element.month.day.label("MMM") : ""
         }, minimumZero: false, selected: $index
       )
-      .frame(height: 120)
+      .frame(height: account == nil ? 85 : 120)
       if let current, account == nil {
         let credit = max(0, -current.cards)
         HStack {
@@ -162,81 +207,161 @@ struct BalanceHistory: View {
           }
         }.font(.caption).foregroundStyle(Color.muted)
       }
-    }.surface()
+    }.surface(14)
   }
 }
+private struct Contours: View {
+  var body: some View {
+    Canvas { ctx, size in
+      for i in 0..<39 {
+        var line = Path()
+        for x in stride(from: 0.0, through: size.width + 6, by: 6) {
+          let wave = sin(x * 0.016 + Double(i) * 0.19) * 36 + cos(x * 0.008 - Double(i) * 0.1) * 46
+          let point = CGPoint(x: x, y: wave + Double(i) * 27)
+          if x == 0 { line.move(to: point) } else { line.addLine(to: point) }
+        }
+        ctx.stroke(line, with: .color(.primary.opacity(0.035)), lineWidth: 1)
+      }
+    }.allowsHitTesting(false)
+  }
+}
+
+@MainActor @Observable final class WalletTilt {
+  private let motion = CMMotionManager()
+  var point = CGPoint.zero
+  func enable(_ on: Bool) {
+    guard on, motion.isDeviceMotionAvailable else {
+      motion.stopDeviceMotionUpdates()
+      point = .zero
+      return
+    }
+    guard !motion.isDeviceMotionActive else { return }
+    motion.deviceMotionUpdateInterval = 1 / 40
+    motion.startDeviceMotionUpdates(to: .main) { [weak self] sample, _ in
+      guard let g = sample?.gravity else { return }
+      let p = CGPoint(x: g.x, y: g.y + 0.6)
+      Task { @MainActor in self?.point = p }
+    }
+  }
+}
+
+extension Account {
+  var savings: Bool { name.localizedCaseInsensitiveContains("sav") }
+  var glyph: String {
+    switch kind {
+    case "loan": "house.fill"
+    case "investment": "chart.line.uptrend.xyaxis"
+    case "card": "creditcard.fill"
+    default: savings ? "banknote.fill" : "building.columns.fill"
+    }
+  }
+}
+
 struct Card: View {
   @Environment(Store.self) var store
+  @Environment(\.accessibilityReduceMotion) var reduce
   let account: Account
+  var tilt: WalletTilt?
+  var compact = false
+  @GestureState private var drag = CGSize.zero
   var body: some View {
     let face = store.cache.faces[String(account.id)]
     let value = store.ledger.current?.balance(account.id) ?? 0
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    let savings = face?.subtype == "savings" || account.savings
+    let gold = account.kind == "loan" || account.kind == "investment"
+    let tone = gold ? 0x8D663E : savings ? 0x075344 : account.kind == "card" ? 0x173C85 : 0x333A45
+    let base = Color(rgb: tone)
+    let point = tilt?.point ?? .zero
+    let sheen = CGPoint(x: point.x + drag.width / 220, y: point.y + drag.height / 190)
     ZStack {
+      LinearGradient(
+        colors: [base, base.mix(with: .black, by: 0.48), base],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      )
+      .brushed(0.86, tilt: reduce ? .zero : sheen)
       if let art = face?.art {
         GeometryReader { g in
-          RemoteImage(path: "receipts/" + art) { metal }
+          RemoteImage(path: "receipts/" + art) { Color.clear }
             .frame(width: g.size.width, height: g.size.height)
         }
-      } else {
-        metal
+        LinearGradient(
+          colors: [.black.opacity(0.82), .clear, .black.opacity(0.58)], startPoint: .top,
+          endPoint: .bottom)
       }
-      VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 10) {
-          if face?.art == nil {
-            Logo(name: account.name, account: account.id, size: 34)
-            Text(face?.institution ?? account.bank ?? account.name).font(.headline).lineLimit(1)
-              .minimumScaleFactor(0.72)
+      VStack(alignment: .leading, spacing: 6) {
+        HStack(spacing: 11) {
+          Image(systemName: savings ? "banknote.fill" : account.glyph)
+            .font(.title3).frame(width: 39, height: 39)
+            .background(.white.opacity(0.13), in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.23)))
+          VStack(alignment: .leading, spacing: 3) {
+            Text(account.name).font(.headline).lineLimit(1).minimumScaleFactor(0.67)
+            Text(face?.institution ?? account.bank ?? account.kind.capitalized)
+              .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.83)).lineLimit(1)
           }
           Spacer(minLength: 0)
-          HStack(spacing: 4) {
-            let credit = account.kind == "card" && value < 0
-            Amount(value: credit ? -value : value, size: 16)
-            if credit { Text("credit").font(.caption.weight(.medium)) }
-          }.padding(.vertical, 9).padding(.horizontal, 13).glassEffect(
-            .regular, in: .rect(cornerRadius: ConcentricRadius.inner(24, padding: 16)))
+          Text(account.display(value)).font(
+            .system(.subheadline, design: .rounded, weight: .semibold)
+          )
+          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
+          .padding(.vertical, 8).padding(.horizontal, 11)
+          .background(.black.opacity(0.22), in: Capsule()).overlay(
+            Capsule().strokeBorder(.white.opacity(0.15)))
         }
         Spacer()
-        if face?.art == nil {
-          Text(account.name).font(.title3.weight(.semibold))
-          if let mask = face?.mask {
-            Text("••••  " + mask).font(.body.monospacedDigit())
-          } else {
-            Text(account.kind.capitalized).font(.subheadline).foregroundStyle(Color.muted)
-          }
-        }
-      }.padding(18)
-    }.frame(height: 192).clipShape(shape)
+        HStack {
+          Text(face?.mask.map { "••••  " + $0 } ?? (face?.subtype ?? account.kind).capitalized)
+            .font(.subheadline.monospacedDigit().weight(.medium))
+          Spacer()
+          if tilt != nil { Image(systemName: "chevron.right").font(.caption.bold()) }
+        }.opacity(0.87)
+      }.padding(18).foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 1, y: 1)
+    }.frame(height: compact ? 150 : 192).clipShape(shape)
       .overlay(
         shape.strokeBorder(
           LinearGradient(
-            colors: [.white.opacity(0.48), .hairline, .hairline], startPoint: .top,
-            endPoint: .bottom), lineWidth: 1)
+            colors: [.white.opacity(0.67), .white.opacity(0.05), .black.opacity(0.55)],
+            startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
       )
-      .shadow(color: .black.opacity(0.12), radius: 5, y: 3)
+      .overlay(shape.inset(by: 2).strokeBorder(.black.opacity(0.19), lineWidth: 0.6))
+      .touchEdge(24)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 1).updating($drag) { v, s, _ in s = v.translation },
+        isEnabled: !reduce
+      )
+      .shadow(color: .black.opacity(0.34), radius: 9, y: -2)
   }
-  var metal: some View {
-    let colors: [Color] = [
-      .adaptive(0xCFDBE8, 0x334455), .adaptive(0xD3E3DC, 0x324541), .adaptive(0xE5DCD2, 0x504840),
-    ]
-    let c = colors[
-      Int(account.id.magnitude % UInt(colors.count) + UInt(colors.count - 1)) % colors.count]
-    return LinearGradient(
-      colors: [c, Color.surface, c, c.opacity(0.85)], startPoint: .topLeading,
-      endPoint: .bottomTrailing
-    )
-    .background(Color.surface)
-    .overlay {
-      Canvas { ctx, size in
-        for i in 0..<Int(size.height * 2) {
-          let y = Double(i) / 2
-          ctx.fill(
-            Path(CGRect(x: 0, y: y, width: size.width, height: 0.5)),
-            with: .color(
-              (i % 2 == 0 ? Color.white : .black).opacity(0.018 + 0.014 * sin(Double(i) * 11))))
-        }
+}
+
+struct ReconciliationShelf: View {
+  let face: CardFace
+  let bank, ledger: Int
+  var body: some View {
+    VStack(spacing: 12) {
+      HStack {
+        Label("Bank vs Tally", systemImage: "equal.circle").font(.subheadline.bold())
+        Spacer()
+        Amount(value: bank - ledger, size: 17, plus: true).foregroundStyle(Color.ocean)
       }
-    }
+      HStack(spacing: 5) {
+        metric("Bank", money(bank))
+        metric("Tally", money(ledger))
+        metric("Pending", face.pending_total.map { money($0) } ?? "—")
+        metric("In review", String(face.unreviewed_count ?? 0))
+      }
+    }.padding(14).padding(.bottom, 24)
+      .background(
+        Color.elevated.shadow(.inner(color: .black.opacity(0.15), radius: 4, y: 2)),
+        in: RoundedRectangle(cornerRadius: 24)
+      )
+      .padding(.horizontal, 7)
+  }
+  func metric(_ title: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(.caption2).foregroundStyle(Color.muted)
+      Text(value).font(.caption.bold().monospacedDigit())
+    }.lineLimit(1).minimumScaleFactor(0.65).frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 struct AccountDetail: View {
@@ -250,24 +375,18 @@ struct AccountDetail: View {
     let pending = store.pending.filter { $0.account_id == account.id }
     let rows = entries ?? store.posted.filter { $0.from_id == account.id || $0.to_id == account.id }
     List {
-      Card(account: account).padding(.vertical, 8).cleanRow().listRowSeparator(.hidden)
+      VStack(spacing: -24) {
+        if let face, let bank = face.bank_current, let ledger = face.ledger_balance {
+          ReconciliationShelf(face: face, bank: bank, ledger: ledger)
+        }
+        Card(account: account)
+      }.padding(.vertical, 12).cleanRow().listRowSeparator(.hidden)
       BalanceHistory(account: account, index: $index).padding(.vertical, 8).cleanRow()
         .listRowSeparator(.hidden)
-      if let face, let bank = face.bank_current {
-        let value = face.ledger_balance ?? store.ledger.current?.balance(account.id) ?? 0
-        DisclosureGroup {
-          LabeledContent("Bank", value: money(bank))
-          LabeledContent("Tally", value: money(value))
-          if let pending = face.pending_total { LabeledContent("Pending", value: money(pending)) }
-          if let n = face.unreviewed_count {
-            LabeledContent("Needs review (\(n))", value: money(face.unreviewed_total ?? 0))
-          }
-          if let at = face.balance_at { Text(at).font(.footnote).foregroundStyle(Color.muted) }
-        } label: {
-          Label(
-            bank == value
-              ? "Bank and Tally agree" : "Bank vs Tally  " + money(bank - value, plus: true),
-            systemImage: bank == value ? "checkmark.circle" : "equal.circle")
+      if let face, let at = face.balance_at {
+        DisclosureGroup("Balance details") {
+          LabeledContent("In review", value: money(face.unreviewed_total ?? 0))
+          Text(at).font(.footnote).foregroundStyle(Color.muted)
         }
       }
       PhotosPicker(selection: $item, matching: .images) {

@@ -110,10 +110,11 @@ struct PageChrome: ViewModifier {
   }
 }
 struct Banner: ViewModifier {
+  @Environment(\.accessibilityReduceMotion) var reduce
   @Environment(Store.self) var store
   func body(content: Content) -> some View {
     content.overlay(alignment: .bottom) {
-      if let n = store.toast {
+      if let n = store.toast, store.panel == nil || n.panel == store.panel?.id {
         HStack(spacing: 14) {
           Text(n.title).font(.subheadline.weight(.medium)).lineLimit(4)
           if let undo = n.undo {
@@ -124,11 +125,11 @@ struct Banner: ViewModifier {
           }
           Button("Dismiss", systemImage: "xmark") { store.toast = nil }.labelStyle(.iconOnly).font(
             .footnote)
-        }.padding(.horizontal, 20).padding(.vertical, 14).glassEffect(in: .rect(cornerRadius: 24))
-          .padding()
+        }.padding(.horizontal, 20).padding(.vertical, 14).glassEffect(in: Capsule())
+          .padding().padding(.bottom, store.panel == nil ? 64 : store.panel?.id == "edit" ? 68 : 0)
           .transition(.move(edge: .bottom).combined(with: .opacity)).id(n.id)
       }
-    }.animation(.snappy, value: store.toast?.id)
+    }.animation(reduce ? nil : .spring(duration: 0.42, bounce: 0.22), value: store.toast?.id)
   }
 }
 struct Amount: View {
@@ -156,7 +157,8 @@ struct Amount: View {
 struct Segments: View {
   var titles: [String]
   @Binding var selected: Int
-  @Namespace private var highlight
+  @State private var leading = 0.0
+  @State private var trailing = 1.0
   @Environment(\.accessibilityReduceMotion) private var reduce
   init(_ titles: [String], _ selected: Binding<Int>) {
     self.titles = titles
@@ -173,23 +175,32 @@ struct Segments: View {
           ).lineLimit(1).minimumScaleFactor(0.68)
             .foregroundStyle(i == selected ? Color.primary : Color.muted)
             .frame(maxWidth: .infinity, minHeight: 34)
-            .background {
-              if i == selected {
-                RoundedRectangle(cornerRadius: ConcentricRadius.inner(20, padding: 3))
-                  .fill(Color.popover).shadow(color: .black.opacity(0.09), radius: 2, y: 1)
-                  .matchedGeometryEffect(id: "track", in: highlight)
-              }
-            }.contentShape(Rectangle())
+            .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(i == selected ? .isSelected : [])
       }
-    }.padding(3).background(Color.elevated, in: Capsule())
-      .animation(reduce ? nil : .spring(duration: 0.34, bounce: 0.14), value: selected)
+    }.frame(height: 34)
+      .background {
+        GeometryReader { geo in
+          let w = geo.size.width / CGFloat(max(1, titles.count))
+          Capsule().fill(Color.popover).shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+            .frame(width: max(34, (trailing - leading) * w))
+            .offset(x: leading * w)
+        }
+      }.padding(3).background(Color.elevated, in: Capsule())
+      .onChange(of: selected, initial: true) { old, new in
+        let fast: Animation? = reduce || old == new ? nil : .spring(duration: 0.29, bounce: 0.11)
+        let slow: Animation? = reduce || old == new ? nil : .spring(duration: 0.48, bounce: 0.19)
+        withAnimation(new < old ? fast : slow) { leading = Double(new) }
+        withAnimation(new > old ? fast : slow) { trailing = Double(new + 1) }
+      }
       .sensoryFeedback(.selection, trigger: selected)
   }
 }
 struct Press: ButtonStyle {
+  var scale: CGFloat = 0.97
+  @Environment(\.accessibilityReduceMotion) var reduce
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.scaleEffect(configuration.isPressed ? 0.97 : 1).animation(
+    configuration.label.scaleEffect(configuration.isPressed && !reduce ? scale : 1).animation(
       .snappy(duration: 0.2), value: configuration.isPressed)
   }
 }
@@ -225,12 +236,15 @@ struct ActionButton: View {
 struct Badge: View {
   let category: Category?
   var size: CGFloat = 38
+  var fill: CGFloat = 1
   var body: some View {
     let paint = category?.pigment ?? Pigment(hue: 245, chroma: 0.04)
     Image(systemName: category?.symbol ?? "creditcard.fill").font(
       .system(size: size * 0.42, weight: .semibold)
     )
-    .foregroundStyle(paint.ink).frame(width: size, height: size).background(
+    .foregroundStyle(paint.ink)
+    .mask(alignment: .bottom) { Rectangle().scaleEffect(x: 1, y: fill, anchor: .bottom) }
+    .frame(width: size, height: size).background(
       paint.color, in: Circle())
   }
 }
@@ -257,7 +271,7 @@ struct RemoteImage<Fallback: View>: View {
         !Task.isCancelled
       else { return }
       store.images.setObject(result, forKey: key as NSString)
-      image = result
+      withAnimation(.easeOut(duration: 0.18)) { image = result }
     }
   }
 }
@@ -272,8 +286,11 @@ struct Logo: View {
       if store.hiddenLogos.contains(name) {
         Badge(category: category, size: size)
       } else {
-        RemoteImage(path: "logo", query: account.map { ["account": String($0)] } ?? ["name": name])
-        {
+        let useSlug =
+          account == nil && !name.isEmpty && !name.contains("/")
+          && !["color", "show", ".", ".."].contains(name)
+        let query = account.map { ["account": String($0)] } ?? (useSlug ? [:] : ["name": name])
+        RemoteImage(path: useSlug ? "logo/" + name : "logo", query: query) {
           Badge(category: category, size: size)
         }
       }

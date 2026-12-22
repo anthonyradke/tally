@@ -115,29 +115,44 @@ struct Started: Decodable {
   let message: Message
 }
 extension Client {
+  func streamRequest(_ jobID: String, after: Int) throws -> URLRequest {
+    var request = try request("assistant/jobs/" + jobID + "/stream")
+    request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+    if after > 0 { request.setValue(String(after), forHTTPHeaderField: "Last-Event-ID") }
+    return request
+  }
+
   func follow(_ initial: Job, update: @MainActor @Sendable (Job) -> Void) async throws {
     let path = "assistant/jobs/" + initial.id
     var job = initial
-    do {
-      var r = try request(path + "/stream")
-      r.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-      let (bytes, response) = try await Self.session.bytes(for: r)
-      if (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType == "text/event-stream"
-      {
-        var parser = SSE()
-        // The stream replays the journal from its beginning, including on reopen.
-        job.text = ""
-        job.events = []
-        job.proposals = []
-        for try await byte in bytes {
-          if let event = parser.feed(byte) {
-            try job.apply(event)
-            await update(job)
-            if job.status != "running" { return }
-          }
+    // The snapshot and journal share a cursor. Advance it only after decoding
+    // an entire event, so a disconnect inside a UTF-8 character is replayable.
+    var cursor = initial.seq ?? 0
+    for attempt in 0..<3 where job.status == "running" {
+      try Task.checkCancellation()
+      do {
+        let r = try streamRequest(initial.id, after: cursor)
+        let (bytes, response) = try await Self.session.bytes(for: r)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+          response.mimeType == "text/event-stream"
+        else { break }
+        if cursor == 0 {
+          job.text = ""
+          job.events = []
+          job.proposals = []
         }
-      }
-    } catch { try Task.checkCancellation() }
+        var parser = SSE()
+        for try await byte in bytes {
+          guard let event = parser.feed(byte), let id = Int(event.id), id > cursor else { continue }
+          try job.apply(event)
+          cursor = id
+          job.seq = id
+          await update(job)
+          if job.status != "running" { return }
+        }
+      } catch { try Task.checkCancellation() }
+      if attempt < 2 { try await Task.sleep(for: .milliseconds(180 * (attempt + 1))) }
+    }
     var after = 0
     while job.status == "running" {
       try Task.checkCancellation()

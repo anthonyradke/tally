@@ -24,6 +24,7 @@ enum Panel: Identifiable {
 struct Notice: Identifiable {
   let id = UUID()
   let title: String
+  let panel: String?
   let undo: (@MainActor () -> Void)?
 }
 @MainActor @Observable final class Store {
@@ -48,6 +49,20 @@ struct Notice: Identifiable {
   var offline = false
   var loaded = false
   var syncing = false
+  var syncLabel: String?
+  var syncPulse = 0
+  func refreshWithStatus() async {
+    guard syncLabel != "Syncing" else { return }
+    syncPulse += 1
+    let id = syncPulse
+    syncLabel = "Syncing"
+    syncFailed = false
+    await refresh(sync: true)
+    syncLabel = offline || syncFailed ? "Failed" : "Synced"
+    try? await Task.sleep(for: .milliseconds(900))
+    if syncPulse == id { syncLabel = nil }
+  }
+  private var syncFailed = false
   var flushing = false
   var lock: PrivacyLock
   var authenticating = false
@@ -85,7 +100,7 @@ struct Notice: Identifiable {
     }
   }
   func notice(_ title: String, undo: (@MainActor () -> Void)? = nil) {
-    let n = Notice(title: title, undo: undo)
+    let n = Notice(title: title, panel: panel?.id, undo: undo)
     toast = n
     Task {
       try? await Task.sleep(for: .seconds(6))
@@ -157,7 +172,10 @@ struct Notice: Identifiable {
     if sync && !syncing {
       syncing = true
       do { try await client.write("bank/sync") } catch let e as Failure where e.status == 404 {
-      } catch { notice(error.localizedDescription) }
+      } catch {
+        syncFailed = true
+        notice(error.localizedDescription)
+      }
       syncing = false
     }
     guard writes == 0 else { return }
@@ -180,7 +198,7 @@ struct Notice: Identifiable {
       Task.detached(priority: .utility) { try? file.write(snapshot, to: "cache.json") }
       if let bank = results.2 {
         banks = bank
-        async let queue = try? client.get("bank/inbox", [BankRow].self)
+        async let queue = try? client.get("checkin", [BankRow].self, legacyPath: "bank/inbox")
         async let holds = try? client.get("bank/pending", [BankRow].self)
         async let auto = try? client.get("bank/recent", [BankRow].self)
         let lists = await (queue, holds, auto)

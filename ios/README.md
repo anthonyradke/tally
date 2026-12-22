@@ -1,12 +1,12 @@
 # Tally for iPhone
 
-Open `Tally.xcodeproj` and run the shared Tally scheme on an iPhone or simulator running iOS 26 or later. Xcode resolves the pinned Plaid LinkKit package. The app uses Swift 6 and SwiftUI.
+Open `Tally.xcodeproj` and run the shared Tally scheme on an iPhone or simulator running iOS 26 or later. Install the Metal Toolchain in Xcode Settings → Components. Xcode resolves the pinned Plaid LinkKit package. The app uses Swift 6 and SwiftUI.
 
 ## Connection
 
 On first launch, enter the Tally server address and optional bearer token. Test the connection, then save it. You can change it later in Settings → Server & Token. The app uses HTTPS and permits HTTP for loopback development. Saved credentials stay in this device’s Keychain.
 
-For a private build, the optional ignored `Config/Local.xcconfig` can define `TALLY_SERVER` and override `DEVELOPMENT_TEAM`. For an HTTPS address in an xcconfig file, use the form `https:/$()/example.invalid` so the double slash isn’t parsed as a comment. The address becomes part of the app bundle. Keep tokens out of build settings.
+For a private build, the optional ignored `Config/Local.xcconfig` can define `TALLY_SERVER` and `DEVELOPMENT_TEAM`. For an HTTPS address in an xcconfig file, use the form `https:/$()/example.invalid` so the double slash isn’t parsed as a comment. The address becomes part of the app bundle. Keep tokens out of build settings.
 
 ## Local demo
 
@@ -32,6 +32,16 @@ xcodebuild test -project ios/Tally.xcodeproj -scheme Tally \
 ```
 
 The unit tests run offline. The navigation test skips when the loopback demo API is unavailable. It checks period control placement, all four tabs, transaction entry while the keyboard is visible, Settings, and Ask. It leaves the ledger unchanged.
+
+### Bank and motion demos
+
+For the opt-in tests, use `uv run python -m tests.serve_demo` instead of the server above. It creates two mapped accounts, three bank reviews and a pending authorization. The bank runs offline. The tests change this temporary ledger, so restart the demo server for each run. Stopping it removes both databases.
+
+```sh
+xcodebuild test -project ios/Tally.xcodeproj -scheme Tally \
+  -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
+  -parallel-testing-enabled NO 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG TALLY_DEMOS'
+```
 
 ## Data and recovery
 

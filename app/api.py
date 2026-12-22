@@ -1,5 +1,5 @@
 """JSON API core: bootstrap + transactions. Thin by design: rules live in engine/service; this shapes I/O.
-Amounts are integer cents on the wire except request bodies, which carry dollars (see ios/src/lib/api.ts).
+Amounts are integer cents on the wire except request bodies, which carry dollars (see ios/Tally/Models.swift).
 Companion routers: api_ops (reconcile, month end), api_admin (settings CRUD), api_recurring, api_files (receipts).
 Every route takes `con: Con`, a connection that lives exactly as long as the request (db.session)."""
 from __future__ import annotations
@@ -283,6 +283,41 @@ def create_split(b: Body, con: Con):
     con.commit()
     rows = {r["id"]: r for r in _full(con, ids)}
     return [rows[i] for i in ids]
+
+
+@router.post("/transactions/{txn_id}/split")
+def split_purchase(txn_id: int, b: Body, con: Con):
+    """Keep the original id, metadata and bank link. Move only others' shares to receivables."""
+    people = id_list(b.get("people"), "people")
+    category = whole(b.get("category_id"), "Transfer category")
+    expected = whole(b.get("expected_cents"), "Original cents")
+    if not people or len(people) != len(set(people)):
+        bad("Pick each person once.")
+    con.execute("BEGIN IMMEDIATE")
+    st = service.load(con)
+    t = next((t for t in st.txns if t.id == txn_id), None)
+    if not t:
+        raise HTTPException(404)
+    original = _full(con, [txn_id])[0]
+    if original["split_group"] or t.amount != expected:
+        raise HTTPException(409, {"errors": ["Purchase changed. Refresh and check the split."]})
+    if st.cat[t.category_id].type != "Spending" or t.amount < len(people) + 1:
+        bad("Split a purchase with at least one cent per person.")
+    if not any(c.id == category and c.type == "Transfer" for c in st.categories):
+        bad("Choose a transfer category.")
+    allowed = {a.id for a in owes.accounts(st) if a.kind == "cash" and a.id != t.from_id}
+    if not set(people) <= allowed:
+        bad("Choose active owes-me cash accounts.")
+    group = uuid.uuid4().hex
+    share, extra = divmod(t.amount, len(people) + 1)
+    ids = [_write(st, replace(t, amount=share + int(extra > 0)), {"split_group": group})]
+    for i, dest in enumerate(people, 1):
+        line = replace(t, id=None, to_id=dest, category_id=category, amount=share + int(i < extra))
+        ids.append(_write(st, line, {"split_group": group}))
+    provenance.mark(con, ids, provenance.OWNER)
+    rows = _full(con, ids)
+    con.commit()
+    return rows
 
 
 @router.get("/transactions/{txn_id}")

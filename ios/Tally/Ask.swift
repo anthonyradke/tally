@@ -13,6 +13,7 @@ struct Ask: View {
   @State private var reason: String?
   @State private var inspect: Entry?
   @State private var task: Task<Void, Never>?
+  @State private var flights = Flights()
   @FocusState private var focused: Bool
   private struct Status: Decodable {
     let ready: Bool
@@ -32,6 +33,23 @@ struct Ask: View {
         discussion
       }
     }.screen()
+      .safeAreaInset(edge: .top) {
+        if !history
+          && (messages.contains { !$0.proposals.isEmpty } || job?.proposals.isEmpty == false)
+        {
+          HStack {
+            Text("Spending this month").font(.caption.weight(.medium))
+            Spacer()
+            Amount(value: store.ledger.current?.spent ?? 0, size: 18)
+              .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+              } action: { frame in
+                flights.target = CGPoint(x: frame.midX, y: frame.midY)
+              }
+          }.padding(.horizontal, 20).padding(.vertical, 9).background(Color.canvas)
+        }
+      }
+      .overlay { MetricTrailOverlay(flights: flights) }
       .navigationTitle(history ? "Conversations" : "Ask").navigationBarTitleDisplayMode(.inline)
       .toolbar {
         Close()
@@ -126,7 +144,11 @@ struct Ask: View {
       ).textSelection(.enabled)
     }
     if let error { Text(error).foregroundStyle(.red) }
-    if let cid { ForEach(proposals) { card in ProposalView(card: card, cid: cid) } }
+    if let cid {
+      ForEach(proposals) { card in
+        ProposalView(card: card, cid: cid, flights: flights).disabled(job != nil)
+      }
+    }
   }
   @ViewBuilder func citations(_ items: [Citation]) -> some View {
     ForEach(Array(items.enumerated()), id: \.offset) { _, c in
@@ -152,7 +174,10 @@ struct Ask: View {
         }
       }
       HStack(alignment: .bottom) {
-        TextField("Ask about your money", text: $draft, axis: .vertical).lineLimit(1...5).focused(
+        TextField(
+          "Ask about your money", text: $draft,
+          prompt: Text("Ask about your money").foregroundStyle(Color.muted), axis: .vertical
+        ).lineLimit(1...5).focused(
           $focused
         ).padding(.vertical, 11)
         if let job {
@@ -166,9 +191,10 @@ struct Ask: View {
             .disabled(draft.trimmed.isEmpty || pending || reason != nil)
         }
       }
-    }.padding(.leading, 18).padding(.trailing, 9).padding(.vertical, 8).glassEffect(
-      in: .rect(cornerRadius: 28)
-    ).padding(14)
+    }.padding(.leading, 18).padding(.trailing, 9).padding(.vertical, 8)
+      .background(Color.surface, in: RoundedRectangle(cornerRadius: 28))
+      .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
+      .modifier(AgentRimModifier(active: job?.status == "running" || pending)).padding(14)
   }
   var conversationList: some View {
     List {
@@ -300,6 +326,8 @@ struct ProposalView: View {
   @Environment(Store.self) var store
   var card: Proposal
   let cid: String
+  let flights: Flights
+  @State private var frame = CGRect.zero
   @State private var override: Bool?
   var applied: Bool { override ?? (card.state == "applied") }
   var body: some View {
@@ -312,18 +340,19 @@ struct ProposalView: View {
       ForEach(Array((card.entries ?? []).prefix(4).enumerated()), id: \.offset) { _, e in
         LabeledContent(e.what, value: money(e.cents)).font(.footnote)
       }
-      ActionButton(
+      LiftConfirmButton(
         title: applied ? "Undo" : "Apply", symbol: applied ? "arrow.uturn.backward" : "checkmark"
       ) {
         let next = !applied
         let body = ["conversation_id": cid, "proposal_id": card.id]
-        store.commit(next ? "Applied change" : "Change undone") { yes in
-          override = yes ? next : !next
-        } save: {
-          try await store.client.write(next ? "assistant/apply" : "assistant/undo", "POST", body)
-        } reverse: {
-          try await store.client.write(next ? "assistant/undo" : "assistant/apply", "POST", body)
-        }
+        try await store.client.write(next ? "assistant/apply" : "assistant/undo", "POST", body)
+        override = next
+        if next { flights.launch(frame, .gain) }
+        Task { await store.refresh() }
+      }.onGeometryChange(for: CGRect.self) {
+        $0.frame(in: .global)
+      } action: {
+        frame = $0
       }
     }.surface()
   }

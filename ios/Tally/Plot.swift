@@ -169,3 +169,33 @@ struct StepperTitle: View {
     }
   }
 }
+
+struct CurvedArcScrubber: View {
+  let count: Int
+  @Binding var selection: Int?
+  var body: some View {
+    GeometryReader { geo in
+      Canvas { ctx, size in
+        for i in 0..<count {
+          let u = Double(i) / Double(max(1, count - 1))
+          let x = 6 + u * (size.width - 12)
+          let y = 13 - 6 * sin(u * .pi)
+          let active = i == selection
+          let h = active ? 11.0 : i % 5 == 0 ? 7.0 : 4.0
+          var tick = Path()
+          tick.move(to: CGPoint(x: x, y: y))
+          tick.addLine(to: CGPoint(x: x + (u - 0.5) * h * 0.55, y: y + h))
+          ctx.stroke(
+            tick, with: .color(active ? .ocean : .muted.opacity(0.52)),
+            style: .init(lineWidth: active ? 3 : 1.5, lineCap: .round))
+        }
+      }.contentShape(Rectangle())
+        .gesture(
+          DragGesture(minimumDistance: 0).onChanged { drag in
+            guard count > 0 else { return }
+            let fraction = (drag.location.x - 6) / max(1, geo.size.width - 12)
+            selection = max(0, min(count - 1, Int((fraction * CGFloat(count - 1)).rounded())))
+          })
+    }.frame(height: 27).accessibilityHidden(true)
+  }
+}

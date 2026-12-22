@@ -7,6 +7,7 @@ struct SettingsView: View {
   @AppStorage("accent") var accent = 0
   @AppStorage("ticker") var ticker = false
   @AppStorage("tickerSpeed") var speed = 5.0
+  @State private var icon = UIApplication.shared.alternateIconName
   @State private var version = ""
   @State private var csv: Export?
   struct Health: Decodable { let version, database: String }
@@ -40,7 +41,7 @@ struct SettingsView: View {
         }.badge(store.waiting.count)
       }
       Section("Appearance") {
-        Segments(["System", "Light", "Dark"], $look)
+        CelestialThemeToggle(look: $look).alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         HStack {
           Text("Accent")
           Spacer()
@@ -61,15 +62,24 @@ struct SettingsView: View {
         NavigationLink {
           Icons()
         } label: {
-          Label("App Icon", systemImage: "app")
-        }
+          Label {
+            Text("App Icon")
+          } icon: {
+            if let image = iconPreview(icon) {
+              Image(uiImage: image).resizable().frame(width: 27, height: 27).clipShape(
+                RoundedRectangle(cornerRadius: 6))
+            } else {
+              Image(systemName: "app.fill")
+            }
+          }.onAppear { icon = UIApplication.shared.alternateIconName }
+        }.alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         Toggle("Ticker", isOn: $ticker)
         if ticker {
           Slider(value: $speed, in: 3...12, step: 1) { Text("Interval") }
           Text("Show each account for \(Int(speed)) seconds")
         }
       }
-      Section("Security & data") {
+      Section("Security & Data") {
         Toggle(
           "Face ID",
           isOn: Binding(
@@ -89,7 +99,7 @@ struct SettingsView: View {
           Connection()
         } label: {
           Label("Server & Token", systemImage: "server.rack")
-        }
+        }.alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         Menu {
           Button("Transactions") { export("log") }
           Button("Month Totals") { export("months") }
@@ -101,7 +111,8 @@ struct SettingsView: View {
         LabeledContent("Tally", value: "\(Client.version) (\(Client.build))")
         LabeledContent("Server", value: version.isEmpty ? "Unavailable" : version)
       }.foregroundStyle(Color.muted).font(.footnote)
-    }.navigationTitle("Settings").toolbar { Close() }
+    }.environment(\.defaultMinListRowHeight, 48).navigationTitle("Settings").toolbar { Close() }
+      .preferredColorScheme(look == 0 ? nil : look == 1 ? .light : .dark)
       .sheet(item: $csv) { file in ShareFile(url: file.url).presentationDetents([.medium, .large]) }
       .task {
         if let health = try? await store.client.get("health", Health.self) {
@@ -210,6 +221,10 @@ struct Connection: View {
       }
   }
 }
+private func iconPreview(_ name: String?) -> UIImage? {
+  UIImage(named: name.map { "Preview-" + $0 } ?? "AppIcon60x60")
+}
+
 struct Icons: View {
   @State var icon = UIApplication.shared.alternateIconName
   @Environment(Store.self) var store
@@ -233,7 +248,7 @@ struct Icons: View {
       }
     } label: {
       HStack {
-        if let image = UIImage(named: (name ?? "AppIcon") + "60x60") {
+        if let image = iconPreview(name) {
           Image(uiImage: image).resizable().frame(width: 42, height: 42).clipShape(
             RoundedRectangle(cornerRadius: 10))
         }
@@ -329,6 +344,19 @@ struct AccountEdit: View {
         await store.refresh()
         dismiss()
       }
+      if account.id != 0 {
+        Section {
+          HoldToDelete(title: "Delete Account") {
+            store.attempt {
+              try await store.client.write("accounts/\(account.id)", "DELETE")
+              await store.refresh()
+              dismiss()
+            }
+          }
+        } footer: {
+          Text("Only unused accounts can be deleted. This can’t be undone.")
+        }
+      }
     }.navigationTitle("Account").onAppear { balance = money(account.start_balance) }
   }
 }
@@ -376,7 +404,10 @@ struct Cleanup: View {
         }
       }
     }.navigationTitle("Cleanup").task {
-      do { items = try await store.client.get("names/cleanup", [Suggestion].self) } catch {
+      do {
+        items = try await store.client.get(
+          "cleanup", [Suggestion].self, legacyPath: "names/cleanup")
+      } catch {
         store.notice(error.localizedDescription)
       }
     }

@@ -4,7 +4,7 @@ Run: uvicorn app.main:app --host 127.0.0.1 --port 8000"""
 from __future__ import annotations
 import asyncio, contextlib, csv, decimal, io, logging, sqlite3
 from datetime import date
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from . import app_seen, assistant, auth, connector_auth, db, recurring, service, tally_events
 from .api import Con, router as api_router
@@ -14,9 +14,9 @@ from .api_assistant import router as assistant_router
 from .api_connector import router as connector_router
 from .api_connector_fix import router as connector_fix
 from .api_connector_updates import router as connector_updates
-from .api_bank import hook as bank_hook, router as bank_router, sync_loop
+from .api_bank import _on, inbox, hook as bank_hook, router as bank_router, sync_loop
 from .api_logos import cards as cards_router, router as logos_router
-from .api_names import router as names_router
+from .api_names import cleanup, router as names_router
 from .api_setup import router as setup_router
 from .api_deleted import purge, router as deleted_router
 from .api_files import oversize, sweep, router as files_router
@@ -71,6 +71,8 @@ class _NoQuery(logging.Filter):
             path = a[2].split("?", 1)[0]
             if path.startswith("/api/bank/webhook/"):
                 path = "/api/bank/webhook/[redacted]"
+            if path.startswith("/api/logo/") and path not in ("/api/logo/color", "/api/logo/show"):
+                path = "/api/logo/[redacted]"
             record.args = (*a[:2], path, *a[3:])
         return True
 
@@ -102,6 +104,11 @@ for r in (api_router, ops_router, admin_router, recurring_router, files_router, 
           setup_router, logos_router, bank_hook, cards_router, names_router, assistant_router,
           connector_router, connector_fix, connector_updates):
     app.include_router(r)
+
+
+# Same app credentials and bank availability checks as the original routes.
+app.get("/api/checkin", dependencies=[Depends(_on)])(inbox)
+app.get("/api/cleanup")(cleanup)
 
 
 @app.exception_handler(OverflowError)

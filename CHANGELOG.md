@@ -5,8 +5,17 @@ Tally follows [semantic versioning](https://semver.org): **MAJOR.MINOR.PATCH**.
 - **MINOR** (3.1.0): new features. Existing things keep working.
 - **PATCH** (3.0.1): fixes and polish, no new features.
 
-The number lives in `ios/app.json` (shown at the bottom of Settings), `ios/package.json` and `pyproject.toml`. Each
-release gets a git tag (`v3.0.0`) and an entry here, newest first.
+The release number lives in `ios/Config/Base.xcconfig` and `pyproject.toml`.
+
+## 6.0.0 (2026-12-21)
+
+- Rebuilt the iPhone app in SwiftUI for iOS 26. Summary has an interactive spending chart, cash flow columns
+  and a monthly recap. Wallet cards respond to touch and tilt. Reduce Motion keeps the controls usable without effects.
+- Added a swipeable Bank Check-In with a list option and Undo. Routine bank sync preserves ledger balances.
+  Account details show discrepancies, pending amounts and rows waiting for review.
+- Added category shares, recurring bills, spending highlights and a cent-preserving split for existing purchases.
+- Added decimal keypad entry and a persistent offline queue. Ask streams work and answers and resumes after a disconnect.
+- Updated CI to run the frozen Python environment, Ruff and the backend tests.
 
 ## 5.0.1 (2026-12-11)
 

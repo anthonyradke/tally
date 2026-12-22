@@ -52,7 +52,7 @@ or are text the owner's history always files as that move (`bank_moves.obvious`)
 is asked about ("was this a transfer from Savings, or money from someone?"), and a payment-app row is never paired
 with a transfer between the owner's own accounts.
 A row points at the entry it became, and every sync checks those pointers, so the ledger can be replaced without the
-two drifting apart. Each connected cash or card account is anchored to the bank's balance.
+two drifting apart. Routine sync preserves starting balances. The app displays bank and ledger balances together.
 
 New rows arrive through Plaid's webhook. Its route is the only one outside the API login: the URL carries a secret
 (the last part of `PLAID_WEBHOOK_URL`), and each message must carry Plaid's ES256 signature over its exact body, under
@@ -85,9 +85,8 @@ environment variables, so the app's token and the Plaid keys never reach it.
 
 A suggested change (rename or recategorize entries, rename a merchant everywhere, add an entry) is checked with the
 same code as the route that would make it and comes back as a card. Apply goes through that route and keeps what it
-replaced, for Undo. React Native's `fetch` can't read a streamed body, so the app polls the answer every 250 ms; each
-poll sends the last event it saw and gets back only what changed (`app/assistant_events.py`), which is how tool calls
-show live as rows. One answer runs at a time, stopped after 180 seconds or 30 seconds without a poll.
+replaced, for Undo. The client follows server-sent events and resumes from the last complete event ID.
+Polling remains available if a stream fails. The server runs one answer at a time.
 
 A question can carry entries ("Ask about this", `app/assistant_cite.py`). The app sends only their ids (`cited`, at
 most 20); the server checks them against the ledger, stores a snapshot of each from the ledger with the question, and
@@ -113,51 +112,10 @@ their magic bytes, and `/docs` and `/openapi.json` are off. Writes run in a thre
 
 ## The app
 
-The app is Expo Router, one file per screen under `ios/src/app`, with four tabs (Summary, Activity, Insights,
-Accounts) and sheets for adding, the check-in, Ask and Settings. The logic behind each screen lives in plain modules
-under `ios/src/design` (`trends.ts`, `period.ts`, `story.ts`, `ticker.ts`, `ledger.ts`), which the tests in `ios/test`
-cover without rendering anything.
-
-### Data
-
-React Query caches every answer and keeps the last good ones on the phone, so a cold start paints at once and works
-offline. Entries made offline wait in an outbox keyed by a client-generated id; the server treats that id as
-idempotent, so a retry after a dropped response never adds a duplicate.
-
-### The top of each tab
-
-All four tabs share a title bar with Settings, Ask and Add (`ios/src/design/ui/TopBar.tsx`). Each tab starts
-with an optional balance ticker that scrolls with the page. The tickers share one position across tabs.
-Only the focused tab advances it. Activity keeps search and filters together below the ticker.
-
-### Themes
-
-`ios/src/design/theme.ts` builds one palette per theme and mode from Apple's system colors and the theme's own accent,
-background, cards and glow (`themes.ts`). Summary and Accounts use the dark accent on a shared dark chart
-surface in both modes. The glow sits behind each tab's stack so iOS can follow the page's scroll view.
-
-### Order and names you set
-
-The wallet's card order, Activity's filter order, names and visible accounts, and the ticker's order, symbols, shown
-items and speed are kept on the phone
-(`ios/src/design/prefs.ts`), like the theme. Dragging uses one component (`Sortable.tsx`) that runs the move on the UI
-thread and hands back the new order when the item lands.
-
-### Summary's periods
-
-`/api/bootstrap` includes `daily`, a map from ISO dates to category IDs and signed cents. It groups posted
-Spending and Money in rows from the same ledger snapshot as the monthly balances. Refunds reduce spending,
-inactive categories retain their history and scheduled rows wait for their posting date. This lets Summary
-and Insights change periods offline without storing transaction descriptions for every day. For older
-servers, `useDaily` pages through the requested dates and keeps only dates, category IDs and amounts.
-
-A day, week, month or year is compared with the periods just before it (28 days, 4 weeks, 3 months or 2 years), each
-wholly inside the ledger, by the same point in the period, so rent on the 1st doesn't read as running ahead.
-
-### Face ID
-
-With the lock on, screens mount only after Face ID passes on a cold start, and links that arrive while locked wait
-until it does.
+The iPhone client uses SwiftUI and Swift 6. `Store` owns the ledger snapshot, account metadata,
+review queues and serialized writes. `Transport.swift` handles requests, Keychain and protected local files.
+Each queued manual entry retains its client ID across retries. `Motion.swift` and `Shaders.metal` provide
+the shared interactions. The app uses the bootstrap snapshot’s daily category totals for offline comparisons.
 
 ## Backups
 

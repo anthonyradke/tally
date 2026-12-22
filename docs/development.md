@@ -26,34 +26,8 @@ local time.
 
 ## Running the app
 
-The app needs native modules that Expo Go doesn't include, so it runs as its own build. `EXPO_PUBLIC_TALLY_URL` sets
-the server it talks to first; it can be changed later in Settings › Server.
-
-```sh
-cd ios
-npm install
-EXPO_PUBLIC_TALLY_URL=http://localhost:8000 npx expo run:ios                 # simulator
-npx expo run:ios --device --configuration Release                            # a connected iPhone
-```
-
-On a phone, `http://` works only for `localhost`; use the server's HTTPS address (Tailscale Serve gives one).
-
-### On a phone with a free Apple ID
-
-Run `npx expo prebuild --platform ios` once, open `ios/ios/Tally.xcworkspace`, and pick a Personal Team under Signing
-& Capabilities. Then build with the command above, and trust the profile on the phone under Settings › General › VPN
-& Device Management. Re-running the build installs over the old copy and keeps its cached data and queued entries.
-Builds signed this way expire after 7 days. If Xcode reports that no profile was found, build with `xcodebuild
--allowProvisioningUpdates` and your team ID set as `DEVELOPMENT_TEAM`, then install the `.app` with
-`xcrun devicectl device install app`.
-
-`expo prebuild` rewrites the scripts in `ios/package.json`; leave that change uncommitted.
-
-### Browser preview
-
-For layout work without a phone, `npx expo start --web --port 8082` plus `node scripts/preview.mjs` serves the web
-build and the API from one origin on `http://127.0.0.1:8090`. `API_PORT=8001` points it at a backend on another port.
-SF Symbols draw as simple stand-ins on the web, and Face ID and Plaid Link don't run there.
+Open `ios/Tally.xcodeproj` and select the Tally scheme. Install the Metal Toolchain component if Xcode asks for it.
+See the [native build and test instructions](../ios/README.md). HTTP connections are limited to loopback.
 
 ## Bank sync on a server
 
@@ -73,19 +47,9 @@ tests never run the CLI: they replay `tests/fixtures/assistant_stream.jsonl`, a 
 
 ## Checks
 
-These run on every push to `main` (`.github/workflows/check.yml`) and should pass before a commit:
-
-```sh
-uv run ruff check . && uv run pytest -q                    # backend
-cd ios && npm test && npm run typecheck && npx expo lint   # app
-```
-
-Backend tests each run against a throwaway database. App tests cover the logic behind the screens (the modules in
-`ios/src/design`) with Node's test runner, without rendering anything.
+CI runs `uv sync --frozen`, `uv run ruff check .` and `uv run pytest -q`. Run the native tests separately on a Mac.
 
 ## Releases
 
-Versions follow semver and are logged in `CHANGELOG.md`. A release sets the same number in `pyproject.toml`,
-`ios/app.json` and `ios/package.json` (then `uv lock` and `npm install` to update the lock files) and is tagged
-`vX.Y.Z`. The app shows the version it was built with in Settings, and sends it with each request, so the server can
-tell which build a phone runs.
+Update `CHANGELOG.md`, `pyproject.toml` and `ios/Config/Base.xcconfig`, then run `uv lock`.
+Settings displays the app version and build number sent with each request.

@@ -33,6 +33,13 @@ struct EntryLink: View {
   var select: (() -> Void)?
   var selecting = false
   var selected = false
+  var flights: Flights?
+  @State private var bounds = CGRect.zero
+  func remove() {
+    flights?.launch(
+      bounds, store.ledger.category(entry.category_id)?.pigment.color ?? .ocean, dust: true)
+    store.delete(entry)
+  }
   var body: some View {
     Button {
       if selecting { select?() } else { store.panel = .detail(entry) }
@@ -44,15 +51,21 @@ struct EntryLink: View {
         EntryRow(entry: entry, account: account)
       }
     }.buttonStyle(.plain)
+      .accessibilityIdentifier("ledger-entry-\(entry.id)")
+      .onGeometryChange(for: CGRect.self) {
+        $0.frame(in: .global)
+      } action: { frame in
+        if abs(frame.minX) < 50 { bounds = frame }
+      }
       .swipeActions {
-        Button("Delete", systemImage: "trash", role: .destructive) { store.delete(entry) }
+        Button("Delete", systemImage: "trash", role: .destructive, action: remove).tint(.red)
       }
       .contextMenu {
         Button("Edit", systemImage: "pencil") { store.panel = .edit(entry) }
         Button("Ask About This", systemImage: "bubble.left") { store.panel = .ask([entry], "") }
         if let select { Button("Select", systemImage: "checkmark.circle", action: select) }
         Button("Hide Logo", systemImage: "eye.slash") { store.hide(entry.what) }
-        Button("Delete", systemImage: "trash", role: .destructive) { store.delete(entry) }
+        Button("Delete", systemImage: "trash", role: .destructive, action: remove)
       } preview: {
         VStack(spacing: 12) {
           Logo(name: entry.what, category: store.ledger.category(entry.category_id), size: 62)
@@ -96,6 +109,8 @@ struct Activity: View {
   @State private var result: [Entry]?
   @State private var pull = 0
   @Namespace private var field
+  @State private var flights = Flights()
+  @Environment(\.accessibilityReduceMotion) var reduce
   private var parameters: [String: String] {
     [
       "q": query, "accounts": accounts.sorted().map(String.init).joined(separator: ","),
@@ -161,6 +176,9 @@ struct Activity: View {
         }
         if all.isEmpty && pending.isEmpty { ContentUnavailableView.search(text: query).cleanRow() }
       }.listStyle(.plain).scrollContentBackground(.hidden).scrollDismissesKeyboard(.interactively)
+        .opacity(searching && query.isEmpty ? 0.56 : 1)
+        .scaleEffect(searching && query.isEmpty && !reduce ? 0.977 : 1, anchor: .top)
+        .animation(reduce ? nil : .snappy, value: searching && query.isEmpty)
         .onScrollGeometryChange(for: Int.self) { g in
           Int(max(0, -g.contentOffset.y - g.contentInsets.top))
         } action: { _, n in
@@ -188,6 +206,7 @@ struct Activity: View {
         }.padding().glassEffect().padding(.horizontal)
       }
     }
+    .overlay { MetricTrailOverlay(flights: flights) }
     .page("Activity")
     .sheet(isPresented: $showingFilter) { filterSheet }
     .task(id: parameters.descriptionSorted + String(store.revision)) {
@@ -230,7 +249,7 @@ struct Activity: View {
         } else {
           store.notice("Choose up to 20 transactions.")
         }
-      }, selecting: !selection.isEmpty, selected: selection.contains(e))
+      }, selecting: !selection.isEmpty, selected: selection.contains(e), flights: flights)
   }
   func openSearch() {
     searching = true
@@ -246,7 +265,10 @@ struct Activity: View {
           if !query.isEmpty {
             Button("Clear", systemImage: "xmark.circle.fill") { query = "" }.labelStyle(.iconOnly)
           }
-        }.padding(.horizontal, 12).frame(height: 42).background(Color.elevated, in: Capsule())
+        }.padding(.horizontal, 12).frame(height: 40)
+          .background {
+            Capsule().fill(.clear).glassEffect().matchedGeometryEffect(id: "shell", in: field)
+          }
         Button("Cancel") {
           query = ""
           focused = false
@@ -269,10 +291,13 @@ struct Activity: View {
           Image(systemName: "magnifyingglass").matchedGeometryEffect(id: "search", in: field).frame(
             width: 40, height: 40)
         }
-        .buttonStyle(.plain).glassEffect(.regular.interactive()).accessibilityLabel("Search")
+        .buttonStyle(.plain).background {
+          Capsule().fill(.clear).glassEffect().matchedGeometryEffect(id: "shell", in: field)
+        }
+        .accessibilityLabel("Search")
       }
     }.padding(.horizontal, 12).padding(.vertical, 6).background(Color.canvas)
-      .animation(.spring(duration: 0.34), value: searching)
+      .animation(reduce ? nil : .spring(duration: 0.43, bounce: 0.18), value: searching)
   }
   var filterSheet: some View {
     NavigationStack {
@@ -316,6 +341,7 @@ struct Detail: View {
   @State private var receipt = false
   @State private var edit = false
   @State private var asking = false
+  @State private var splitting = false
   struct Brand: Decodable {
     var color: String?
     var wash: Bool?
@@ -337,7 +363,12 @@ struct Detail: View {
           if !e.tags.isEmpty { Text(e.tags.map { "#" + $0 }.joined(separator: " ")) }
           if e.receipt != nil { Button("Show Receipt", systemImage: "doc") { receipt = true } }
         }.surface()
-        Button("Ask About This", systemImage: "bubble.left") { asking = true }.buttonStyle(.glass)
+        HStack {
+          Button("Ask About This", systemImage: "bubble.left") { asking = true }
+          if category?.flow == 0 && e.amount > 1 && e.split_group == nil {
+            Button("Split", systemImage: "person.2.fill") { splitting = true }
+          }
+        }.buttonStyle(.glass)
         group("Split purchase", split)
         group("More at " + e.what, more)
         if !store.hiddenLogos.contains(e.what) {
@@ -358,6 +389,7 @@ struct Detail: View {
     )
     .navigationBarTitleDisplayMode(.inline).toolbar { Button("Edit") { edit = true } }
     .sheet(isPresented: $edit) { NavigationStack { Editor(entry: e) }.feedback() }
+    .sheet(isPresented: $splitting) { NavigationStack { SplitMergeView(entry: e) }.feedback() }
     .sheet(isPresented: $asking) { NavigationStack { Ask(entries: [e], prompt: "") }.feedback() }
     .sheet(isPresented: $receipt) { if let file = e.receipt { Receipt(file: file) } }
     .task(id: e) {
@@ -413,5 +445,111 @@ struct Receipt: View {
           })
       }.navigationTitle("Receipt").toolbar { Close() }
     }
+  }
+}
+
+struct SplitMergeView: View {
+  let entry: Entry
+  var initial: Int?
+  @Environment(Store.self) var store
+  @Environment(\.dismiss) var dismiss
+  @Environment(\.accessibilityReduceMotion) var reduce
+  @State private var selected: [Int] = []
+  @State private var transfer = 0
+  @State private var adding = false
+  @Namespace private var cluster
+  var people: [Account] {
+    store.ledger.accounts.filter {
+      $0.active && $0.kind == "cash" && $0.id != entry.from_id
+        && $0.name.localizedCaseInsensitiveContains("owes me")
+    }
+  }
+  static func shares(_ cents: Int, count: Int) -> [Int] {
+    guard count > 0 else { return [] }
+    return (0..<count).map { cents / count + ($0 < cents % count ? 1 : 0) }
+  }
+  func name(_ id: Int) -> String {
+    store.ledger.account(id)?.name.replacingOccurrences(
+      of: "(owes me)", with: "", options: .caseInsensitive
+    ).trimmed ?? "You"
+  }
+  func toggle(_ id: Int) {
+    if selected.contains(id) { selected.removeAll { $0 == id } } else { selected.append(id) }
+  }
+  func chip(_ id: Int) -> some View {
+    Button {
+      toggle(id)
+    } label: {
+      Text(name(id)).lineLimit(1).font(.subheadline.bold()).padding(.horizontal, 15).frame(
+        height: 44
+      )
+      .background(selected.contains(id) ? Color.ocean.opacity(0.12) : Color.elevated, in: Capsule())
+      .matchedGeometryEffect(id: id, in: cluster)
+    }.buttonStyle(.plain).draggable(String(id))
+  }
+  var body: some View {
+    let shares = Self.shares(entry.amount, count: selected.count + 1)
+    let transfers = store.ledger.categories.filter { $0.active && $0.type == "Transfer" }
+    ScrollView {
+      VStack(alignment: .leading, spacing: 20) {
+        Text(entry.what).font(.headline)
+        Amount(value: entry.amount)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 0) {
+            Text("You").bold().frame(height: 44).padding(.horizontal)
+            ForEach(selected, id: \.self) { id in chip(id) }
+          }.background(Color.ocean.opacity(0.17), in: Capsule())
+        }.frame(minHeight: 52).contentShape(Rectangle())
+          .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first, let id = Int(raw), people.contains(where: { $0.id == id })
+            else { return false }
+            if !selected.contains(id) { toggle(id) }
+            return true
+          }
+        Text("Tap or drag people into the group.").font(.footnote).foregroundStyle(Color.muted)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack {
+            ForEach(people.filter { !selected.contains($0.id) }) { person in chip(person.id) }
+            Button("Add person", systemImage: "plus") { adding = true }.buttonStyle(.bordered)
+          }
+        }
+        VStack(spacing: 14) {
+          ForEach(Array(([0] + selected).enumerated()), id: \.element) { index, id in
+            HStack {
+              Text(name(id))
+              Spacer()
+              Amount(value: shares[index], size: 19)
+            }
+          }
+        }.surface()
+        Picker("Transfer category", selection: $transfer) {
+          ForEach(transfers) { Text($0.name).tag($0.id) }
+        }
+        Text("Your share stays in spending. Everyone else’s share moves to their owes-me account.")
+          .font(.footnote).foregroundStyle(Color.muted)
+        ActionButton(
+          title: "Save Split", disabled: selected.isEmpty || transfer == 0 || shares.last == 0
+        ) {
+          try await store.client.write(
+            "transactions/\(entry.id)/split", "POST",
+            ["people": selected, "expected_cents": entry.amount, "category_id": transfer])
+          await store.refresh()
+          dismiss()
+        }
+      }.padding().animation(reduce ? nil : .spring(duration: 0.41, bounce: 0.21), value: selected)
+        .sensoryFeedback(.selection, trigger: selected)
+    }.screen().navigationTitle("Split").toolbar { Close() }
+      .onAppear {
+        if let initial, people.contains(where: { $0.id == initial }) { selected = [initial] }
+        transfer = transfers.first?.id ?? 0
+      }
+      .sheet(isPresented: $adding) {
+        NavigationStack {
+          AccountEdit(
+            account: Account(
+              id: 0, name: " (owes me)", kind: "cash", start_balance: 0, active: true)
+          ).toolbar { Close() }
+        }.feedback()
+      }
   }
 }

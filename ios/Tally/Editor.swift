@@ -6,7 +6,8 @@ struct Editor: View {
   let entry: Entry?
   @State private var name = ""
   @State private var note = ""
-  @State private var amount = 0
+  @State private var digits = DecimalPad()
+  var amount: Int { digits.cents }
   @State private var flow = 0
   @State private var refund = false
   @State private var category = 0
@@ -43,11 +44,16 @@ struct Editor: View {
           .onTapGesture { focused = false }
         HStack {
           Image(systemName: "storefront").foregroundStyle(Color.muted)
-          TextField("Merchant or name", text: $name).focused($focused).submitLabel(.done)
+          TextField(
+            "Merchant or name", text: $name,
+            prompt: Text("Merchant or name").foregroundStyle(Color.muted)
+          ).focused($focused).submitLabel(.done)
           if flow == 0 {
             Button(refund ? "Refund ✓" : "Refund") { refund.toggle() }.font(
               .footnote.weight(.semibold)
-            ).buttonStyle(.bordered)
+            ).buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 7)
+              .foregroundStyle(refund ? Color.ocean : Color.muted)
+              .background(refund ? Color.ocean.opacity(0.14) : Color.elevated, in: Capsule())
           }
         }.surface(12, radius: 19)
         if focused && !matches.isEmpty {
@@ -85,10 +91,14 @@ struct Editor: View {
             }
             if flow != 2 {
               Spacer()
-              TextField("Note", text: $note).multilineTextAlignment(.trailing).focused($focused)
+              TextField("Note", text: $note, prompt: Text("Note").foregroundStyle(Color.muted))
+                .multilineTextAlignment(.trailing).focused($focused)
             }
           }.frame(minHeight: 36)
-          if flow == 2 { TextField("Note", text: $note).focused($focused) }
+          if flow == 2 {
+            TextField("Note", text: $note, prompt: Text("Note").foregroundStyle(Color.muted))
+              .focused($focused)
+          }
         }.surface(14, radius: 20)
         if let same, same.count > 0, category != entry?.category_id || name != entry?.what {
           Toggle("Apply to all \(same.count) past entries", isOn: $all).font(.subheadline)
@@ -97,19 +107,23 @@ struct Editor: View {
     }.scrollDismissesKeyboard(.interactively)
       .safeAreaInset(edge: .bottom) {
         VStack(spacing: 10) {
-          if !focused { Keypad(amount: $amount, shake: $shake) }
-          ActionButton(
-            title: entry == nil ? "Add Transaction" : "Save",
-            symbol: entry == nil ? "plus" : "checkmark", action: save)
+          if !focused { Keypad(digits: $digits, shake: $shake) }
+          // This bar follows the keyboard safe area, including interactive dismissal.
+          HStack(spacing: 12) {
+            LiftConfirmButton(
+              title: entry == nil ? "Add Transaction" : "Save",
+              symbol: entry == nil ? "plus" : "checkmark", dim: amount == 0,
+              finished: { dismiss() },
+              action: save)
+            if focused {
+              Button("Done") { focused = false }.buttonStyle(.glass).controlSize(.large)
+                .accessibilityIdentifier("entryKeyboardDone")
+            }
+          }
         }.padding(.horizontal, 18).padding(.vertical, 8).background(Color.canvas)
       }.screen().navigationTitle(entry == nil ? "New Transaction" : "Edit Transaction")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        Close()
-        ToolbarItem(placement: .confirmationAction) {
-          if focused { Button("Done") { focused = false } }
-        }
-      }
+      .toolbar { Close() }
       .sensoryFeedback(.error, trigger: shake)
       .task {
         guard !initialized else { return }
@@ -117,7 +131,7 @@ struct Editor: View {
         if let entry {
           name = entry.what
           note = entry.note
-          amount = abs(entry.amount)
+          digits = DecimalPad(cents: abs(entry.amount))
           refund = entry.amount < 0
           category = entry.category_id
           flow = chosen?.flow ?? 0
@@ -163,10 +177,8 @@ struct Editor: View {
       store.edit(entry, to: e, others: all ? same?.ids ?? [] : [])
     } else {
       try store.enqueue(e)
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
-    try? await Task.sleep(for: .milliseconds(90))
-    dismiss()
+    focused = false
   }
 }
 struct CategoryPicker: View {
@@ -185,7 +197,7 @@ struct CategoryPicker: View {
       }
     } label: {
       HStack {
-        Badge(category: cat, size: 29)
+        IconBloom(category: cat, size: 29, trigger: category)
         Text(cat?.name ?? "Category").lineLimit(1)
         Image(systemName: "chevron.down").font(.caption2)
       }
@@ -223,8 +235,34 @@ struct Shake: GeometryEffect {
     ProjectionTransform(CGAffineTransform(translationX: sin(count * .pi * 6) * 7, y: 0))
   }
 }
+struct DecimalPad {
+  private(set) var text = ""
+  var cents: Int { parseCents(text) ?? 0 }
+  init(cents: Int = 0) {
+    if cents > 0 {
+      text = String(cents / 100)
+      if cents % 100 != 0 { text += String(format: ".%02d", cents % 100) }
+    }
+  }
+  mutating func erase() { if !text.isEmpty { text.removeLast() } }
+  mutating func enter(_ key: String) -> Bool {
+    if key == "." {
+      guard !text.contains(".") else { return false }
+      text = text.isEmpty ? "0." : text + "."
+      return true
+    }
+    guard key.count == 1, let digit = Int(key), (0...9).contains(digit) else { return false }
+    if let dot = text.firstIndex(of: ".") {
+      guard text[dot...].count < 3 else { return false }
+    } else if text.count >= 9 {
+      return false
+    }
+    text = text == "0" ? key : text + key
+    return true
+  }
+}
 struct Keypad: View {
-  @Binding var amount: Int
+  @Binding var digits: DecimalPad
   @Binding var shake: Int
   @State private var holding = false
   var body: some View {
@@ -232,7 +270,7 @@ struct Keypad: View {
       ForEach(0..<4, id: \.self) { r in
         HStack(spacing: 8) {
           ForEach(0..<3, id: \.self) { c in
-            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "00", "0", "delete"][r * 3 + c]
+            let key = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "delete"][r * 3 + c]
             if key == "delete" {
               Image(systemName: "delete.backward").font(.title2)
                 .frame(maxWidth: .infinity, minHeight: 54).contentShape(Rectangle())
@@ -240,7 +278,7 @@ struct Keypad: View {
                   DragGesture(minimumDistance: 0).onChanged { _ in
                     if !holding {
                       holding = true
-                      amount /= 10
+                      digits.erase()
                     }
                   }.onEnded { _ in holding = false }
                 )
@@ -249,28 +287,27 @@ struct Keypad: View {
                   do {
                     try await Task.sleep(for: .milliseconds(350))
                     var delay = 130
-                    while amount > 0 && holding {
-                      amount /= 10
+                    while !digits.text.isEmpty && holding {
+                      digits.erase()
                       try await Task.sleep(for: .milliseconds(delay))
                       delay = max(45, delay - 18)
                     }
                   } catch {}
                 }.accessibilityLabel("Delete digit").accessibilityAddTraits(.isButton)
-                .accessibilityAction { amount /= 10 }
+                .accessibilityAction { digits.erase() }
             } else {
               Button {
-                let next = amount * (key == "00" ? 100 : 10) + (Int(key) ?? 0)
-                if next > 999_999_999_99 { shake += 1 } else { amount = next }
+                if !digits.enter(key) { shake += 1 }
               } label: {
                 Text(key).font(.system(size: 27, weight: .medium, design: .rounded)).frame(
                   maxWidth: .infinity, minHeight: 54
                 )
                 .background(Color.surface, in: RoundedRectangle(cornerRadius: 17))
-              }.buttonStyle(Press())
+              }.buttonStyle(Press(scale: 0.95))
             }
           }
         }
       }
-    }.sensoryFeedback(.impact(weight: .light), trigger: amount)
+    }.sensoryFeedback(.impact(weight: .light), trigger: digits.text)
   }
 }

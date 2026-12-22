@@ -67,7 +67,8 @@ struct SpendingSeries {
       switch period {
       case .month:
         let then = previous.indices.contains(i) ? money(previous[i]) : "—"
-        return days[i].label("MMM d") + "   " + money(values[i]) + "   vs   " + then
+        let delta = previous.indices.contains(i) ? money(values[i] - previous[i], plus: true) : then
+        return days[i].label("MMM d") + "    " + delta + " vs prior month"
       case .week: return days[i].label("EEEE") + "   " + money(values[i])
       case .day: return stacks[i][0].category.name + "   " + money(values[i])
       case .year: return start.adding(.month, i).label("MMMM") + "   " + money(values[i])
@@ -93,8 +94,8 @@ struct Summary: View {
     let date = anchor ?? ledger.today.day
     let series = SpendingSeries(ledger, range, date)
     ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        VStack(alignment: .leading, spacing: 7) {
+      VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 4) {
           StepperTitle(
             title: range.title(date), back: series.start.key > ledger.start,
             next: series.start.adding(range.unit, 1).key <= ledger.today
@@ -102,12 +103,34 @@ struct Summary: View {
             pin = nil
             anchor = series.start.adding(range.unit, n)
           }
-          Text("Spending").font(.subheadline.weight(.medium)).foregroundStyle(Color.muted)
-          Amount(value: series.total, size: 51).frame(height: 58)
+          HStack {
+            Text("Spending").font(.subheadline.weight(.medium)).foregroundStyle(Color.muted)
+            Spacer()
+            if store.reviewCount > 0 || !store.recent.isEmpty {
+              Button {
+                store.panel = .check
+              } label: {
+                Label(
+                  "Bank Check-In  \(store.reviewCount > 0 ? store.reviewCount : store.recent.count)",
+                  systemImage: "tray.full.fill"
+                )
+                .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.ocean.opacity(0.1), in: Capsule())
+              }.buttonStyle(.plain).foregroundStyle(Color.ocean).accessibilityIdentifier("checkIn")
+            }
+          }.frame(height: 26)
+          Amount(
+            value: pin.flatMap { series.values.indices.contains($0) ? series.values[$0] : nil }
+              ?? series.total, size: 46
+          ).frame(height: 52)
           Text(series.caption(pin)).font(.subheadline.monospacedDigit()).foregroundStyle(
             Color.muted
           )
-          .lineLimit(1).minimumScaleFactor(0.68).frame(height: 21)
+          .lineLimit(1).minimumScaleFactor(0.68).frame(height: 21).padding(
+            .horizontal, pin == nil ? 0 : 10
+          )
+          .background { if pin != nil { Capsule().fill(Color.elevated) } }
+          .onTapGesture { pin = nil }
           Plot(
             values: series.values, previous: series.previous, labels: series.labels,
             columns: range != .month, stacks: series.stacks, selected: $pin,
@@ -120,31 +143,26 @@ struct Summary: View {
                 }
               }
             }
-          ).frame(height: 166).padding(.vertical, 7)
+          ).frame(height: 120)
             .overlay {
               if series.values.isEmpty { Text("No spending").foregroundStyle(Color.muted) }
             }
+          CurvedArcScrubber(count: series.values.count, selection: $pin)
           Segments(["Day", "Week", "Month", "Year"], $period)
-        }.surface()
+        }.padding(15)
+          .background {
+            RoundedRectangle(cornerRadius: 27)
+              .fill(
+                LinearGradient(
+                  colors: [.surface, Color.ocean.opacity(0.065), .surface],
+                  startPoint: .topLeading, endPoint: .bottomTrailing)
+              )
+              .background(Color.surface, in: RoundedRectangle(cornerRadius: 27)).brushed(0.23)
+          }
+          .overlay(RoundedRectangle(cornerRadius: 27).strokeBorder(Color.hairline))
+          .touchEdge(27)
+          .wave("\(period)-\(date.key)-\(store.syncPulse)")
           .onChange(of: period) { _, _ in pin = nil }
-        if store.reviewCount > 0 || !store.recent.isEmpty {
-          Button {
-            store.panel = .check
-          } label: {
-            HStack(spacing: 12) {
-              Image(systemName: "tray.full.fill").font(.title2).foregroundStyle(.tint)
-              VStack(alignment: .leading) {
-                Text("Bank Check-In").font(.headline)
-                Text(store.reviewCount > 0 ? "Ready for review" : "Recently added automatically")
-                  .font(.subheadline).foregroundStyle(Color.muted)
-              }
-              Spacer()
-              Text("\(store.reviewCount>0 ? store.reviewCount:store.recent.count)").bold()
-                .monospacedDigit()
-              Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
-            }.surface()
-          }.buttonStyle(Press())
-        }
         CashFlow(income: series.income, spent: series.total, month: date.label("MMMM")) {
           story = true
         }
@@ -162,7 +180,8 @@ struct Summary: View {
           if store.posted.isEmpty { Text("No transactions yet").foregroundStyle(Color.muted) }
         }
       }.padding(.horizontal, 16).padding(.vertical, 8)
-    }.refreshable { await store.refresh() }.page("Summary")
+    }.refreshable { await store.refreshWithStatus() }.page("Summary")
+      .overlay(alignment: .top) { SyncPill() }
       .fullScreenCover(isPresented: $story) { Story(date: date).privacyCover() }
   }
 }
@@ -170,35 +189,86 @@ struct CashFlow: View {
   let income, spent: Int
   let month: String
   let watch: () -> Void
+  @State private var focus: Int?
+  @State private var appeared = false
+  @Environment(\.accessibilityReduceMotion) var reduce
   var body: some View {
-    VStack(spacing: 16) {
+    let labels = ["Income", "Spent", "Left Over"]
+    let values = [income, spent, income - spent]
+    let colors: [Color] = [.gain, .ocean, income >= spent ? .adaptive(0x7355B0, 0xB9A0FF) : .red]
+    VStack(spacing: 10) {
       HStack {
         Text("Cash Flow").font(.headline)
         Spacer()
-        Button("Watch " + month, systemImage: "play.fill", action: watch).font(
-          .caption.weight(.semibold)
-        ).buttonStyle(.bordered)
+        Button("Watch " + month, systemImage: "play.fill", action: watch)
+          .font(.caption.bold()).buttonStyle(.plain).foregroundStyle(
+            Color.adaptive(0x133B79, 0xE7F2FF)
+          )
+          .padding(.horizontal, 12).padding(.vertical, 8)
+          .background(Color.adaptive(0xE4EEFF, 0x263F62), in: Capsule())
       }
-      GeometryReader { g in
-        let fraction = min(1, max(0, CGFloat(spent) / CGFloat(max(1, income))))
-        ZStack(alignment: .leading) {
-          Capsule().fill(income > 0 ? Color.gain.opacity(0.35) : Color.elevated)
-          Capsule().fill(.tint).frame(width: g.size.width * fraction)
+      HStack(spacing: 9) {
+        ForEach(0..<3, id: \.self) { i in
+          Button {
+            focus = focus == i ? nil : i
+          } label: {
+            VStack(spacing: 4) {
+              LiquidColumn(
+                level: appeared
+                  ? Double(abs(values[i])) / Double(max(1, values.map { abs($0) }.max() ?? 0)) : 0,
+                color: colors[i]
+              ).frame(height: 50)
+              Text(labels[i]).font(.caption.weight(.medium)).foregroundStyle(Color.muted)
+              Amount(value: values[i], size: 16)
+            }.frame(maxWidth: .infinity)
+              .opacity(focus == nil || focus == i ? 1 : 0.52)
+          }.buttonStyle(Press()).accessibilityAddTraits(focus == i ? .isSelected : [])
         }
-      }.frame(height: 11)
-      HStack {
-        metric("Income", income, .muted)
-        Spacer()
-        metric("Spent", spent, .primary)
-        Spacer()
-        metric("Left over", income - spent, income >= spent ? .gain : .red)
       }
-    }.surface()
+    }.surface(14, radius: 23).onAppear { appeared = true }
+      .animation(reduce ? nil : .spring(duration: 0.58, bounce: 0.22), value: appeared)
+      .animation(reduce ? nil : .spring(duration: 0.55, bounce: 0.22), value: values)
+      .animation(reduce ? nil : .snappy, value: focus).sensoryFeedback(.selection, trigger: focus)
   }
-  func metric(_ title: String, _ value: Int, _ color: Color) -> some View {
-    VStack(alignment: .leading, spacing: 5) {
-      Text(title).font(.caption.weight(.medium)).foregroundStyle(Color.muted)
-      Amount(value: value, size: 17).foregroundStyle(color)
+}
+
+struct LiquidColumn: View, @MainActor Animatable {
+  var level: Double
+  let color: Color
+  var animatableData: Double {
+    get { level }
+    set { level = newValue }
+  }
+  var body: some View {
+    Canvas { ctx, size in
+      let w = size.width
+      let h = size.height
+      let y = max(4, h - (h - 4) * level)
+      let wave = sin(level * 14) * 2.4
+      let shell = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 12)
+      ctx.clip(to: shell)
+      ctx.fill(shell, with: .color(color.opacity(0.1)))
+      guard level > 0 else { return }
+      var liquid = Path()
+      liquid.move(to: .init(x: 0, y: y - 3))
+      liquid.addCurve(
+        to: .init(x: w, y: y - 3), control1: .init(x: 0.3 * w, y: y + 6 + wave),
+        control2: .init(x: 0.65 * w, y: y - wave))
+      let rim = liquid
+      liquid.addLine(to: .init(x: w, y: h))
+      liquid.addLine(to: .init(x: 0, y: h))
+      liquid.closeSubpath()
+      ctx.fill(
+        liquid,
+        with: .linearGradient(
+          Gradient(colors: [color, color.mix(with: .black, by: 0.26)]),
+          startPoint: CGPoint(x: 0, y: y), endPoint: CGPoint(x: 0, y: h)))
+      ctx.stroke(rim, with: .color(.white.opacity(0.62)), lineWidth: 2)
+      ctx.fill(
+        liquid,
+        with: .linearGradient(
+          Gradient(colors: [.clear, .white.opacity(0.2), .clear, .clear]),
+          startPoint: .zero, endPoint: .init(x: w, y: 0)))
     }
   }
 }
@@ -269,22 +339,28 @@ struct Story: View {
             .glass)
         }
         Spacer()
+        MilestoneBadgeStack(
+          symbol: [
+            "banknote.fill", "cart.fill", shares.first?.category.symbol ?? "tag.fill", "checkmark",
+          ][slide],
+          celebrate: month.income > month.total && (slide == 0 || slide == 3))
         Text(lines[slide]).font(.largeTitle.bold()).contentTransition(.opacity)
-        Amount(value: numbers[slide], size: 60)
+        Amount(value: numbers[slide], size: 62).shadow(color: .black, radius: 1, y: 3)
         if slide == 2 { Text("Your biggest spending category").foregroundStyle(Color.muted) }
         Spacer()
         Plot(
           values: month.values, previous: month.previous, labels: month.labels,
           selected: .constant(nil)
-        ).frame(height: 190).allowsHitTesting(false)
+        ).frame(height: 136).allowsHitTesting(false)
         HStack {
           Button("Previous") { turn(-1) }
           Spacer()
           Button(slide == 3 ? "Done" : "Next") { turn(1) }
         }
       }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(
-        Color.canvas.ignoresSafeArea()
+        MilestoneBadgeStack.backdrop
       )
+      .environment(\.colorScheme, .dark).tint(Color.gain)
       .simultaneousGesture(
         DragGesture(minimumDistance: 0).onChanged { _ in
           if touch == nil { touch = .now }

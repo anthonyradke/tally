@@ -24,14 +24,29 @@ import XCTest
       XCTAssertTrue(button.waitForExistence(timeout: 5))
       button.tap()
       XCTAssertTrue(app.navigationBars[tab].waitForExistence(timeout: 5))
+      if tab == "Accounts" {
+        let card = app.buttons["wallet-1"].firstMatch
+        XCTAssertTrue(card.exists)
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.22)).tap()
+        XCTAssertTrue(app.navigationBars["Checking"].waitForExistence(timeout: 4))
+        app.navigationBars["Checking"].buttons.firstMatch.tap()
+      }
     }
     app.buttons["newEntry"].firstMatch.tap()
     XCTAssertTrue(app.buttons["Add Transaction"].waitForExistence(timeout: 4))
     app.buttons["1"].tap()
     app.buttons["2"].tap()
+    app.buttons["."].tap()
+    app.buttons["5"].tap()
+    app.buttons["0"].tap()
+    XCTAssertTrue(app.staticTexts["$12.50"].exists)
     app.textFields["Merchant or name"].tap()
     app.textFields["Merchant or name"].typeText("Demo")
     XCTAssertTrue(app.buttons["Add Transaction"].isHittable)
+    app.buttons["entryKeyboardDone"].tap()
+    app.textFields["Note"].firstMatch.tap()
+    XCTAssertTrue(app.buttons["Add Transaction"].isHittable)
+    app.buttons["entryKeyboardDone"].tap()
     app.buttons["Close"].firstMatch.tap()
     for name in ["Settings", "Ask"] {
       app.buttons[name].firstMatch.tap()

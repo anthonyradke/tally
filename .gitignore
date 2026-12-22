@@ -1,4 +1,6 @@
 .venv/
+.env*
+Local.xcconfig
 __pycache__/
 *.db
 *.db-*
