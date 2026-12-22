@@ -184,6 +184,19 @@ def test_manual_onboarding(client, monkeypatch):
     assert not client.get("/api/setup").json()["needed"]
 
 
+@pytest.mark.parametrize("manual", [True, False])
+def test_onboarding_glass(client, fake, manual):
+    if manual:
+        result = post(client, "/api/setup", manual=True, finish="Liquid Glass")
+    else:
+        assert client.post("/api/bank/sandbox/connect").is_success
+        accounts = client.get("/api/setup").json()["items"][0]["accounts"]
+        result = post(client, "/api/setup", accounts=[{"id": accounts[0]["id"], "finish": "Liquid Glass"},
+                                                      {"id": accounts[1]["id"], "finish": "Cobalt"}])
+    faces = client.get("/api/cards").json()
+    assert [faces[str(a["id"])]["glass"] for a in result["accounts"]] == ([True] if manual else [True, False])
+
+
 def test_reopen_archived_path_resumes_feed(client, fake, tmp_path, monkeypatch):
     freeze(monkeypatch, date(2026, 9, 30))
     assert client.post("/api/bank/sandbox/connect").is_success

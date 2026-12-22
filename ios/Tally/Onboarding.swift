@@ -6,6 +6,8 @@ private enum Finish: String, CaseIterable {
   case cobalt = "Cobalt"
   case champagne = "Champagne"
   case obsidian = "Obsidian"
+  case glass = "Liquid Glass"
+  static let brushed = allCases.filter { $0 != .glass }
   var color: Color {
     switch self {
     case .titanium: Color(rgb: 0x697D96)
@@ -13,12 +15,18 @@ private enum Finish: String, CaseIterable {
     case .cobalt: Color(rgb: 0x2455BE)
     case .champagne: Color(rgb: 0xBB895A)
     case .obsidian: Color(rgb: 0x30323B)
+    case .glass: Color(rgb: 0x157DA1)
     }
   }
-  var metal: LinearGradient {
-    LinearGradient(
-      colors: [color.mix(with: .white, by: 0.23), color, color.mix(with: .black, by: 0.57), color],
-      startPoint: .topLeading, endPoint: .bottomTrailing)
+  @MainActor @ViewBuilder func surface(_ strength: Float, tilt: CGPoint = .zero) -> some View {
+    if self == .glass {
+      GlassFinish(tilt: tilt)
+    } else {
+      LinearGradient(
+        colors: [color.mix(with: .white, by: 0.23), color, color.mix(with: .black, by: 0.57), color],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      ).brushed(strength, tilt: tilt)
+    }
   }
 }
 private struct StudioCard: View {
@@ -35,7 +43,7 @@ private struct StudioCard: View {
     ZStack {
       TimelineView(.animation(minimumInterval: 1 / 30, paused: reduce)) { time in
         let t = reduce ? 0 : sin(time.date.timeIntervalSinceReferenceDate * 0.85)
-        finish.metal.brushed(
+        finish.surface(
           0.98, tilt: CGPoint(x: 0.32 * t + drag.width / 220, y: drag.height / 220))
       }
       ForEach(0..<13, id: \.self) { i in
@@ -191,7 +199,7 @@ struct Onboarding: View {
           .offset(x: fanned || reduce ? side * 47 : 0, y: i == 1 ? 20 : -25)
           .zIndex(i == 1 ? 1 : 0)
         }
-        Image("Preview-original").resizable().frame(width: 84, height: 84)
+        Image(decorative: "Preview-original").resizable().frame(width: 84, height: 84)
           .clipShape(RoundedRectangle(cornerRadius: 21))
           .overlay(RoundedRectangle(cornerRadius: 21).strokeBorder(.white.opacity(0.38)))
           .shadow(color: .black.opacity(0.4), radius: 15, y: 9).offset(y: 87).zIndex(2)
@@ -275,12 +283,12 @@ struct Onboarding: View {
         Spacer()
         Text(card.finish.rawValue).font(.subheadline).foregroundStyle(Color.muted)
       }
-      HStack {
+      HStack(spacing: 4) {
         ForEach(Finish.allCases, id: \.self) { finish in
           Button {
             binding.finish.wrappedValue = finish
           } label: {
-            Circle().fill(finish.metal).brushed(0.8).frame(width: 44, height: 44)
+            finish.surface(0.8).frame(width: 44, height: 44).clipShape(Circle())
               .overlay(Circle().stroke(.white.opacity(0.3)))
               .overlay {
                 if finish == card.finish {
@@ -423,7 +431,7 @@ struct Onboarding: View {
                 id: a.id, institution: item.brand ?? item.institution ?? "Bank",
                 mask: a.mask, balance: a.current, name: a.suggested ?? a.name,
                 tracked: a.include == true,
-                finish: Finish.allCases[result.count % Finish.allCases.count]))
+                finish: Finish.brushed[result.count % Finish.brushed.count]))
         }
       }
       cards = result

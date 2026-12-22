@@ -12,6 +12,8 @@ For a private build, the optional ignored `Config/Local.xcconfig` can define `TA
 
 On an empty ledger, Tally offers the bank accounts already on the server. You can link a new bank through Plaid or start with a manual cash account. Choose account names, card finishes, the history window and categories before filing entries. Settings → Preview Onboarding shows the same steps without connecting banks or changing the ledger.
 
+Settings → Appearance → App Icon offers Original and nine dark and light pairs. To use the emerald and sapphire finish on one card, choose Liquid Glass during setup or open the card in Accounts and turn on Liquid Glass. Turning it off restores the underlying card color. A card picture takes precedence until you remove it.
+
 Bank Check-In groups repeated charges from the same merchant. Credits stay separate from charges. Checks, payment apps and transfers remain individual reviews. Switch to List to review a single entry in a group.
 
 In Settings → Rules & Memory, a smaller priority number wins. Choose Ask to review a prefilled suggestion or Auto-file to file valid matches. Preview & Backfill History excludes entries you edited by hand. Undo restores their previous names and categories.

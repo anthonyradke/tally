@@ -95,7 +95,14 @@ def _finish_locked(b, con, raw: dict) -> dict:
 
 
 FINISHES = {"Titanium": "495566", "Emerald": "075344", "Cobalt": "173C85",
-            "Champagne": "8D663E", "Obsidian": "212229"}
+            "Champagne": "8D663E", "Obsidian": "212229", "Liquid Glass": None}
+
+
+def _finish_name(value):
+    finish = opt_text(value, "Finish")
+    if finish and finish not in FINISHES:
+        bad("Unknown card finish.")
+    return finish
 
 
 def _categories(con, raw):
@@ -144,19 +151,16 @@ def _finish(b, con, raw: dict) -> dict:
     today = service.load(con).today
     chosen: list[tuple[sqlite3.Row, str]] = []
     names: set[str] = set()
-    colors = {}
+    finishes = {}
     if manual and picks:
         bad("Choose manual tracking or bank accounts.")
     if plaid.enabled():
         b.execute("UPDATE accounts SET skip=1, tally_account_id=NULL, anchor=0")
     for p in picks:
         aid = whole(p.get("id"), "Account")
-        if aid in colors:
+        if aid in finishes:
             bad("Pick each account once.")
-        finish = opt_text(p.get("finish"), "Finish")
-        if finish and finish not in FINISHES:
-            bad("Unknown card finish.")
-        colors[aid] = FINISHES.get(finish)
+        finishes[aid] = _finish_name(p.get("finish"))
         a = b.execute("SELECT a.*, i.institution FROM accounts a JOIN items i ON i.id=a.item_id WHERE a.id=?",
                       (aid,)).fetchone()
         if not a:
@@ -184,18 +188,21 @@ def _finish(b, con, raw: dict) -> dict:
     _categories(con, raw)
     if manual:
         name = text(raw.get("name"), "Name") or "Cash"
-        finish = opt_text(raw.get("finish"), "Finish")
-        if finish and finish not in FINISHES:
-            bad("Unknown card finish.")
+        finish = _finish_name(raw.get("finish"))
         tid = con.execute("INSERT INTO accounts(name,kind,color) VALUES(?,'cash',?)", (name, FINISHES.get(finish))).lastrowid
+        if finish == "Liquid Glass":
+            db.set_setting(con, f"card_glass:{tid}", "1")
         con.commit()
         b.commit()
         return {"accounts": [{"id": tid, "name": name, "kind": "cash"}], "start": start.isoformat(),
                 "added": 0, "waiting": 0}
     made = []
     for i, (a, name) in enumerate(chosen):
+        finish = finishes[a["id"]]
         tid = con.execute("INSERT INTO accounts(name, kind, bank, start_balance, sort, color) VALUES(?,?,?,0,?,?)",
-                          (name, KIND[a["type"]], _brand(a["institution"]), i, colors[a["id"]])).lastrowid
+                          (name, KIND[a["type"]], _brand(a["institution"]), i, FINISHES.get(finish))).lastrowid
+        if finish == "Liquid Glass":
+            db.set_setting(con, f"card_glass:{tid}", "1")
         # All history: no start on the inbox, since the bank keeps sending older rows for a few minutes after
         # connecting, and the ledger's start month follows them back (api_bank._settle).
         b.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=0, anchor=1 WHERE id=?",

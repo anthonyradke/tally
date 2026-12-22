@@ -192,6 +192,16 @@ def _uses(con, id: int) -> str:
                                      f"{m} month-end {'balance' if m == 1 else 'balances'}" if m else "") if x)
 
 
+@router.put("/accounts/{id}/glass", status_code=204)
+async def card_glass(id: int, request: Request, con: Con):
+    """Keep the underlying account color intact when switching the glass finish on or off."""
+    enabled = flag((await body(request)).get("enabled"), "Liquid Glass")
+    _get(con, "accounts", id)
+    db.set_setting(con, f"card_glass:{id}", str(enabled))
+    con.commit()
+    return Response(status_code=204)
+
+
 @router.delete("/accounts/{id}", status_code=204)
 def delete_account(id: int, con: Con):
     # Saved reconciliations are a log of checks, not entries: they go with the account (they used to block it forever).
@@ -199,7 +209,7 @@ def delete_account(id: int, con: Con):
     # removes the file once nothing points at it. There is no Undo for an account delete.
     def before():
         con.execute("DELETE FROM reconciliations WHERE account_id=?", (id,))
-        con.execute("DELETE FROM settings WHERE key=?", (f"card_art:{id}",))
+        con.execute("DELETE FROM settings WHERE key IN (?,?)", (f"card_art:{id}", f"card_glass:{id}"))
     return _delete(con, "accounts", id, before)
 
 

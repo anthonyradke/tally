@@ -47,6 +47,21 @@ def test_color_route(client, monkeypatch):
     assert client.get("/api/logo/color", params={"name": "Zzq Nowhere"}).json() == {"color": None, "wash": False}
 
 
+def test_glass_preserves_card_color_and_resets_on_delete(client):
+    account = {"name": "Travel", "kind": "card", "color": "075344"}
+    aid = client.post("/api/accounts", json=account).json()["id"]
+    url = f"/api/accounts/{aid}/glass"
+    assert client.put(url, json={"enabled": "false"}).status_code == 422
+    for enabled in [True, False, True]:
+        assert client.put(url, json={"enabled": enabled}).status_code == 204
+        assert client.get("/api/cards").json()[str(aid)]["glass"] is enabled
+        assert client.get("/api/bootstrap").json()["accounts"][0]["color"] == "075344"
+    assert client.delete(f"/api/accounts/{aid}").status_code == 204
+    assert client.put(url, json={"enabled": True}).status_code == 404
+    assert client.post("/api/accounts", json=account).json()["id"] == aid
+    assert client.get("/api/cards").json()[str(aid)]["glass"] is False
+
+
 def test_card_art(client, world):
     aid = client.get("/api/bootstrap").json()["accounts"][0]["id"]
     jpg = b"\xff\xd8\xff\xe0" + b"0" * 100

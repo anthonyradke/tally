@@ -233,10 +233,10 @@ def card_faces(con: Con):
             b.close()
     except (OSError, sqlite3.Error):
         pass
-    art = {int(k.split(":", 1)[1]): v for k, v in con.execute("SELECT key, value FROM settings WHERE key LIKE 'card_art:%'") if v}
+    settings = dict(con.execute("SELECT key, value FROM settings WHERE key LIKE 'card_art:%' OR key LIKE 'card_glass:%'"))
     for (aid,) in con.execute("SELECT id FROM accounts"):
         x = linked.get(aid, {"mask": None, "subtype": None, "institution": None})
         color = x.get("color")
-        out[str(aid)] = {**x, "art": art.get(aid),
+        out[str(aid)] = {**x, "art": settings.get(f"card_art:{aid}") or None, "glass": settings.get(f"card_glass:{aid}") == "1",
                          "color": "#" + color.lstrip("#").upper() if color and re.fullmatch(r"#?[0-9a-fA-F]{6}", color) else None}
     return out

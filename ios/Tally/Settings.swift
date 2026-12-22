@@ -341,7 +341,7 @@ struct Icons: View {
   @State var icon = UIApplication.shared.alternateIconName
   @Environment(Store.self) var store
   @Environment(\.accessibilityReduceMotion) var reduce
-  let styles = ["classic", "ocean", "forest", "citrus", "sunset", "midnight", "blossom", "aurora"]
+  let styles = ["classic", "ocean", "forest", "citrus", "sunset", "midnight", "blossom", "aurora", "silver"]
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack {

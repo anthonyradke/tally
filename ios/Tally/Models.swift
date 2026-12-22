@@ -111,6 +111,7 @@ struct Share: Identifiable {
 }
 struct CardFace: Codable {
   var art, mask, institution, color, subtype, balance_at: String?
+  var glass: Bool?
   var bank_current, pending_total, unreviewed_count, unreviewed_total, ledger_balance: Int?
 }
 struct Cache: Codable {

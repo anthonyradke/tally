@@ -257,6 +257,34 @@ extension Account {
   }
 }
 
+struct GlassFinish: View {
+  @Environment(\.accessibilityReduceTransparency) private var opaque
+  let tilt: CGPoint
+
+  var body: some View {
+    let x = min(1, max(-1, tilt.x)) * 0.22
+    let y = min(1, max(-1, tilt.y)) * 0.12
+    ZStack {
+      if !opaque { Rectangle().fill(.ultraThinMaterial) }
+      LinearGradient(
+        colors: [Color(rgb: 0x006957), Color(rgb: 0x065272), Color(rgb: 0x173987)],
+        startPoint: .topLeading, endPoint: .bottomTrailing
+      ).opacity(opaque ? 1 : 0.91)
+      EllipticalGradient(
+        colors: [Color(rgb: 0x53FFD3).opacity(0.34), .clear],
+        center: UnitPoint(x: 0.17 + x, y: 0.50 + y), endRadiusFraction: 0.55)
+      LinearGradient(
+        stops: [
+          .init(color: .clear, location: 0.27),
+          .init(color: .white.opacity(0.16), location: 0.49),
+          .init(color: Color(rgb: 0x549BFF).opacity(0.28), location: 0.51),
+          .init(color: .clear, location: 0.82),
+        ],
+        startPoint: UnitPoint(x: 0.32 + x, y: y), endPoint: UnitPoint(x: 0.68 + x, y: 1 + y))
+    }
+  }
+}
+
 struct Card: View {
   @Environment(Store.self) var store
   @Environment(\.accessibilityReduceMotion) var reduce
@@ -275,11 +303,15 @@ struct Card: View {
     let point = tilt?.point ?? .zero
     let sheen = CGPoint(x: point.x + drag.width / 220, y: point.y + drag.height / 190)
     ZStack {
-      LinearGradient(
-        colors: [base, base.mix(with: .black, by: 0.48), base],
-        startPoint: .topLeading, endPoint: .bottomTrailing
-      )
-      .brushed(0.86, tilt: reduce ? .zero : sheen)
+      if face?.glass == true && face?.art == nil {
+        GlassFinish(tilt: reduce ? .zero : sheen)
+      } else {
+        LinearGradient(
+          colors: [base, base.mix(with: .black, by: 0.48), base],
+          startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+        .brushed(0.86, tilt: reduce ? .zero : sheen)
+      }
       if let art = face?.art {
         GeometryReader { g in
           RemoteImage(path: "receipts/" + art) { Color.clear }
@@ -388,6 +420,19 @@ struct AccountDetail: View {
           LabeledContent("In review", value: money(face.unreviewed_total ?? 0))
           Text(at).font(.footnote).foregroundStyle(Color.muted)
         }
+      }
+      if let glass = face?.glass, face?.art == nil {
+        Toggle("Liquid Glass", isOn: Binding(
+          get: { glass },
+          set: { enabled in
+            store.commit("Card finish updated") { forward in
+              store.cache.faces[String(account.id)]?.glass = forward ? enabled : glass
+            } save: {
+              try await store.client.write("accounts/\(account.id)/glass", "PUT", ["enabled": enabled])
+            } reverse: {
+              try await store.client.write("accounts/\(account.id)/glass", "PUT", ["enabled": glass])
+            }
+          }))
       }
       PhotosPicker(selection: $item, matching: .images) {
         Label("Card Picture", systemImage: "photo")
