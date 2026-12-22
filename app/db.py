@@ -53,6 +53,9 @@ def connect(path: Optional[str] = None) -> sqlite3.Connection:
     path = path or os.environ.get("TALLY_DB", "data/tally.db")
     if path != ":memory:":
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        # A fresh ledger at the path of an archived file needs the schema again.
+        if not os.path.exists(path):
+            _ready.discard(path)
     con = sqlite3.connect(path, detect_types=0, check_same_thread=False)
     con.execute("PRAGMA busy_timeout=10000")
     con.row_factory = sqlite3.Row

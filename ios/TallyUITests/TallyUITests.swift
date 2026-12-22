@@ -51,6 +51,20 @@ import XCTest
     for name in ["Settings", "Ask"] {
       app.buttons[name].firstMatch.tap()
       XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 5))
+      if name == "Settings" {
+        let rules = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Rules & Memory'")).firstMatch
+        XCTAssertTrue(rules.waitForExistence(timeout: 5))
+        rules.tap()
+        XCTAssertTrue(app.navigationBars["Rules Studio"].waitForExistence(timeout: 5))
+        app.navigationBars["Rules Studio"].buttons.firstMatch.tap()
+        app.swipeUp()
+        app.buttons["Preview Onboarding"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 5))
+        app.buttons["Continue"].tap()
+        XCTAssertTrue(app.staticTexts["Connect your banks"].waitForExistence(timeout: 5))
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+      }
       app.buttons["Close"].firstMatch.tap()
     }
   }

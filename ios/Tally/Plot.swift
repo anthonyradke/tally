@@ -44,9 +44,23 @@ struct Plot: View {
         for (i, label) in labels.enumerated() where !label.isEmpty {
           let anchor: UnitPoint =
             columns ? .center : i == 0 ? .leading : i == count - 1 ? .trailing : .center
-          ctx.draw(
-            Text(label).font(.caption2.weight(.medium)).foregroundStyle(Color.muted),
-            at: .init(x: x(i), y: size.height - 9), anchor: anchor)
+          let title = Text(label).font(.caption2.weight(.medium)).foregroundStyle(Color.muted)
+          if columns && label.count > 2 {
+            let width = max(1, step - 4)
+            let measured = ctx.resolve(title).measure(in: CGSize(width: 1000, height: 30))
+            let scale = max(0.78, min(1, width / max(1, measured.width)))
+            var axis = ctx
+            axis.translateBy(x: x(i), y: size.height - 12)
+            axis.scaleBy(x: scale, y: scale)
+            if measured.width * scale <= width + 0.01 {
+              axis.draw(title, at: .zero, anchor: .center)
+            } else {
+              axis.draw(title, in: CGRect(x: -width / scale / 2, y: -10 / scale,
+                                          width: width / scale, height: 22 / scale))
+            }
+          } else {
+            ctx.draw(title, at: .init(x: x(i), y: size.height - 9), anchor: anchor)
+          }
         }
         func dots(_ i: Int, _ v: Int, _ c: Color) {
           let pt = CGPoint(x: x(i), y: y(v))

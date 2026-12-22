@@ -65,6 +65,8 @@ extension Category {
       ("gas", "fuelpump.fill"), ("subscr", "play.rectangle.fill"), ("shop", "bag.fill"),
       ("util", "bolt.fill"), ("health", "cross.fill"), ("travel", "airplane"),
       ("card payment", "creditcard.fill"), ("car ", "car.fill"), ("pay", "banknote.fill"),
+      ("transport", "car.fill"), ("entertainment", "popcorn.fill"), ("service", "wrench.fill"),
+      ("fees", "receipt.fill"), ("gift", "gift.fill"), ("interest", "percent"),
       ("coffee", "cup.and.saucer.fill"), ("food", "fork.knife"), ("pet", "pawprint.fill"),
     ]
     return names.first { name.localizedCaseInsensitiveContains($0.0) }?.1

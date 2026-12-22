@@ -271,7 +271,7 @@ struct Card: View {
     let savings = face?.subtype == "savings" || account.savings
     let gold = account.kind == "loan" || account.kind == "investment"
     let tone = gold ? 0x8D663E : savings ? 0x075344 : account.kind == "card" ? 0x173C85 : 0x333A45
-    let base = Color(rgb: tone)
+    let base = Color(rgb: account.color.flatMap { Int($0, radix: 16) } ?? tone)
     let point = tilt?.point ?? .zero
     let sheen = CGPoint(x: point.x + drag.width / 220, y: point.y + drag.height / 190)
     ZStack {

@@ -137,7 +137,7 @@ struct Client: Sendable {
     }
     guard let url = c.url else { throw Failure("Invalid server address.") }
     var r = URLRequest(
-      url: url, timeoutInterval: path == "bank/connect" ? 180 : path.hasPrefix("bank/") ? 90 : 25)
+      url: url, timeoutInterval: path == "bank/connect" || path == "setup" ? 180 : path.hasPrefix("bank/") ? 90 : 25)
     r.httpMethod = method
     r.setValue(Self.version, forHTTPHeaderField: "X-Tally-App-Version")
     r.setValue(Self.build, forHTTPHeaderField: "X-Tally-Build")

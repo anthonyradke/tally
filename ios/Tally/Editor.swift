@@ -15,6 +15,7 @@ struct Editor: View {
   @State private var to = 0
   @State private var date = Date.now
   @State private var same: Similar?
+  @State private var remember = false
   @State private var all = false
   @State private var shake = 0
   @State private var initialized = false
@@ -100,8 +101,13 @@ struct Editor: View {
               .focused($focused)
           }
         }.surface(14, radius: 20)
-        if let same, same.count > 0, category != entry?.category_id || name != entry?.what {
-          Toggle("Apply to all \(same.count) past entries", isOn: $all).font(.subheadline)
+        if let entry, category != entry.category_id || name != entry.what {
+          VStack(spacing: 8) {
+            if let same, same.count > 0 {
+              Toggle("Also update \(same.count) other entries", isOn: $all)
+            }
+            if flow != 2 { Toggle("Remember for future", isOn: $remember) }
+          }.font(.subheadline).surface(14, radius: 20)
         }
       }.padding(.horizontal, 18).padding(.top, 8)
     }.scrollDismissesKeyboard(.interactively)
@@ -174,7 +180,8 @@ struct Editor: View {
     e.from_id = source
     e.to_id = target
     if let entry {
-      store.edit(entry, to: e, others: all ? same?.ids ?? [] : [])
+      store.edit(entry, to: e, others: all ? same?.ids ?? [] : [],
+        remember: remember && flow != 2 && (entry.what != e.what || entry.category_id != e.category_id))
     } else {
       try store.enqueue(e)
     }

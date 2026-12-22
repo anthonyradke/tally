@@ -1,22 +1,18 @@
-"""First-time setup from the banks (Tally Lab, where Plaid keys are set): a ledger with no accounts yet takes its
-accounts from the connected banks, gets a starter set of categories, starts counting from the bank history (all of
-it, or this month), adds every row it's sure about, and initializes each opening balance once.
-
-The banks are connected first with the usual /api/bank/link-token and /api/bank/connect. Nothing here runs on a
-ledger that already has accounts."""
+"""First-time setup on an empty ledger. Reuse existing Plaid connections or start with manual tracking.
+Choose a history window and categories before filing bank rows and initializing opening balances."""
 from __future__ import annotations
 import asyncio
 import re
 import sqlite3
 from datetime import date
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from . import bank, db, plaid, service, untrusted_text
 from .api import Con
-from .api_bank import Bank, _on, _settle
+from .api_bank import Bank, _settle
 from .engine import month_of
-from .inputs import bad, body, text, whole
+from .inputs import bad, body, flag, opt_text, text, whole
 
-router = APIRouter(prefix="/api/setup", dependencies=[Depends(_on)])
+router = APIRouter(prefix="/api/setup")
 KIND = {"depository": "cash", "credit": "card", "loan": "loan", "investment": "investment"}
 SHORT = {"american express": "Amex", "wells fargo": "Wells Fargo", "charles schwab": "Schwab",
          "jpmorgan chase": "Chase", "chase": "Chase", "bank of america": "Bank of America"}
@@ -58,12 +54,14 @@ def _unique(name: str, account, taken: set[str]) -> str:
 
 
 def _needed(con) -> bool:
-    return not con.execute("SELECT 1 FROM accounts LIMIT 1").fetchone()
+    return not con.execute("SELECT 1 FROM accounts UNION ALL SELECT 1 FROM transactions LIMIT 1").fetchone()
 
 
 @router.get("")
 def status(b: Bank, con: Con):
     """Whether this ledger still needs setting up, and the connected banks' accounts as setup would make them."""
+    if not plaid.enabled():
+        return {"needed": _needed(con), "items": [], "linking": False}
     items = []
     for it in b.execute("SELECT * FROM items ORDER BY id"):
         accts = []
@@ -75,46 +73,99 @@ def status(b: Bank, con: Con):
                           "current": a["current"], "rows": n[0], "first": n[1]})
         items.append({"id": it["id"], "institution": untrusted_text.clean(it["institution"], 120), "brand": _brand(it["institution"]),
                       "color": it["color"], "logo": bool(it["logo"] or it["website"]), "accounts": accts})
-    return {"needed": _needed(con), "env": plaid.env(), "items": items}
+    return {"needed": _needed(con), "linking": True, "env": plaid.env(), "items": items}
 
 
 @router.post("")
 async def finish(request: Request, b: Bank, con: Con):
-    """Body: {"accounts": [{"id": bank account id, "name": str, "include": bool}], "history": "all" | "month"}.
+    """Pick bank accounts or a manual cash account, history depth, finishes and optional starter categories.
     Bank accounts left out are marked not tracked. Returns what it made."""
     raw = await body(request)
     return await asyncio.to_thread(_finish_locked, b, con, raw)
 
 
 def _finish_locked(b, con, raw: dict) -> dict:
+    # An archived ledger can have stale bank feeds. Resume each existing cursor before mapping,
+    # outside the decision lock. Do not exchange a token or create an item a second time.
+    if (_needed(con) and plaid.enabled() and raw.get("accounts") and not raw.get("manual")
+            and not bank.fresh(b, 300)):
+        bank.sync_all(b)
     with bank.settling:  # one setup at a time, and no settle in between its writes
         return _finish(b, con, raw)
+
+
+FINISHES = {"Titanium": "495566", "Emerald": "075344", "Cobalt": "173C85",
+            "Champagne": "8D663E", "Obsidian": "212229"}
+
+
+def _categories(con, raw):
+    if "categories" not in raw:
+        if not con.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
+            con.executemany("INSERT INTO categories(name, type, sort) VALUES(?,?,?)",
+                            [(n, t, i) for i, (n, t) in enumerate(bank.DEFAULT_CATEGORIES)])
+        return
+    picks = raw["categories"]
+    if not isinstance(picks, list) or not all(isinstance(p, dict) for p in picks):
+        bad("Choose a list of categories.")
+    fixed = [(n, t, None, None) for n, t in bank.DEFAULT_CATEGORIES if t in bank.MOVES]
+    taken = {n.casefold() for n, *_ in fixed}
+    selected = []
+    for p in picks:
+        name = text(p.get("name"), "Category")
+        if not name or name.casefold() in taken or p.get("type") not in ("Spending", "Money in"):
+            bad("Choose unique names and a Spending or Money in type.")
+        taken.add(name.casefold())
+        selected.append((name, p["type"], opt_text(p.get("icon"), "Icon"), opt_text(p.get("color"), "Color")))
+    # Preserve ids referenced by existing favorites or budgets on an otherwise empty ledger.
+    for name, kind, *_ in selected:
+        existing = con.execute("SELECT type FROM categories WHERE name=?", (name,)).fetchone()
+        if existing and existing[0] != kind:
+            bad("That category already has a different type.")
+    con.execute("UPDATE categories SET active=0 WHERE type IN ('Spending','Money in')")
+    for i, values in enumerate(selected + fixed):
+        con.execute("INSERT INTO categories(name,type,icon,color,sort) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE "
+                    "SET active=1,icon=excluded.icon,color=excluded.color,sort=excluded.sort,type=excluded.type",
+                    (*values, i))
 
 
 def _finish(b, con, raw: dict) -> dict:
     if not _needed(con):
         raise HTTPException(409, {"errors": ["Tally is already set up."]})
     history = raw.get("history", "all")
-    if history not in ("all", "month"):
-        bad("history is all or month.")
-    picks = raw.get("accounts")
-    if not isinstance(picks, list) or not picks:
+    windows = {"month": 1, "3months": 3, "year": 12, "all": 0}
+    if not isinstance(history, str) or history not in windows:
+        bad("Choose this month, 3 months, a year or all available history.")
+    manual = flag(raw.get("manual", False), "Manual tracking")
+    if not manual and not plaid.enabled():
+        raise HTTPException(404)
+    picks = raw.get("accounts", [])
+    if not isinstance(picks, list) or not all(isinstance(p, dict) for p in picks) or (not picks and not manual):
         bad("Pick the accounts to track.")
     today = service.load(con).today
     chosen: list[tuple[sqlite3.Row, str]] = []
     names: set[str] = set()
+    colors = {}
+    if manual and picks:
+        bad("Choose manual tracking or bank accounts.")
+    if plaid.enabled():
+        b.execute("UPDATE accounts SET skip=1, tally_account_id=NULL, anchor=0")
     for p in picks:
         aid = whole(p.get("id"), "Account")
+        if aid in colors:
+            bad("Pick each account once.")
+        finish = opt_text(p.get("finish"), "Finish")
+        if finish and finish not in FINISHES:
+            bad("Unknown card finish.")
+        colors[aid] = FINISHES.get(finish)
         a = b.execute("SELECT a.*, i.institution FROM accounts a JOIN items i ON i.id=a.item_id WHERE a.id=?",
                       (aid,)).fetchone()
         if not a:
             bad("Unknown bank account.")
-        if not p.get("include", True) or KIND.get(a["type"] or "") is None:
-            b.execute("UPDATE accounts SET skip=1, tally_account_id=NULL WHERE id=?", (aid,))
+        if not flag(p.get("include", True), "Track") or KIND.get(a["type"] or "") is None:
             continue
         name = text(p.get("name"), "Name") or suggest(a["institution"], a)
         chosen.append((a, _unique(name, a, names)))
-    if not chosen:
+    if not chosen and not manual:
         bad("Pick at least one account to track.")
 
     # Where counting starts: the month of the oldest posted row on an account that takes rows, or this month.
@@ -125,15 +176,26 @@ def _finish(b, con, raw: dict) -> dict:
         first = b.execute("SELECT MIN(COALESCE(authorized_date, date)) FROM txns WHERE pending=0 AND account_id IN "
                           f"({','.join('?' * len(synced))})", synced).fetchone()[0]
     start = month_of(date.fromisoformat(first)) if first else today.replace(day=1)
+    if windows[history]:
+        year, month = divmod(today.year * 12 + today.month - windows[history], 12)
+        start = date(year, month + 1, 1)
     db.set_setting(con, "start_month", start.isoformat())
 
-    if not con.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
-        con.executemany("INSERT INTO categories(name, type, sort) VALUES(?,?,?)",
-                        [(n, t, i) for i, (n, t) in enumerate(bank.DEFAULT_CATEGORIES)])
+    _categories(con, raw)
+    if manual:
+        name = text(raw.get("name"), "Name") or "Cash"
+        finish = opt_text(raw.get("finish"), "Finish")
+        if finish and finish not in FINISHES:
+            bad("Unknown card finish.")
+        tid = con.execute("INSERT INTO accounts(name,kind,color) VALUES(?,'cash',?)", (name, FINISHES.get(finish))).lastrowid
+        con.commit()
+        b.commit()
+        return {"accounts": [{"id": tid, "name": name, "kind": "cash"}], "start": start.isoformat(),
+                "added": 0, "waiting": 0}
     made = []
     for i, (a, name) in enumerate(chosen):
-        tid = con.execute("INSERT INTO accounts(name, kind, bank, start_balance, sort) VALUES(?,?,?,0,?)",
-                          (name, KIND[a["type"]], _brand(a["institution"]), i)).lastrowid
+        tid = con.execute("INSERT INTO accounts(name, kind, bank, start_balance, sort, color) VALUES(?,?,?,0,?,?)",
+                          (name, KIND[a["type"]], _brand(a["institution"]), i, colors[a["id"]])).lastrowid
         # All history: no start on the inbox, since the bank keeps sending older rows for a few minutes after
         # connecting, and the ledger's start month follows them back (api_bank._settle).
         b.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=0, anchor=1 WHERE id=?",

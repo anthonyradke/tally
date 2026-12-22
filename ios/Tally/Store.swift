@@ -39,6 +39,14 @@ struct Notice: Identifiable {
   }
   var waiting: [Queued] = []
   var banks = Banks()
+  var showSetup = false
+  var groups: [ReviewGroup] = []
+  var deck: [ReviewGroup] {
+    let ids = Set(inbox.map(\.id))
+    let current = groups.filter { ids.isSuperset(of: $0.rows.map(\.id)) }
+    let grouped = Set(current.flatMap { $0.rows.map(\.id) })
+    return current + inbox.filter { !grouped.contains($0.id) }.map { ReviewGroup(single: $0) }
+  }
   var inbox: [BankRow] = []
   var pending: [BankRow] = []
   var recent: [BankRow] = []
@@ -187,10 +195,12 @@ struct Notice: Identifiable {
       async let page = client.get("transactions", Page.self, query: ["limit": "2000"])
       async let cards = try? client.get("cards", [String: CardFace].self)
       async let status = try? client.get("bank", Banks.self)
+      let setup = data.accounts.isEmpty ? try? await client.get("setup", Banks.self) : nil
       let results = try await (page, cards, status)
       guard key == refreshID else { return }
       cache = Cache(ledger: data, entries: results.0.items, faces: results.1 ?? cache.faces)
       offline = false
+      if setup?.needed == true { showSetup = true }
       loaded = true
       revision += 1
       let snapshot = cache
@@ -198,12 +208,19 @@ struct Notice: Identifiable {
       Task.detached(priority: .utility) { try? file.write(snapshot, to: "cache.json") }
       if let bank = results.2 {
         banks = bank
-        async let queue = try? client.get("checkin", [BankRow].self, legacyPath: "bank/inbox")
+        async let queue = try? client.get("bank/inbox/groups", [ReviewGroup].self)
         async let holds = try? client.get("bank/pending", [BankRow].self)
         async let auto = try? client.get("bank/recent", [BankRow].self)
         let lists = await (queue, holds, auto)
         guard key == refreshID else { return }
-        inbox = lists.0?.filter(\.reviewable) ?? inbox
+        if let grouped = lists.0 {
+          groups = grouped
+          inbox = grouped.flatMap(\.rows)
+        } else if let legacy = try? await client.get("checkin", [BankRow].self, legacyPath: "bank/inbox") {
+          guard key == refreshID else { return }
+          groups = []
+          inbox = legacy.filter(\.reviewable)
+        }
         pending = lists.1 ?? pending
         recent = lists.2 ?? recent
       }
@@ -299,7 +316,7 @@ struct Notice: Identifiable {
       }
     }
   }
-  func edit(_ old: Entry, to new: Entry, others: [Int]) {
+  func edit(_ old: Entry, to new: Entry, others: [Int], remember: Bool = false) {
     var before: Data?
     let ids = Set(others)
     let originals = Dictionary(
@@ -329,6 +346,16 @@ struct Notice: Identifiable {
             "names/apply", "POST",
             changes)
         } catch {
+          try await client.write("transactions/\(old.id)", "PUT", old.body)
+          throw error
+        }
+      }
+      if remember {
+        do {
+          try await client.write("rules/from-txn/\(old.id)", "POST",
+            ["what": new.what, "category_id": new.category_id])
+        } catch {
+          try await client.revertNames(before)
           try await client.write("transactions/\(old.id)", "PUT", old.body)
           throw error
         }

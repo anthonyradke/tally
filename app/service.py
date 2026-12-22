@@ -31,6 +31,10 @@ class State:
         return {c.id: c for c in self.categories}
 
     @cached_property
+    def inactive_categories(self) -> set[int]:
+        return {r[0] for r in self.con.execute("SELECT id FROM categories WHERE active=0")}
+
+    @cached_property
     def rows(self) -> list[MonthRow]:
         """Compute balances only for consumers that need them. Future entries count on their day."""
         posted = [t for t in self.txns if t.date <= self.today]

@@ -6,11 +6,11 @@ import asyncio, hmac, json, logging, os, sqlite3, threading, time
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from . import bank, bank_dupes, bank_pending, db, plaid, provenance, service, untrusted_text
-from .api import Con
+from . import bank, bank_dupes, bank_pending, db, plaid, provenance, rules, service, untrusted_text
+from .api import Body, Con
 from .engine import Txn, month_of
 from .entries import _full, _write
-from .inputs import bad, body, day, money, opt_id, text, whole
+from .inputs import bad, body, day, flag, money, opt_id, text, whole
 
 
 log = logging.getLogger(__name__)
@@ -79,7 +79,7 @@ def _auto(con) -> bool:
     return bool(row and row[0] == "1")
 
 
-def auto_add(b, con, passes: int = 2) -> int:
+def auto_add(b, con, passes: int = 2, *, rules_only: bool = False) -> int:
     """Add every waiting row that `bank.auto_ok` passes, as its own entry. A move between your own accounts is one
     entry for both sides: the other side is paired with it at once. A second pass picks up merchants the first one
     taught. Returns how many entries were added."""
@@ -89,7 +89,7 @@ def auto_add(b, con, passes: int = 2) -> int:
         bank.link(b, st)
         n = 0
         for item in bank.inbox(b, st):
-            if not item["guess"]:
+            if not item["guess"] or (rules_only and item["guess"]["source"] != "rule"):
                 continue
             r = b.execute("SELECT * FROM txns WHERE id=?", (item["id"],)).fetchone()
             g = bank.Guess(**item["guess"])
@@ -104,7 +104,7 @@ def auto_add(b, con, passes: int = 2) -> int:
                 tid = _write(st, t, {})
             except HTTPException:
                 continue  # doesn't fit (a date before the ledger starts, a shape the category refuses): it waits
-            bank.decide(b, r["id"], tid, "auto")
+            bank.decide(b, r["id"], tid, "rule" if g.source == "rule" else "auto")
             provenance.mark(con, [tid], provenance.AUTO)
             _claim(b, st, pair, t, tid)
             n += 1
@@ -142,11 +142,13 @@ def _reach_back(b, con) -> None:
 
 def _settle(b, con) -> int:
     """Auto-file confident matches. Balance discrepancies stay visible for review."""
-    if not _auto(con):
+    implicit = _auto(con)
+    if not implicit and not con.execute("SELECT 1 FROM merchant_rules WHERE enabled=1 AND auto_file=1 LIMIT 1").fetchone():
         return 0
     with bank.settling:  # a sync, a tap and setup can all get here at once
-        _reach_back(b, con)
-        return auto_add(b, con)
+        if implicit:
+            _reach_back(b, con)
+        return auto_add(b, con, rules_only=not implicit)
 
 
 def _link(b, con):
@@ -524,6 +526,58 @@ def inbox(b: Bank, con: Con):
         return bank.inbox(b, _link(b, con))
 
 
+@router.get("/inbox/groups")
+def groups(b: Bank, con: Con):
+    with bank.settling:
+        return bank.groups(b, _link(b, con))
+
+
+@router.post("/inbox/batch")
+def batch(b: Bank, con: Con, raw: Body):
+    action, ids = raw.get("action"), raw.get("ids")
+    if action not in ("add", "skip") or not isinstance(ids, list) or not ids:
+        bad("Choose rows to add or skip.")
+    ids = [whole(i, "Bank row") for i in ids]
+    if len(set(ids)) != len(ids):
+        bad("Duplicate bank row.")
+    remember = flag(raw.get("save_rule", False), "Save rule")
+    with bank.settling, con:
+        # One SQLite transaction for both files. A failed validation cannot leave a partial decision.
+        con.execute("ATTACH DATABASE ? AS feed", (b.execute("PRAGMA database_list").fetchone()[2],))
+        con.execute("BEGIN IMMEDIATE")
+        st = service.load(con)
+        requested = set(ids)
+        group = next((g for g in bank.groups(b, st) if requested.issubset(g["ids"])), None)
+        if group is None:
+            raise HTTPException(409, {"errors": ["These rows no longer belong to one waiting group."]})
+        guesses = {r["id"]: r["guess"] for r in group["rows"]}
+        mapped = bank._mapped(b, st)
+        created, rid = [], None
+        for bid in ids:
+            row = _bank_row(b, bid)
+            tid = None
+            if action == "add":
+                g = guesses[bid]
+                cat = whole(raw["category_id"], "Category") if raw.get("category_id") is not None else g["category_id"]
+                what = text(raw.get("what", g["what"]), "Name")
+                if not what or cat not in st.cat or st.cat[cat].type in bank.MOVES or g["pair_id"]:
+                    bad("Check the name, category and transfer accounts individually.")
+                if st.cat[cat].type == "Money in" and row["amount"] > 0:
+                    bad("Choose a spending category for a charge.")
+                acct = mapped[row["account_id"]]
+                f, t, amt = bank.shape(st, cat, acct, None, row["amount"])
+                tid = _write(st, Txn(None, bank._day(row), what, cat, f, t, amt), {})
+                created.append(tid)
+                provenance.mark(con, [tid], provenance.OWNER if "what" in raw or "category_id" in raw
+                                else provenance.ACCEPTED)
+                if remember and not group["group_key"].startswith("row:") and (key := bank.merchant_key(row)) and rid is None:
+                    rid = rules.save(con, {"match_type": "key", "pattern": key, "what": what,
+                                           "category_id": cat, "auto_file": True, "enabled": True})["id"]
+            con.execute("UPDATE feed.txns SET status=?, txn_id=?, how=?, decided_at=? WHERE id=?",
+                        ("linked" if tid else "ignored", tid, "added" if tid else "ignored", bank._now(), bid))
+    return {"count": len(ids), "created_ids": created, "rule_id": rid}
+
+
 @router.get("/pending")
 def pending(b: Bank, con: Con):
     """Pending rows on tracked accounts, each shaped like the entry it would become (bank_pending). Read only: Activity
@@ -706,7 +760,7 @@ def recent(b: Bank, con: Con, days: int = 7):
     mapped = bank._mapped(b, st)
     out = []
     cut = (datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 90)))).isoformat(timespec="seconds")
-    for r in b.execute("SELECT * FROM txns WHERE how='auto' AND status='linked' AND decided_at >= ? "
+    for r in b.execute("SELECT * FROM txns WHERE how IN ('auto','rule') AND status='linked' AND decided_at >= ? "
                        "ORDER BY decided_at DESC, date DESC LIMIT 200", (cut,)):
         t = entries.get(r["txn_id"])
         if t:

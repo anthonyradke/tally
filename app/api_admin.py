@@ -95,11 +95,11 @@ def _delete(con, table: str, id: int, before=None):
 
 
 USERS = {  # what can hold on to an account or category, for the message when a delete is refused
-    "accounts": [("transactions", "from_account_id = :id OR to_account_id = :id", "entries"),
+    "accounts": [("merchant_rules", "account_id = :id", "merchant rules"), ("transactions", "from_account_id = :id OR to_account_id = :id", "entries"),
                  ("favorites", "from_account_id = :id OR to_account_id = :id", "quick actions"),
                  ("recurring", "from_account_id = :id OR to_account_id = :id", "recurring"),
                  ("typed_balances", "account_id = :id", "month-end balances")],
-    "categories": [("transactions", "category_id = :id", "entries"), ("favorites", "category_id = :id", "quick actions"),
+    "categories": [("merchant_rules", "category_id = :id", "merchant rules"), ("transactions", "category_id = :id", "entries"), ("favorites", "category_id = :id", "quick actions"),
                    ("recurring", "category_id = :id", "recurring"), ("budgets", "category_id = :id", "budgets")],
 }
 

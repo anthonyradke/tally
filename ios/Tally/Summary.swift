@@ -59,7 +59,7 @@ struct SpendingSeries {
       values = pieces.map(\.value)
       labels =
         pieces.count > 6
-        ? pieces.indices.map { String($0 + 1) } : pieces.map { String($0.category.name.prefix(5)) }
+        ? pieces.indices.map { String($0 + 1) } : pieces.map { $0.category.name }
     }
   }
   func caption(_ selection: Int?) -> String {

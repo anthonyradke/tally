@@ -9,9 +9,8 @@ of the real one, in Tally Lab) without the two drifting apart.
 
 How a row becomes an entry, best first:
   1. It pairs with an entry already in the ledger: same account, same size, same direction, within WINDOW days.
-  2. Its merchant has been seen before: the bank rows already paired with entries are the history, and the most
-     common name and category among the same merchant's rows is the guess. Nothing is stored as a separate rule;
-     every entry you confirm or type yourself teaches it.
+  2. Explicit merchant rules take priority over history. Otherwise, guess the most common name and category from
+     previously paired entries for the same merchant.
   3. A transfer: a row of the opposite sign and the same size on another connected account within a few days (a
      card payment shows on the checking account and on the card); see bank_moves. A merchant whose history is a
      transfer looks for its other side first, so both sides become one entry. Only an obvious pair (both rows say
@@ -31,11 +30,11 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from . import plaid, untrusted_text
-from .bank_moves import PAIR_DAYS, SURE_PFC, app, maybe, obvious, pairs
+from . import plaid, rules, untrusted_text
+from .bank_moves import PAIR_DAYS, SURE_PFC, app, by_plaid, maybe, obvious, pairs
 from .bank_nameless import nameless
 from .bank_names import _generic, _title, clean, keys, name_for  # noqa: F401 - bank.clean, bank.keys, ... for callers
-from .engine import Txn, balances
+from .engine import Txn, balances, validate
 
 log = logging.getLogger(__name__)
 
@@ -596,7 +595,7 @@ def link(bcon, st) -> int:
             if r["txn_id"] not in entries]
     # An entry Tally added by itself and you deleted: every row it stood for (both sides of a transfer) stays out, or
     # the next settle would add it straight back. They keep pointing at it, so restoring the entry brings them back.
-    auto = {r["txn_id"] for r in gone if r["how"] == "auto"}
+    auto = {r["txn_id"] for r in gone if r["how"] in ("auto", "rule")}
     bcon.executemany("UPDATE txns SET status='ignored', decided_at=? WHERE id=?",
                      [(_now(), r["id"]) for r in gone if r["txn_id"] in auto])
     # Any other entry deleted (or a fresh copy of the ledger without it): its rows wait in the inbox again, marked
@@ -655,7 +654,7 @@ class Guess:
     to_id: Optional[int]
     amount: int  # cents, as the entry would carry it
     confidence: str  # sure, likely, guess, unknown
-    source: str  # history, transfer, plaid, none
+    source: str  # rule, history, transfer, plaid, default, none
     why: str
     pair_id: Optional[int] = None  # the other side of a transfer, still waiting: one entry stands for both
     # Set when Tally should ask instead of filing it by itself (bank_unclear.mark): {kind, reason, question}.
@@ -707,7 +706,7 @@ MOVES = ("Transfer", "Loan", "Saving")  # category types that move money to anot
 
 def _by_default(st, r) -> Optional[int]:
     """The setup category Plaid's category goes to, when the ledger has a category of that name."""
-    names = {c.name.lower(): c.id for c in st.categories}
+    names = {c.name.lower(): c.id for c in st.categories if c.id not in st.inactive_categories}
     for code in (r["pfc_detail"], r["pfc"]):
         parts = (code or "").split("_")
         for n in range(len(parts), 0, -1):  # TRANSPORTATION_GAS, then TRANSPORTATION
@@ -722,6 +721,8 @@ def auto_ok(g: "Guess", r) -> bool:
     (by its category, or as you filed it last). Anything else waits for an answer."""
     if g.category_id is None or g.unclear:
         return False
+    if g.source == "rule":
+        return g.confidence == "sure"
     if g.source == "transfer":
         return g.confidence in ("sure", "likely")  # a "guess" is two rows that only happen to match
     if g.source == "history" and g.confidence == "sure":
@@ -734,7 +735,7 @@ def auto_ok(g: "Guess", r) -> bool:
 def _by_name(st, r) -> Optional[int]:
     for code in (r["pfc_detail"], r["pfc"]):
         for hint in HINTS.get(code or "", ()):
-            hit = next((c.id for c in st.categories if hint in c.name.lower()), None)
+            hit = next((c.id for c in st.categories if c.id not in st.inactive_categories and hint in c.name.lower()), None)
             if hit:
                 return hit
     return None
@@ -826,14 +827,38 @@ def guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, ctx=None) 
     transfer a payment-app row could have been."""
     from . import bank_unclear
     g = _guess(bcon, st, r, seen, pfc, mapped, paired, ctx.banks if ctx is not None else None)
-    return bank_unclear.mark(g, r, st, ctx)
+    return g if g.source == "rule" else bank_unclear.mark(g, r, st, ctx)
 
 
 def _guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, inst=None) -> Guess:
+    mapped = mapped if mapped is not None else _mapped(bcon, st)
+    acct = mapped.get(r["account_id"])
+    paired = paired if paired is not None else moves(bcon, st, mapped)
+    # A rule can override even unanimous history, but cannot turn one side of a move into a purchase.
+    rule = rules.best_rule(st.con, r, acct, r["amount"]) if acct and merchant_key(r) else None
+    if rule and r["id"] not in paired and not by_plaid(r):
+        cat = rule["category_id"]
+        what = rule["what"] or name_for(r)
+        if cat is None:
+            prior = _implicit(bcon, st, r, seen, pfc, mapped, paired, inst)
+            cat = prior.category_id
+        c = st.cat.get(cat)
+        if not c or cat in st.inactive_categories or c.type in MOVES or (c.type == "Money in" and r["amount"] > 0):
+            cat = None
+        f, t, amount = shape(st, cat, acct, None, r["amount"])
+        valid = cat is not None and not validate(Txn(None, _day(r), what, cat, f, t, amount), c.type, st.acct)
+        auto = valid and rule["auto_file"]
+        g = Guess(what, cat, f, t, amount, "sure" if auto else "guess", "rule", "Your merchant rule")
+        if not auto:
+            g.unclear = {"kind": "rule", "reason": "Your merchant rule needs review.",
+                         "question": f"How should {what} be filed?"}
+        return g
+    return _implicit(bcon, st, r, seen, pfc, mapped, paired, inst)
+
+
+def _implicit(bcon, st, r, seen, pfc, mapped, paired, inst):
     if seen is None:
         seen, pfc = history(bcon, st)
-    mapped = mapped if mapped is not None else _mapped(bcon, st)
-    paired = paired if paired is not None else moves(bcon, st, mapped)
     inst = inst if inst is not None else banks(bcon)
     acct = mapped.get(r["account_id"])
     pair = paired.get(r["id"]) if acct else None
@@ -929,6 +954,41 @@ def inbox(bcon, st) -> list[dict]:
     return out
 
 
+def merchant_key(row):
+    """Only a named merchant may identify a batch or be learned from a payment."""
+    from .bank_unclear import rail
+    ks = keys(row)
+    return ks[0] if ks and ks[0][2:] and not rail(row) else None
+
+
+def groups(bcon, st):
+    rows = {r["id"]: r for r in bcon.execute("SELECT * FROM txns WHERE status='new' AND pending=0")}
+    result = {}
+    for item in inbox(bcon, st):
+        if item["pending"]:
+            continue
+        g = item["guess"]
+        kind = "outflow" if item["amount"] > 0 else "inflow"
+        key = merchant_key(rows[item["id"]])
+        if g["pair_id"] or by_plaid(rows[item["id"]]) or (g["category_id"] in st.cat and st.cat[g["category_id"]].type in MOVES):
+            key = None
+        group = f"{kind}:{key}" if key else f"row:{item['id']}"
+        batch = result.setdefault(group, {
+            "group_key": group, "label": item["merchant"] or g["what"], "count": 0, "total_cents": 0,
+            "ids": [], "sample_raw": item["raw"], "suggested_what": g["suggest"] or g["what"],
+            "suggested_category_id": g["category_id"], "kind": kind, "account_id": item["account_id"],
+            "latest_date": item["date"], "question": (g["unclear"] or {}).get("question"), "rows": []})
+        batch["count"] += 1
+        batch["total_cents"] += abs(item["amount"])
+        batch["ids"].append(item["id"])
+        batch["rows"].append(item)
+        if batch["account_id"] != item["account_id"]:
+            batch["account_id"] = None
+        if batch["suggested_category_id"] != g["category_id"]:
+            batch["suggested_category_id"] = None
+    return list(result.values())
+
+
 def _before(r, since: Optional[str]) -> bool:
     """A row from before the inbox starts on its account: the audit shows it, the inbox doesn't."""
     return bool(since) and (r["authorized_date"] or r["date"]) < since
@@ -952,7 +1012,7 @@ def follow(bcon, con, st) -> int:
     for r in bcon.execute("SELECT * FROM txns WHERE was_amount IS NOT NULL").fetchall():
         bcon.execute("UPDATE txns SET was_amount=NULL, was_day=NULL WHERE id=?", (r["id"],))
         t = entries.get(r["txn_id"])
-        if r["status"] != "linked" or r["how"] not in ("auto", "added") or t is None or not r["amount"]:
+        if r["status"] != "linked" or r["how"] not in ("auto", "rule", "added") or t is None or not r["amount"]:
             continue
         if bcon.execute("SELECT COUNT(*) FROM txns WHERE txn_id=? AND status='linked'", (t.id,)).fetchone()[0] > 1:
             continue

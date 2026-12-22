@@ -8,141 +8,94 @@ struct Ticket: Decodable, Identifiable {
 }
 struct BanksView: View {
   @SwiftUI.Environment(Store.self) var store
-  @SwiftUI.Environment(\.dismiss) var dismiss
-  @State private var link: PlaidLinkSession?
-  @State private var repairing: Int?
-  @State private var setup = Banks()
-  @State private var selected = Set<Int>()
-  @State private var names: [Int: String] = [:]
-  @State private var history = "all"
-  @State private var finished = false
+  @State private var connection = BankLink()
   @State private var available = true
-  @State private var busy = false
-  @State private var draw = false
   var body: some View {
-    Group {
-      if finished {
-        VStack(spacing: 20) {
-          Image(systemName: "checkmark.circle").font(.system(size: 86)).foregroundStyle(Color.gain)
-            .symbolEffect(.drawOn, isActive: !draw).onAppear { draw = true }
-          Text("Your accounts are ready").font(.title.bold())
-          Button("Done") { dismiss() }.buttonStyle(.glassProminent)
+    Form {
+      if available {
+        Section {
+          ActionButton(
+            title: "Add Bank", symbol: "plus",
+            disabled: connection.busy
+          ) { try await connection.begin(nil, store: store, reload: load) }
+          if !store.banks.items.isEmpty {
+            Button("Sync Now", systemImage: "arrow.clockwise") {
+              Task { await store.refreshWithStatus() }
+            }.disabled(store.syncing)
+          }
+        } footer: {
+          Text("Connect securely through Plaid. You choose which accounts to track.")
         }
       } else {
-        Form {
-          if available {
-            Section {
-              ActionButton(
-                title: setup.needed == true ? "Connect a bank" : "Add Bank", symbol: "plus",
-                disabled: busy
-              ) { try await begin(nil) }
-              if !store.banks.items.isEmpty {
-                Button("Sync Now", systemImage: "arrow.clockwise") {
-                  Task { await store.refreshWithStatus() }
-                }.disabled(store.syncing)
-              }
-            } footer: {
-              Text("Connect securely through Plaid. You choose which accounts to track.")
-            }
-          } else {
-            Text("Bank connections aren’t configured on this server.")
+        Text("Bank connections aren’t configured on this server.")
+      }
+      ForEach(store.banks.items) { item in
+        Section(item.institution ?? "Bank") {
+          if let issue = item.error { Text(issue).foregroundStyle(Color.muted) }
+          ForEach(item.accounts) { a in Mapper(account: a) }
+          Button("Relink") {
+            store.attempt { try await connection.begin(item.id, store: store, reload: load) }
           }
-          if setup.needed == true {
-            setupForm
-          } else {
-            ForEach(store.banks.items) { item in
-              Section(item.institution ?? "Bank") {
-                if let issue = item.error { Text(issue).foregroundStyle(Color.muted) }
-                ForEach(item.accounts) { a in Mapper(account: a) }
-                Button("Relink") { store.attempt { try await begin(item.id) } }
-                Text("Disconnecting keeps existing transactions in Tally.").font(.footnote)
-                  .foregroundStyle(Color.muted)
-                HoldToDelete(title: "Disconnect") {
-                  store.attempt {
-                    try await store.client.write("bank/items/\(item.id)", "DELETE")
-                    await store.refresh()
-                    await load()
-                  }
-                }
-              }
+          Text("Disconnecting keeps existing transactions in Tally.").font(.footnote)
+            .foregroundStyle(Color.muted)
+          HoldToDelete(title: "Disconnect") {
+            store.attempt {
+              try await store.client.write("bank/items/\(item.id)", "DELETE")
+              await store.refresh()
+              await load()
             }
           }
         }
       }
-    }.overlay(alignment: .top) { SyncPill() }.navigationTitle(
-      setup.needed == true ? "Set Up Tally" : "Connected Banks"
-    )
-    .toolbar { if store.panel?.id == "banks" { Close() } }
-    .task { await load() }
-    .fullScreenCover(item: $link) { session in session.sheet().interactiveDismissDisabled() }
-  }
-  @ViewBuilder var setupForm: some View {
-    ForEach(setup.items) { item in
-      Section(item.brand ?? item.institution ?? "Accounts") {
-        ForEach(item.accounts.filter { $0.kind != nil }) { a in
-          Toggle(
-            a.name + (a.mask.map { "  ••" + $0 } ?? ""),
-            isOn: Binding(
-              get: { selected.contains(a.id) },
-              set: { if $0 { selected.insert(a.id) } else { selected.remove(a.id) } }))
-          if selected.contains(a.id) {
-            TextField(
-              "Account name",
-              text: Binding(
-                get: { names[a.id] ?? a.suggested ?? a.name }, set: { names[a.id] = $0 }))
-          }
-        }
+    }.overlay(alignment: .top) { SyncPill() }.navigationTitle("Connected Banks")
+      .toolbar { if store.panel?.id == "banks" { Close() } }
+      .task { await load() }
+      .fullScreenCover(item: $connection.link) { session in
+        session.sheet().interactiveDismissDisabled()
       }
-    }
-    if !setup.items.isEmpty {
-      Picker("History", selection: $history) {
-        Text("All available").tag("all")
-        Text("This month").tag("month")
-      }
-      ActionButton(title: "Finish Setup", disabled: selected.isEmpty) {
-        let rows: [[String: Any]] = setup.items.flatMap(\.accounts).map { a in
-          [
-            "id": a.id, "include": selected.contains(a.id),
-            "name": names[a.id] ?? a.suggested ?? a.name,
-          ]
-        }
-        try await store.client.write("setup", "POST", ["accounts": rows, "history": history])
-        await store.refresh()
-        finished = true
-      }
-    }
   }
   func load() async {
     do {
-      setup = try await store.client.get("setup", Banks.self)
-      selected = Set(setup.items.flatMap(\.accounts).filter { $0.include == true }.map(\.id))
+      available = try await store.client.get("setup", Banks.self).linking != false
     } catch let e as Failure where e.status == 404 { available = false } catch {
       store.notice(error.localizedDescription)
     }
   }
-  func begin(_ item: Int?) async throws {
+}
+@MainActor @Observable final class BankLink {
+  var link: PlaidLinkSession?
+  var repairing: Int?
+  var busy = false
+  private var reload: (() async -> Void)?
+  private weak var store: Store?
+  func begin(_ item: Int?, store: Store, reload: @escaping () async -> Void) async throws {
+    self.store = store
     repairing = item
     let body: [String: Any] = item.map { ["item_id": $0] } ?? [:]
     let ticket = try await store.client.decode(
       store.client.request("bank/link-token", "POST", body: body), Ticket.self)
     let config = LinkTokenConfiguration(
       token: ticket.link_token,
-      onSuccess: { success in
+      onSuccess: { [weak self] success in
         let token = success.publicToken
-        Task { @MainActor in complete(ticket, token: token, failed: false) }
+        Task { @MainActor in self?.complete(ticket, token: token, failed: false) }
       },
-      onExit: { exit in
+      onExit: { [weak self] exit in
         let failed = exit.error != nil
-        Task { @MainActor in complete(ticket, token: nil, failed: failed) }
+        Task { @MainActor in self?.complete(ticket, token: nil, failed: failed) }
       }, onEvent: nil, onLoad: nil)
     link = try Plaid.createPlaidLinkSession(configuration: config)
+    self.reload = reload
   }
   func complete(_ ticket: Ticket, token: String?, failed: Bool) {
-    guard link != nil else { return }
+    guard link != nil, let store else { return }
     link = nil
     busy = true
-    store.attempt {
-      defer { busy = false }
+    store.attempt { [self] in
+      defer {
+        busy = false
+        reload = nil
+      }
       if let repairing, token != nil {
         try await store.client.write("bank/sync", query: ["repaired": String(repairing)])
       } else if ticket.multi == true {
@@ -153,7 +106,7 @@ struct BanksView: View {
         throw Failure("Plaid couldn’t finish this connection.")
       }
       await store.refresh()
-      await load()
+      await reload?()
     }
   }
 }
@@ -179,7 +132,49 @@ struct Mapper: View {
   }
 }
 
+struct ReviewGroup: Identifiable, Decodable {
+  let group_key: String
+  let rows: [BankRow]
+  let total_cents: Int
+  var suggested_what: String?
+  var suggested_category_id: Int?
+  var id: String { group_key }
+  init(single: BankRow) {
+    group_key = "row:\(single.id)"
+    rows = [single]
+    total_cents = abs(single.amount)
+  }
+}
+
 extension Store {
+  func batch(_ group: ReviewGroup, add: Bool, name: String, category: Int, remember: Bool) {
+    struct Applied: Decodable { let created_ids: [Int] }
+    let ids = group.rows.map(\.id)
+    var created: [Int] = []
+    commit(
+      add
+        ? (remember ? "Added and saved rule" : "Added \(ids.count) entries")
+        : "Skipped \(ids.count)"
+    ) { [self] yes in
+      if yes {
+        inbox.removeAll { ids.contains($0.id) }
+      } else {
+        inbox.insert(contentsOf: group.rows, at: 0)
+      }
+    } save: { [client] in
+      let body: [String: Any] = [
+        "ids": ids, "action": add ? "add" : "skip", "what": name,
+        "category_id": category, "save_rule": add && remember,
+      ]
+      created = try await client.decode(
+        client.request("bank/inbox/batch", "POST", body: body), Applied.self
+      ).created_ids
+    } reverse: { [client] in
+      for id in created { try await client.write("transactions/\(id)", "DELETE") }
+      for id in ids { try await client.write("bank/txns/\(id)/reset") }
+    }
+  }
+
   func decide(_ rows: [BankRow], skip: Bool = false, fields: [String: Any] = [:], past: [Int] = [])
   {
     guard let first = rows.first else { return }
@@ -266,15 +261,18 @@ struct CheckIn: View {
             }
             if !store.inbox.isEmpty {
               ZStack {
-                ForEach(Array(store.inbox.prefix(3).enumerated()), id: \.element.id) { index, row in
-                  SwipeReview(row: row, flights: flights, front: index == 0) { editing = row }
-                    .scaleEffect(1 - Double(index) * 0.066, anchor: .bottom)
-                    .rotationEffect(.degrees(reduce ? 0 : Double(index) * 2.3))
-                    .offset(y: CGFloat(index) * 13)
-                    .zIndex(Double(3 - index)).allowsHitTesting(index == 0).accessibilityHidden(
-                      index != 0
-                    )
-                    .transition(.opacity)
+                ForEach(Array(store.deck.prefix(3).enumerated()), id: \.element.id) {
+                  index, group in
+                  SwipeReview(group: group, flights: flights, front: index == 0) {
+                    editing = group.rows.first
+                  }
+                  .scaleEffect(1 - Double(index) * 0.066, anchor: .bottom)
+                  .rotationEffect(.degrees(reduce ? 0 : Double(index) * 2.3))
+                  .offset(y: CGFloat(index) * 13)
+                  .zIndex(Double(3 - index)).allowsHitTesting(index == 0).accessibilityHidden(
+                    index != 0
+                  )
+                  .transition(.opacity)
                 }
               }.padding(.bottom, 36)
                 .animation(
@@ -365,14 +363,29 @@ struct CheckIn: View {
 struct SwipeReview: View {
   @SwiftUI.Environment(Store.self) var store
   @SwiftUI.Environment(\.accessibilityReduceMotion) var reduce
-  let row: BankRow
+  let group: ReviewGroup
+  var row: BankRow { group.rows[0] }
+  var multiple: Bool { group.rows.count > 1 }
+  @State private var name = ""
+  @State private var selected = 0
+  @State private var remember = false
   let flights: Flights
   let front: Bool
   var edit: () -> Void
   @GestureState private var dx: CGFloat = 0
   @State private var frame = CGRect.zero
-  var category: Category? { store.ledger.category(row.guess?.category_id) }
+  var category: Category? { store.ledger.category(multiple ? selected : row.guess?.category_id) }
   func decide(_ add: Bool) {
+    guard front else { return }
+    if multiple {
+      if add && (category == nil || name.trimmed.isEmpty) {
+        store.notice("Choose a category and a name first.")
+        return
+      }
+      flights.launch(frame, category?.pigment.color ?? .ocean, dust: !add)
+      store.batch(group, add: add, name: name.trimmed, category: selected, remember: remember)
+      return
+    }
     if add && (category == nil || row.guess?.unclear != nil) {
       edit()
       return
@@ -383,16 +396,40 @@ struct SwipeReview: View {
   var body: some View {
     VStack(spacing: 14) {
       Logo(name: row.name, category: category, size: 66)
-      Text(row.name).font(.title2.bold()).multilineTextAlignment(.center).lineLimit(2)
-      Text(row.date.day.label("MMM d") + "   " + (store.ledger.account(row.account_id)?.name ?? ""))
+      if multiple {
+        Label(
+          "\(group.rows.count) " + (row.amount > 0 ? "charges" : "credits"),
+          systemImage: "square.stack.3d.up.fill"
+        )
+        .font(.subheadline.bold()).padding(.horizontal, 13).padding(.vertical, 7)
+        .foregroundStyle(Color.ocean).background(Color.ocean.opacity(0.13), in: Capsule())
+        TextField("Merchant name", text: $name).font(.title.bold()).multilineTextAlignment(.center)
+          .minimumScaleFactor(0.7).submitLabel(.done)
+        let accounts = Set(group.rows.compactMap(\.account_id))
+        Text(
+          accounts.count > 1
+            ? "Across \(accounts.count) accounts" : store.ledger.account(row.account_id)?.name ?? ""
+        )
         .font(.subheadline).foregroundStyle(Color.muted)
-      Amount(value: row.guess?.amount ?? row.amount, size: 44)
-      Button(action: edit) {
-        Label(category?.name ?? "Choose category", systemImage: "pencil")
-      }.buttonStyle(.bordered).font(.subheadline)
-      if let issue = row.guess?.unclear {
-        Text(issue.question).font(.footnote).foregroundStyle(Color.muted).multilineTextAlignment(
-          .center)
+        Amount(value: group.total_cents, size: 44)
+        CategoryPicker(category: $selected, flow: row.amount > 0 ? 0 : nil)
+          .padding(.vertical, 7).padding(.horizontal, 14).background(Color.elevated, in: Capsule())
+        Toggle("Save rule for future", isOn: $remember).font(.subheadline.weight(.medium))
+          .padding(.horizontal, 10).tint(.gain)
+      } else {
+        Text(row.name).font(.title2.bold()).multilineTextAlignment(.center).lineLimit(2)
+        Text(
+          row.date.day.label("MMM d") + "   " + (store.ledger.account(row.account_id)?.name ?? "")
+        )
+        .font(.subheadline).foregroundStyle(Color.muted)
+        Amount(value: row.guess?.amount ?? row.amount, size: 44)
+        Button(action: edit) {
+          Label(category?.name ?? "Choose category", systemImage: "pencil")
+        }.buttonStyle(.bordered).font(.subheadline)
+        if let issue = row.guess?.unclear {
+          Text(issue.question).font(.footnote).foregroundStyle(Color.muted).multilineTextAlignment(
+            .center)
+        }
       }
       HStack(spacing: 12) {
         Button {
@@ -405,7 +442,10 @@ struct SwipeReview: View {
           decide(true)
         } label: {
           Label(
-            category == nil || row.guess?.unclear != nil ? "Review" : "Add", systemImage: "plus"
+            multiple
+              ? "Add all \(group.rows.count)"
+              : (category == nil || row.guess?.unclear != nil ? "Review" : "Add"),
+            systemImage: "plus"
           )
           .frame(maxWidth: .infinity, minHeight: 45).foregroundStyle(
             Color.adaptive(0xffffff, 0x062A1E)
@@ -455,6 +495,10 @@ struct SwipeReview: View {
           }
         }
       )
+      .onAppear {
+        name = group.suggested_what ?? row.name
+        selected = group.suggested_category_id ?? 0
+      }
       .accessibilityIdentifier("reviewCard")
   }
 }

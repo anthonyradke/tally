@@ -32,13 +32,15 @@ struct Root: View {
           }.buttonStyle(.glassProminent)
         }
       } else if store.client.server.address.isEmpty {
-        NavigationStack { Connection(welcome: true) }
+        Onboarding()
       } else if !store.loaded {
         if store.offline {
-          NavigationStack { Connection(welcome: true) }
+          Onboarding()
         } else {
           ProgressView("Opening Tally")
         }
+      } else if store.showSetup {
+        Onboarding(initialStep: 2)
       } else {
         TabView(selection: $s.tab) {
           Tab("Summary", systemImage: "chart.xyaxis.line", value: 0) {
@@ -78,8 +80,6 @@ struct Root: View {
               case .server: Connection()
               }
             }.feedback().presentationCornerRadius(36).privacyCover()
-          }.onAppear {
-            if store.ledger.accounts.isEmpty { store.panel = .banks }
           }
       }
     }.feedback().privacyCover()

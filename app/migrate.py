@@ -44,6 +44,13 @@ CREATE TABLE IF NOT EXISTS recurring_skips(
 CREATE TABLE IF NOT EXISTS saved_views(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, query TEXT NOT NULL, icon TEXT,
   sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS merchant_rules(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  match_type TEXT NOT NULL CHECK(match_type IN ('key','contains')), pattern TEXT NOT NULL,
+  account_id INTEGER REFERENCES accounts(id), min_cents INTEGER, max_cents INTEGER,
+  what TEXT, category_id INTEGER REFERENCES categories(id),
+  auto_file INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 100, enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS name_dismissed(
   id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS assistant_conversations(

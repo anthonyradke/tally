@@ -327,7 +327,7 @@ struct IconBloom: View {
   }
 }
 
-private struct Burst: View {
+struct Burst: View {
   let tint: Color
   let progress: Double
   let count: Int

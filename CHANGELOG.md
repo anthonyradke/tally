@@ -9,6 +9,11 @@ The release number lives in `ios/Config/Base.xcconfig` and `pyproject.toml`.
 
 ## 6.0.0 (2026-12-21)
 
+- Added explicit merchant rules with a history preview and Undo. Bank Check-In groups repeated charges
+  for batch filing and keeps unnamed payments separate.
+- Added five-step iPhone onboarding with connected account previews, card finishes, history depth and
+  category choices. Bento Settings brings bank status, Check-In, rules, cleanup and appearance together.
+
 - Rebuilt the iPhone app in SwiftUI for iOS 26. Summary has an interactive spending chart, cash flow columns
   and a monthly recap. Wallet cards respond to touch and tilt. Reduce Motion keeps the controls usable without effects.
 - Added a swipeable Bank Check-In with a list option and Undo. Routine bank sync preserves ledger balances.

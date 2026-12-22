@@ -3,122 +3,230 @@ import SwiftUI
 
 struct SettingsView: View {
   @Environment(Store.self) var store
+  @Environment(\.accessibilityReduceMotion) var reduce
   @AppStorage("look") var look = 0
   @AppStorage("accent") var accent = 0
   @AppStorage("ticker") var ticker = false
   @AppStorage("tickerSpeed") var speed = 5.0
-  @State private var icon = UIApplication.shared.alternateIconName
   @State private var version = ""
   @State private var csv: Export?
+  @State private var rules: Int?
+  @State private var cleanup: Int?
+  @State private var preview = false
+  @State private var pop = 0
   struct Health: Decodable { let version, database: String }
+  var status: Color {
+    store.offline || store.banks.items.isEmpty || store.banks.items.contains { $0.error != nil }
+      ? .orange : .gain
+  }
+  var syncText: String {
+    if let text = store.syncLabel { return text }
+    let format = ISO8601DateFormatter()
+    let last = store.banks.items.compactMap { $0.synced_at }.compactMap { format.date(from: $0) }
+      .max()
+    guard let last else { return "Sync now" }
+    let relative = RelativeDateTimeFormatter()
+    relative.unitsStyle = .abbreviated
+    return Date.now.timeIntervalSince(last) < 60
+      ? "Just now" : relative.localizedString(for: last, relativeTo: .now)
+  }
   var body: some View {
-    Form {
-      Section {
-        NavigationLink {
-          AccountSettings()
-        } label: {
-          Label("Accounts", systemImage: "wallet.bifold")
-        }
+    ScrollView {
+      VStack(spacing: 15) {
+        grid
+        appearance
+        HStack {
+          NavigationLink {
+            AccountSettings()
+          } label: {
+            Label("Accounts", systemImage: "wallet.bifold.fill").frame(maxWidth: .infinity)
+          }
+          NavigationLink {
+            Outbox()
+          } label: {
+            Label("Waiting to Send", systemImage: "icloud.and.arrow.up")
+            if !store.waiting.isEmpty {
+              Text("\(store.waiting.count)").bold().foregroundStyle(.orange)
+            }
+          }
+        }.font(.subheadline.weight(.semibold)).buttonStyle(.glass).controlSize(.large)
+          .lineLimit(1).minimumScaleFactor(0.75)
+        security
+        HStack {
+          Text("Tally \(Client.version) (\(Client.build))")
+          Spacer()
+          Text(version.isEmpty ? "Server unavailable" : version)
+        }.font(.caption).foregroundStyle(Color.muted)
+      }.padding(.horizontal, 17).padding(.vertical, 10).padding(.bottom, 35)
+    }.screen().navigationTitle("Settings").navigationBarTitleDisplayMode(.inline).toolbar {
+      Close()
+    }
+    .preferredColorScheme(look == 0 ? nil : look == 1 ? .light : .dark)
+    .sheet(item: $csv) { file in ShareFile(url: file.url).presentationDetents([.medium, .large]) }
+    .fullScreenCover(isPresented: $preview) { Onboarding(preview: true).feedback().privacyCover() }
+    .task(id: store.revision) {
+      async let memory = try? store.client.get("rules", [MerchantRule].self)
+      async let suggestions = try? store.client.get(
+        "cleanup", [Suggestion].self, legacyPath: "names/cleanup")
+      if let health = try? await store.client.get("health", Health.self) {
+        version = health.version + "  " + health.database.uppercased()
+      }
+      rules = await memory?.filter { $0.enabled == 1 }.count
+      cleanup = await suggestions?.count
+    }
+  }
+  var grid: some View {
+    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 10) {
+      ZStack(alignment: .topTrailing) {
         NavigationLink {
           BanksView()
         } label: {
-          Label("Connected Banks", systemImage: "building.columns")
+          tile(
+            "Connected Banks", "building.columns.fill", .gain,
+            "\(store.banks.items.count) · \(syncText)", dot: status)
         }
-        NavigationLink {
-          CheckIn()
+        Button {
+          Task { await store.refreshWithStatus() }
         } label: {
-          Label("Bank Check-In", systemImage: "tray")
-        }.badge(store.reviewCount)
-        NavigationLink {
-          Cleanup()
-        } label: {
-          Label("Cleanup", systemImage: "wand.and.stars")
-        }
-        NavigationLink {
-          Outbox()
-        } label: {
-          Label("Waiting to Send", systemImage: "icloud.and.arrow.up")
-        }.badge(store.waiting.count)
+          Image(systemName: "arrow.clockwise").font(.subheadline.bold()).foregroundStyle(Color.gain)
+            .symbolEffect(.rotate, isActive: store.syncing && !reduce).frame(width: 44, height: 44)
+        }.accessibilityLabel("Sync Now").disabled(store.syncing).padding(4)
       }
-      Section("Appearance") {
-        CelestialThemeToggle(look: $look).alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        HStack {
-          Text("Accent")
-          Spacer()
-          ForEach(0..<Color.accents.count, id: \.self) { i in
-            Button {
-              accent = i
-            } label: {
-              Circle().fill(Color.accents[i]).frame(width: 31, height: 31)
-                .overlay {
-                  if i == accent {
-                    Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(
-                      Color.adaptive(0xffffff, 0x0b0d10))
+      NavigationLink {
+        CheckIn()
+      } label: {
+        tile("Bank Check-In", "square.stack.3d.up.fill", .ocean, "\(store.reviewCount) waiting")
+          .modifier(AgentRimModifier(active: store.reviewCount > 0, subtle: true))
+      }
+      NavigationLink {
+        RulesStudio()
+      } label: {
+        tile(
+          "Rules & Memory", "point.3.connected.trianglepath.dotted", Color.accents[2],
+          rules.map { "\($0) active" } ?? "Unavailable")
+      }
+      NavigationLink {
+        Cleanup()
+      } label: {
+        tile(
+          "Cleanup", "wand.and.stars", Color.accents[3],
+          cleanup.map { "\($0) \($0 == 1 ? "suggestion" : "suggestions")" } ?? "Unavailable")
+      }
+    }.buttonStyle(Press())
+  }
+  func tile(_ title: String, _ symbol: String, _ color: Color, _ detail: String, dot: Color? = nil)
+    -> some View
+  {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Image(systemName: symbol).font(.system(size: 19, weight: .semibold))
+          .foregroundStyle(color).frame(width: 34, height: 34)
+          .background(color.opacity(0.13), in: Circle())
+        Spacer()
+        if dot == nil {
+          Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Color.muted)
+        }
+      }
+      Text(title).font(.headline).foregroundStyle(.primary).lineLimit(1).minimumScaleFactor(0.72)
+      HStack(spacing: 6) {
+        if let dot { Circle().fill(dot).frame(width: 7, height: 7).shadow(color: dot, radius: 4) }
+        Text(detail).font(.subheadline.weight(.medium)).foregroundStyle(color)
+          .lineLimit(1).minimumScaleFactor(0.76).contentTransition(.numericText())
+      }
+    }.padding(.horizontal, 16).padding(.vertical, 13).background {
+      RoundedRectangle(cornerRadius: 28).fill(
+        LinearGradient(
+          colors: [color.opacity(0.12), Color.surface],
+          startPoint: .topLeading, endPoint: .bottomTrailing)
+      )
+      .background(Color.surface, in: RoundedRectangle(cornerRadius: 28)).brushed(0.18)
+    }.overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(color.opacity(0.17))).contentShape(
+      RoundedRectangle(cornerRadius: 28))
+  }
+  var appearance: some View {
+    let reduce = reduce
+    let accentIndex = accent
+    return VStack(alignment: .leading, spacing: 12) {
+      Text("Appearance").font(.title3.bold())
+      CelestialThemeToggle(look: $look)
+      HStack(spacing: 13) {
+        Text("Accent").font(.subheadline.weight(.medium))
+        Spacer()
+        ForEach(Color.accents.indices, id: \.self) { i in
+          Button {
+            accent = i
+            pop += 1
+          } label: {
+            Circle().fill(Color.accents[i].gradient).frame(width: 32, height: 32)
+              .overlay {
+                if i == accent {
+                  Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(
+                    Color.adaptive(0xffffff, 0x0b0d10))
+                }
+              }.keyframeAnimator(initialValue: 1.0, trigger: pop) { view, progress in
+                view.background {
+                  if !reduce && i == accentIndex && progress < 1 {
+                    Burst(tint: Color.accents[i], progress: progress, count: 26, spread: 37).frame(
+                      width: 90, height: 90)
                   }
                 }
-            }.buttonStyle(.plain).accessibilityLabel(["Blue", "Jade", "Violet", "Clay"][i])
-          }
-        }
-        NavigationLink {
-          Icons()
-        } label: {
-          Label {
-            Text("App Icon")
-          } icon: {
-            if let image = iconPreview(icon) {
-              Image(uiImage: image).resizable().frame(width: 27, height: 27).clipShape(
-                RoundedRectangle(cornerRadius: 6))
-            } else {
-              Image(systemName: "app.fill")
-            }
-          }.onAppear { icon = UIApplication.shared.alternateIconName }
-        }.alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        Toggle("Ticker", isOn: $ticker)
-        if ticker {
-          Slider(value: $speed, in: 3...12, step: 1) { Text("Interval") }
-          Text("Show each account for \(Int(speed)) seconds")
-        }
-      }
-      Section("Security & Data") {
-        Toggle(
-          "Face ID",
-          isOn: Binding(
-            get: { store.lock.enabled },
-            set: { flag in
-              store.attempt {
-                guard
-                  try await LAContext().evaluatePolicy(
-                    .deviceOwnerAuthentication, localizedReason: "Change the Tally lock")
-                else { return }
-                UserDefaults.standard.set(flag, forKey: "biometric")
-                store.lock.enabled = flag
+              } keyframes: { _ in
+                MoveKeyframe(0)
+                LinearKeyframe(1, duration: 0.5)
               }
-            })
-        ).disabled(!store.lock.enabled && !PrivacyLock.available)
-        NavigationLink {
-          Connection()
-        } label: {
+          }.buttonStyle(Press()).accessibilityLabel(["Blue", "Jade", "Violet", "Clay"][i])
+            .accessibilityAddTraits(i == accent ? .isSelected : [])
+        }
+      }.sensoryFeedback(.selection, trigger: pop)
+      Divider()
+      Icons()
+      Toggle("Ticker", isOn: $ticker).font(.subheadline.weight(.medium))
+      if ticker {
+        Slider(value: $speed, in: 3...12, step: 1) { Text("Interval") }
+        Text("Show each account for \(Int(speed)) seconds").font(.footnote)
+      }
+    }.surface(17)
+  }
+  var security: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Toggle(
+        isOn: Binding(
+          get: { store.lock.enabled },
+          set: { flag in
+            store.attempt {
+              guard
+                try await LAContext().evaluatePolicy(
+                  .deviceOwnerAuthentication, localizedReason: "Change the Tally lock")
+              else { return }
+              UserDefaults.standard.set(flag, forKey: "biometric")
+              store.lock.enabled = flag
+            }
+          })
+      ) { Label("Face ID", systemImage: "checkmark.shield.fill") }
+      .disabled(!store.lock.enabled && !PrivacyLock.available)
+      NavigationLink {
+        Connection()
+      } label: {
+        HStack {
           Label("Server & Token", systemImage: "server.rack")
-        }.alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        Menu {
-          Button("Transactions") { export("log") }
-          Button("Month Totals") { export("months") }
-        } label: {
-          Label("Export CSV", systemImage: "square.and.arrow.up")
+          Spacer()
+          Text(store.offline ? "Offline" : "Connected").font(.caption.bold())
+            .foregroundStyle(store.offline ? Color.orange : .gain).padding(7).background(
+              Color.elevated, in: Capsule())
         }
       }
-      Section {
-        LabeledContent("Tally", value: "\(Client.version) (\(Client.build))")
-        LabeledContent("Server", value: version.isEmpty ? "Unavailable" : version)
-      }.foregroundStyle(Color.muted).font(.footnote)
-    }.environment(\.defaultMinListRowHeight, 48).navigationTitle("Settings").toolbar { Close() }
-      .preferredColorScheme(look == 0 ? nil : look == 1 ? .light : .dark)
-      .sheet(item: $csv) { file in ShareFile(url: file.url).presentationDetents([.medium, .large]) }
-      .task {
-        if let health = try? await store.client.get("health", Health.self) {
-          version = health.version + "  " + health.database.uppercased()
-        }
+      Button {
+        preview = true
+      } label: {
+        Label("Preview Onboarding", systemImage: "play.circle.fill")
       }
+      Menu {
+        Button("Transactions") { export("log") }
+        Button("Month Totals") { export("months") }
+      } label: {
+        Label("Export CSV", systemImage: "square.and.arrow.up")
+      }
+    }.font(.subheadline.weight(.semibold)).surface()
   }
   func export(_ name: String) {
     store.attempt {
@@ -171,6 +279,10 @@ struct Connection: View {
           retain = false
           ready = false
         }
+        PasteButton(payloadType: String.self) { values in
+          if let value = values.first { token = value.trimmed }
+        }
+        .labelStyle(.titleAndIcon).accessibilityLabel("Paste Token")
         if retain {
           Button("Clear saved token") {
             retain = false
@@ -186,9 +298,9 @@ struct Connection: View {
         ready = false
       }
       Section {
-        ActionButton(
+        LiftConfirmButton(
           title: ready ? "Save Connection" : "Test Connection",
-          symbol: ready ? "checkmark" : "network", disabled: url.trimmed.isEmpty
+          symbol: ready ? "checkmark" : "network", dim: url.trimmed.isEmpty
         ) {
           let old = store.client.server
           var server = Server(url, retain ? old.token : token)
@@ -212,7 +324,7 @@ struct Connection: View {
               store.switchServer?(server)
             }
           }
-        }
+        }.disabled(url.trimmed.isEmpty)
       }.listRowBackground(Color.clear)
     }.navigationTitle(welcome ? "" : "Server & Token")
       .onAppear {
@@ -222,41 +334,61 @@ struct Connection: View {
   }
 }
 private func iconPreview(_ name: String?) -> UIImage? {
-  UIImage(named: name.map { "Preview-" + $0 } ?? "AppIcon60x60")
+  UIImage(named: name.map { "Preview-" + $0 } ?? "Preview-original")
 }
 
 struct Icons: View {
   @State var icon = UIApplication.shared.alternateIconName
   @Environment(Store.self) var store
+  @Environment(\.accessibilityReduceMotion) var reduce
+  let styles = ["classic", "ocean", "forest", "citrus", "sunset", "midnight", "blossom", "aurora"]
   var body: some View {
-    List {
-      item(nil)
-      ForEach(
-        ["classic", "ocean", "forest", "citrus", "sunset", "midnight", "blossom", "aurora"],
-        id: \.self
-      ) { name in
-        item(name + "-black")
-        item(name + "-white")
+    VStack(alignment: .leading, spacing: 3) {
+      HStack {
+        Text("App Icon").font(.subheadline.weight(.medium))
+        Spacer()
+        Text(icon?.replacingOccurrences(of: "-", with: " ").capitalized ?? "Original")
+          .font(.caption).foregroundStyle(Color.muted)
       }
-    }.navigationTitle("App Icon")
+      ScrollView(.horizontal) {
+        HStack(spacing: 13) {
+          item(nil)
+          ForEach(["black", "white"], id: \.self) { mode in
+            ForEach(styles, id: \.self) { item($0 + "-" + mode) }
+          }
+        }.padding(.horizontal, 6).padding(.vertical, 10)
+      }.scrollIndicators(.hidden).sensoryFeedback(.selection, trigger: icon)
+    }
   }
   func item(_ name: String?) -> some View {
     Button {
+      guard icon != name else { return }
       store.attempt {
         try await UIApplication.shared.setAlternateIconName(name)
         icon = name
       }
     } label: {
-      HStack {
-        if let image = iconPreview(name) {
-          Image(uiImage: image).resizable().frame(width: 42, height: 42).clipShape(
-            RoundedRectangle(cornerRadius: 10))
+      if let image = iconPreview(name) {
+        Image(uiImage: image).resizable().frame(width: 50, height: 50).clipShape(
+          RoundedRectangle(cornerRadius: 12)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.24)))
+        .shadow(color: .black.opacity(0.22), radius: 4, y: 3)
+        .overlay(alignment: .bottomTrailing) {
+          if icon == name {
+            Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+              .foregroundStyle(Color.canvas, Color.ocean).background(Color.canvas, in: Circle())
+              .offset(x: 4, y: 4)
+          }
         }
-        Text(name?.replacingOccurrences(of: "-", with: " ").capitalized ?? "Original")
-        Spacer()
-        if icon == name { Image(systemName: "checkmark") }
+        .rotation3DEffect(.degrees(reduce || icon == name ? 0 : 12), axis: (x: 0.4, y: 1, z: 0))
+        .scaleEffect(icon == name ? 1.09 : 0.94)
+        .animation(reduce ? nil : .spring(duration: 0.36, bounce: 0.28), value: icon)
       }
-    }
+    }.buttonStyle(Press()).accessibilityLabel(
+      name?.replacingOccurrences(of: "-", with: " ") ?? "Original"
+    )
+    .accessibilityAddTraits(icon == name ? .isSelected : [])
   }
 }
 struct Outbox: View {

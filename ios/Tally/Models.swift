@@ -3,7 +3,7 @@ import Foundation
 struct Account: Identifiable, Codable, Hashable {
   let id: Int
   var name, kind: String
-  var bank: String?
+  var bank, color: String?
   var start_balance: Int
   var active: Bool
   var debt: Bool { kind == "card" || kind == "loan" }
@@ -150,14 +150,14 @@ struct BankAccount: Decodable, Identifiable {
 }
 struct BankItem: Decodable, Identifiable {
   let id: Int
-  var institution, error, brand: String?
+  var institution, error, brand, synced_at: String?
   let accounts: [BankAccount]
 }
 struct Banks: Decodable {
   var items: [BankItem] = []
   var ask: [BankAccount]?
   var waiting: Int?
-  var needed: Bool?
+  var needed, linking: Bool?
 }
 
 func money(_ cents: Int, plus: Bool = false) -> String {

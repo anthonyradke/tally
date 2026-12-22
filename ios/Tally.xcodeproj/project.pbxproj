@@ -53,6 +53,8 @@
 			);
 			explicitFileTypes = {
 				Motion.swift = sourcecode.swift;
+				Onboarding.swift = sourcecode.swift;
+				Rules.swift = sourcecode.swift;
 				Shaders.metal = sourcecode.metal;
 			};
 			path = Tally;

@@ -7,6 +7,30 @@ final class TallyTests: XCTestCase {
   let income = Category(id: 2, name: "Pay", type: "Money in", active: true)
   let entry = Entry(
     id: 17, date: "2024-02-29", what: "Cafe", category_id: 1, from_id: 4, amount: -909)
+  func testDayChartKeepsCategoryName() {
+    var ledger = Ledger()
+    ledger.categories = [Category(id: 1, name: "Dining out", type: "Spending", active: true)]
+    ledger.daily = [ledger.today: ["1": 9420]]
+    let series = SpendingSeries(ledger, .day, ledger.today.day)
+    XCTAssertEqual(series.labels, ["Dining out"])
+  }
+
+  func testGroupedCheckInAndRuleContracts() throws {
+    let group = try JSONDecoder().decode(ReviewGroup.self, from: Data("""
+      {"group_key":"outflow:m:CAFE","total_cents":1550,"suggested_what":"Cafe","suggested_category_id":1,
+       "rows":[{"id":11,"amount":750,"date":"2026-09-01","raw":"CAFE"},
+               {"id":12,"amount":800,"date":"2026-09-02","raw":"CAFE"}]}
+      """.utf8))
+    XCTAssertEqual(group.total_cents, group.rows.map(\.amount).reduce(0, +))
+    XCTAssertEqual(group.rows.map(\.id), [11, 12])
+    let rule = try JSONDecoder().decode(MerchantRule.self, from: Data("""
+      {"id":4,"match_type":"key","pattern":"m:CAFE","what":"Cafe","category_id":1,"account_id":null,
+       "auto_file":0,"priority":1,"enabled":1,"match_count":2}
+      """.utf8))
+    XCTAssertEqual(rule.display, "CAFE")
+    XCTAssertEqual(rule.auto_file, 0)
+  }
+
   func testMoney() {
     XCTAssertEqual(money(0, plus: true), "$0.00")
     XCTAssertEqual(money(-9), "−$0.09")
