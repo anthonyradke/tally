@@ -36,13 +36,15 @@ private struct StudioCard: View {
   let balance: Int?
   let finish: Finish
   var hero = false
+  var editable = false
+  private var animated: Bool { !reduce && (hero || editable) }
   @Environment(\.accessibilityReduceMotion) private var reduce
   @GestureState private var drag = CGSize.zero
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24)
     ZStack {
-      TimelineView(.animation(minimumInterval: 1 / 30, paused: reduce)) { time in
-        let t = reduce ? 0 : sin(time.date.timeIntervalSinceReferenceDate * 0.85)
+      TimelineView(.animation(minimumInterval: 1 / 30, paused: !animated)) { time in
+        let t = animated ? sin(time.date.timeIntervalSinceReferenceDate * 0.85) : 0
         finish.surface(
           0.98, tilt: CGPoint(x: 0.32 * t + drag.width / 220, y: drag.height / 220))
       }
@@ -82,7 +84,7 @@ private struct StudioCard: View {
       .animation(reduce ? nil : .spring(duration: 0.45), value: finish)
       .simultaneousGesture(
         DragGesture().updating($drag) { event, state, _ in state = event.translation },
-        isEnabled: !reduce && !hero
+        isEnabled: editable && !reduce
       )
       .wave(finish.rawValue)
   }
@@ -232,6 +234,7 @@ struct Onboarding: View {
         StudioCard(
           name: card.name, bank: card.institution, mask: card.mask, balance: card.balance,
           finish: card.finish)
+          .allowsHitTesting(false)
       }
       if canLink && !preview {
         ActionButton(title: "Link a Bank", symbol: "building.columns", disabled: link.busy) {
@@ -271,7 +274,7 @@ struct Onboarding: View {
     return VStack(alignment: .leading, spacing: 15) {
       StudioCard(
         name: card.name, bank: card.institution, mask: card.mask, balance: card.balance,
-        finish: card.finish
+        finish: card.finish, editable: true
       )
       .opacity(card.tracked ? 1 : 0.58)
       HStack {
