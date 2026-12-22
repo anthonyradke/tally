@@ -63,6 +63,7 @@ extension Category {
     let names = [
       ("rent", "house.fill"), ("grocer", "basket.fill"), ("din", "fork.knife"),
       ("gas", "fuelpump.fill"), ("subscr", "play.rectangle.fill"), ("shop", "bag.fill"),
+      ("insurance", "shield.fill"), ("auto & maintenance", "wrench.and.screwdriver.fill"),
       ("util", "bolt.fill"), ("health", "cross.fill"), ("travel", "airplane"),
       ("card payment", "creditcard.fill"), ("car ", "car.fill"), ("pay", "banknote.fill"),
       ("transport", "car.fill"), ("entertainment", "popcorn.fill"), ("service", "wrench.fill"),

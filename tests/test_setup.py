@@ -8,6 +8,21 @@ from tests.conftest import freeze
 from tests.test_bank import FakePlaid
 
 
+@pytest.mark.parametrize("detail,category,fallback", [
+    ("GENERAL_SERVICES_INSURANCE", "Insurance", "Bills & Utilities"),
+    ("GENERAL_SERVICES_AUTOMOTIVE", "Auto & Maintenance", "Services"),
+])
+def test_specific_spending_defaults_and_older_ledgers(detail, category, fallback):
+    from types import SimpleNamespace
+    categories = [SimpleNamespace(id=i, name=n) for i, (n, _) in enumerate(bank.DEFAULT_CATEGORIES, 1)]
+    state = SimpleNamespace(categories=categories, inactive_categories=set())
+    row = {"pfc_detail": detail, "pfc": "GENERAL_SERVICES"}
+    by_name = {c.name: c.id for c in categories}
+    assert bank._by_default(state, row) == by_name[category]
+    state.inactive_categories.add(by_name[category])
+    assert bank._by_default(state, row) == by_name[fallback]
+
+
 def prow(tid, account, amount, day, raw, merchant=None, pfc=None, conf="LOW", site=None):
     return {"transaction_id": tid, "account_id": account, "amount": amount, "date": day, "authorized_date": day,
             "original_description": raw, "name": raw, "merchant_name": merchant, "merchant_entity_id": None,

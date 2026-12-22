@@ -795,6 +795,7 @@ DEFAULT_CATEGORIES = (
     ("Groceries", "Spending"), ("Dining", "Spending"), ("Transportation", "Spending"), ("Shopping", "Spending"),
     ("Bills & Utilities", "Spending"), ("Entertainment", "Spending"), ("Health & Fitness", "Spending"),
     ("Travel", "Spending"), ("Services", "Spending"), ("Fees", "Spending"), ("Gifts & Donations", "Spending"),
+    ("Subscriptions", "Spending"), ("Insurance", "Spending"), ("Auto & Maintenance", "Spending"),
     ("Other", "Spending"), ("Paycheck", "Money in"), ("Interest", "Money in"), ("Other Income", "Money in"),
     ("Between Accounts", "Transfer"), ("Credit Card Payment", "Transfer"), ("Loan Payment", "Loan"),
     ("Investing", "Saving"),
@@ -817,6 +818,12 @@ MOVES = ("Transfer", "Loan", "Saving")  # category types that move money to anot
 def _by_default(st, r) -> Optional[int]:
     """The setup category Plaid's category goes to, when the ledger has a category of that name."""
     names = {c.name.lower(): c.id for c in st.categories if c.id not in st.inactive_categories}
+    # Keep the previous fallback for ledgers that omit the more specific categories.
+    detail = r["pfc_detail"]
+    if detail == "GENERAL_SERVICES_INSURANCE" and "insurance" in names:
+        return names["insurance"]
+    if detail == "GENERAL_SERVICES_AUTOMOTIVE" and "auto & maintenance" in names:
+        return names["auto & maintenance"]
     for code in (r["pfc_detail"], r["pfc"]):
         parts = (code or "").split("_")
         for n in range(len(parts), 0, -1):  # TRANSPORTATION_GAS, then TRANSPORTATION

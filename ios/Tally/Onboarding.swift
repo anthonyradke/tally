@@ -131,7 +131,8 @@ struct Onboarding: View {
   @State private var categories: [Category] = {
     let spending = [
       "Groceries", "Dining", "Transportation", "Shopping", "Bills & Utilities", "Entertainment",
-      "Health & Fitness", "Travel", "Services", "Fees", "Gifts & Donations", "Other",
+      "Health & Fitness", "Travel", "Services", "Fees", "Gifts & Donations",
+      "Subscriptions", "Insurance", "Auto & Maintenance", "Other",
     ]
     return (spending + ["Paycheck", "Interest", "Other Income"]).enumerated().map { i, name in
       Category(

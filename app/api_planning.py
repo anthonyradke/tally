@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
 
-from . import bank, db, recurring, recurring_detect as detect, service
+from . import bank, db, planning_detect, recurring, recurring_detect as detect, service
 from .api import Body, Con
 from .engine import next_month
 from .inputs import bad, day, ids, money, text, whole
@@ -48,7 +48,15 @@ def _base(source, name, account, destination, amount, due, freq="once", previous
 
 
 def _key(row):
-    return row["account"], detect._key(row["name"])
+    # Keep original spending IDs stable for existing occurrence edits.
+    key = row["account"], detect._key(row["name"])
+    return key + (row["destination"],) if row["destination"] is not None else key
+
+
+def _keys(row):
+    yield _key(row)
+    if "merchant" in row:
+        yield _key(dict(row, name=row["merchant"]))
 
 
 def _schedule(st, saved, start, end, linked):
@@ -78,7 +86,9 @@ def _schedule(st, saved, start, end, linked):
             if t.date >= start - timedelta(days=31):
                 payments.append(dict(id=t.id, name=row["name"], account=t.from_id, destination=t.to_id,
                                      amount=t.amount, date=row["date"]))
-            if t.what.strip() and st.cat[t.category_id].type == "Spending":
+            category = st.cat[t.category_id]
+            loan = category.type == "Loan" or (t.to_id in st.acct and st.acct[t.to_id].kind == "loan")
+            if loan or (t.what.strip() and category.type == "Spending"):
                 history[_key(row)].append(t)
             continue
         if t.date < start and not (meta and saved["edits"].get(
@@ -107,16 +117,30 @@ def _schedule(st, saved, start, end, linked):
             elif row["account"] and row["amount"] > 0:
                 bills[f"schedule:{rid}:{due}"] = dict(row, date=due)
 
+    suppressed = set()
+    settled = defaultdict(list)
+    for ident, row in saved.get("history", {}).items():
+        if saved["edits"].get(ident, {}).get("date", row["date"]) >= start.isoformat():
+            bills[ident] = row.copy()
+            settled[row["rule"]].append(day(row["date"]))
     for rule, row in saved["rules"].items():
-        known.add(_key(row))
+        known.update(_keys(row))
+        if "series" in row:
+            suppressed.add(row["series"])
         first = day(row["date"])
         for due in _dates(first, row["freq"], first.day, first, end):
             ident = f"{rule}:{due}"
+            if ident in bills or any(abs((day(due) - d).days) <= 3 for d in settled[rule]):
+                continue
             if saved["edits"].get(ident, {}).get("date", due) >= start.isoformat():
                 bills[ident] = dict(row, date=due, rule=rule)
 
+    dismissed = set(saved.get("dismissed", []))
+    hidden = dismissed | suppressed
     # Keep an edited prediction identifiable after its merchant posts again.
     for ident, edit in saved["edits"].items():
+        if ident.startswith("estimate:") and ident.split(":")[1] in hidden:
+            continue
         if "prediction" in edit and day(edit.get("date", edit["prediction"]["date"])) >= start:
             bills[ident] = edit["prediction"].copy()
     existing = defaultdict(list)
@@ -124,29 +148,35 @@ def _schedule(st, saved, start, end, linked):
         existing[_key(row)].append(day(row["date"]))
         if changed := saved["edits"].get(ident, {}).get("date"):
             existing[_key(row)].append(day(changed))
+    candidates = []
     for key, group in history.items():
-        if key in known:
+        series = _digest(key)
+        if key in known or series in suppressed:
             continue
-        ts = group[-detect.LOOK:]
-        fit = detect._fit(ts)
-        if not fit:
+        evidence = planning_detect.evidence(st, group)
+        if not evidence:
             continue
-        freq, _ = fit
+        ts, freq, reason = evidence
         last = ts[-1]
         first = detect._next(last.date, freq)
-        if not detect._status(first, freq, st.today):
+        previous = ts[-2].amount if len(ts) > 1 and ts[-2].amount != last.amount else None
+        source = "Expected" if len(ts) > 1 else "Suggested"
+        name = last.what or st.cat[last.category_id].name
+        base = _base(source, name, last.from_id, last.to_id, last.amount, first.isoformat(), freq, previous)
+        candidates.append(dict(base, id=series, count=len(ts), reason=reason, dismissed=series in dismissed))
+        if source == "Suggested" or series in dismissed:
             continue
         # Show the just-settled installment as well, including any price change.
         for due in _dates(last.date, freq, last.date.day, start, end):
             candidate = day(due)
             if any(abs((other - candidate).days) <= 3 for other in existing[key]):
                 continue
-            previous = ts[-2].amount if ts[-2].amount != last.amount else None
-            row = _base("Expected", last.what, last.from_id, None, last.amount, due, freq, previous)
+            row = dict(base, date=due)
             if candidate == last.date:
                 row["posted"] = last.id
-            bills[f"estimate:{_digest(key)}:{due}"] = row
-    return bills, sorted(suggestions, key=lambda s: s["date"]), payments
+            bills[f"estimate:{series}:{due}"] = row
+    candidates.sort(key=lambda c: (c["date"], c["name"], c["id"]))
+    return bills, sorted(suggestions, key=lambda s: s["date"]), payments, candidates
 
 
 def _bank_data(st, feed):
@@ -257,14 +287,14 @@ def _match(bills, payments, saved, holds):
         lo, hi = (due - timedelta(days=3)).isoformat(), (due + timedelta(days=3)).isoformat()
         for p in pool[row["account"]]:
             if (lo <= p["date"] <= hi and row["destination"] == p["destination"]
-                    and (_key(p) == _key(row) or row["destination"] is not None or row["amount"] == p["amount"])):
+                    and (_key(p) in _keys(row) or row["destination"] is not None or row["amount"] == p["amount"])):
                 row["candidates"].append(p["id"])
     counts = Counter(pid for r in bills.values() for pid in r["candidates"])
     for row in bills.values():
         options = row["candidates"]
         if options:
             p = activity[options[0]]
-            if (len(options) == 1 and counts[p["id"]] == 1 and _key(p) == _key(row)
+            if (len(options) == 1 and counts[p["id"]] == 1 and _key(p) in _keys(row)
                     and row["amount"] == p["amount"] and row["source"] != "Wallet" and not row["issue"]):
                 row["links"] = [p["id"]]
                 taken.add(p["id"])
@@ -280,7 +310,8 @@ def _match(bills, payments, saved, holds):
         if row["remaining"]:
             for hold in holds[row["account"]]:
                 name = detect._key(hold["merchant"] or hold["raw"])
-                if hold["amount"] == row["remaining"] or (name and detect._key(row["name"]) == name):
+                if hold["amount"] == row["remaining"] or (name and name in (
+                        detect._key(row["name"]), detect._key(row.get("merchant")))):
                     row["issue"] = "May already affect available cash. Review this bank transaction."
                     break
     # A manually planned bill can overlap an entry scheduled separately in
@@ -291,7 +322,7 @@ def _match(bills, payments, saved, holds):
             scheduled[_key(row)].append(day(row["date"]))
     for row in bills.values():
         if (row.get("rule") and row["remaining"] and not row.get("distinct")
-                and any(abs((day(row["date"]) - due).days) <= 3 for due in scheduled[_key(row)])):
+                and any(abs((day(row["date"]) - due).days) <= 3 for key in _keys(row) for due in scheduled[key])):
             row["issue"] = "Also scheduled in Activity. Skip this reminder or keep it separate."
     return taken
 
@@ -322,7 +353,7 @@ def _snapshot(con, saved):
     with closing(bank.connect()) as feed:
         feed.execute("BEGIN")
         cash, linked, holds = _bank_data(st, feed)
-    bills, suggestions, payments = _schedule(st, saved, start, end, linked)
+    bills, suggestions, payments, candidates = _schedule(st, saved, start, end, linked)
     warnings = []
     for ident, row in bills.items():
         edit = saved["edits"].get(ident, {})
@@ -362,7 +393,7 @@ def _snapshot(con, saved):
                 deductions += row["remaining"]
     left = available - saved["reserve"] - deductions if days > 0 and available is not None and not blocked else None
     result = dict(today=today.isoformat(), pool=saved["pool"], payday=saved["payday"], reserve=saved["reserve"],
-                  start=start.isoformat(), end=end.isoformat(), cash=cash, suggestions=suggestions,
+                  start=start.isoformat(), end=end.isoformat(), cash=cash, suggestions=suggestions, candidates=candidates,
                   bills=sorted(bills.values(), key=lambda r: (r["date"], r["name"], r["id"])),
                   payments=payments, taken=sorted(taken), days=max(days, 0), warnings=list(dict.fromkeys(warnings)),
                   available=available, left=left, deductions=deductions, **_budgets(st))
@@ -390,6 +421,52 @@ def _amount(b):
     return value
 
 
+def _rule(b, plan, con, old):
+    name = text(b.get("name"), "Bill name")
+    account = whole(b.get("account"), "Account")
+    freq = b.get("freq")
+    destination = old.get("destination")
+    if not name or freq not in FREQUENCIES or account == destination or account not in {
+            a.id for a in db.load_accounts(con) if a.kind in ("cash", "card")}:
+        bad("Choose a bill name, account and frequency.")
+    amount = _amount(b)
+    previous = old.get("amount") if old.get("amount") != amount else old.get("previous")
+    row = _base("Confirmed", name, account, destination, amount, _date(b.get("date"), plan), freq, previous)
+    if "series" in old:
+        row.update(series=old["series"], merchant=old["merchant"])
+    return row
+
+
+def _replace_rule(saved, plan, rule, new, prefix, pivot):
+    """Keep earlier installments and payments intact when replacing a projection.
+    Carry individual exceptions onto the corresponding new slots."""
+    edits = saved["edits"]
+    history = saved.setdefault("history", {})
+    rows = sorted((r for r in plan["bills"] if r["id"].startswith(prefix)), key=lambda r: r["id"])
+    first = day(new["date"])
+    dates = iter(_dates(first, new["freq"], first.day, first, day(plan["end"])))
+    pending = {}
+    for row in rows:
+        ident = row["id"]
+        slot = ident.removeprefix(prefix)
+        edit = edits.pop(ident, {})
+        edit.pop("prediction", None)
+        due = next(dates, None) if slot >= pivot else None
+        if slot < pivot or row["links"] or row.get("paid"):
+            key = f"{rule}:{slot}"
+            past = _base("Confirmed", row["name"], row["account"], row["destination"], row["amount"],
+                         row["date"], row["freq"], row["previous"])
+            history[key] = dict(past, rule=rule)
+            if row["links"]:
+                edit["links"] = row["links"]
+            if edit:
+                pending[key] = edit
+        elif edit and due:
+            pending[f"{rule}:{due}"] = edit
+    edits.update(pending)
+    saved["rules"][rule] = new
+
+
 def _apply(b, saved, plan, con):
     action = b.get("action")
     if action == "forecast":
@@ -401,23 +478,38 @@ def _apply(b, saved, plan, con):
         saved.update(payday=payday, reserve=reserve, pool=pool)
         return
     if action == "add":
-        name = text(b.get("name"), "Bill name")
-        account = whole(b.get("account"), "Account")
-        freq = b.get("freq")
-        if not name or freq not in FREQUENCIES or account not in {
-                a.id for a in db.load_accounts(con) if a.kind in ("cash", "card")}:
-            bad("Choose a bill name, account and frequency.")
-        saved["rules"][uuid.uuid4().hex] = _base("Confirmed", name, account, None, _amount(b),
-                                                _date(b.get("date"), plan), freq)
+        saved["rules"][uuid.uuid4().hex] = _rule(b, plan, con, {})
         return
     ident = text(b.get("id"), "Bill")
+    if action in ("confirm", "dismiss", "restore"):
+        candidate = next((c for c in plan["candidates"] if c["id"] == ident), None)
+        if not candidate:
+            bad("Choose a current payment suggestion.")
+        dismissed = set(saved.get("dismissed", []))
+        if action == "dismiss":
+            dismissed.add(ident)
+        else:
+            dismissed.discard(ident)
+        saved["dismissed"] = sorted(dismissed)
+        if action == "confirm":
+            old = dict(candidate, series=ident, merchant=candidate["name"])
+            new = _rule(b, plan, con, old)
+            _replace_rule(saved, plan, uuid.uuid4().hex, new, f"estimate:{ident}:", candidate["date"])
+        return
     row = next((r for r in plan["bills"] if r["id"] == ident), None)
     if not row:
         bad("Choose a current bill.")
     edits = saved["edits"]
-    if action == "remove" and row.get("rule"):
-        del saved["rules"][row["rule"]]
-        saved["edits"] = {k: v for k, v in edits.items() if not k.startswith(row["rule"] + ":")}
+    if action in ("update", "remove") and row.get("rule"):
+        rule = row["rule"]
+        prefix = rule + ":"
+        if action == "update":
+            new = _rule(b, plan, con, saved["rules"][rule])
+            _replace_rule(saved, plan, rule, new, prefix, ident.removeprefix(prefix))
+        else:
+            del saved["rules"][rule]
+            for field in ("edits", "history"):
+                saved[field] = {k: v for k, v in saved.get(field, {}).items() if not k.startswith(prefix)}
         return
     if action == "reset":
         edits.pop(ident, None)

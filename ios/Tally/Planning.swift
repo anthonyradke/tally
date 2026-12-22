@@ -33,6 +33,14 @@ private struct Plan: Decodable, Sendable {
     let destination: Int?
     let date, name: String
   }
+  struct Candidate: Decodable, Identifiable {
+    let id, name, date, freq, reason, source: String
+    let account, amount, count: Int
+    let destination, previous: Int?
+    let dismissed: Bool
+
+    var estimate: String { source == "Expected" ? "Estimate" : "Suggested" }
+  }
   struct Bill: Decodable, Identifiable {
     let id, source, name, date, freq: String
     let issue, rule: String?
@@ -48,6 +56,7 @@ private struct Plan: Decodable, Sendable {
       if paid == true { return "Marked paid" }
       if issue != nil { return "Check match" }
       if confirmed == true { return "Confirmed" }
+      if source == "Expected" { return "Estimate" }
       return source
     }
   }
@@ -59,6 +68,7 @@ private struct Plan: Decodable, Sendable {
   let pool, taken: [Int]
   let warnings: [String]
   let bills: [Bill]
+  let candidates: [Candidate]?
   let payments: [Payment]
   let categories: [Limit]
   let cash: [Cash]
@@ -70,6 +80,24 @@ private struct Plan: Decodable, Sendable {
       + " · \(days) " + (days == 1 ? "day" : "days")
   }
   var upcoming: [Bill] { bills.filter { $0.remaining > 0 } }
+  var review: [Candidate] { (candidates ?? []).filter { !$0.dismissed } }
+
+  struct Series: Identifiable {
+    let id: String
+    let next: Bill
+    let dates: [Bill]
+
+    // A one-off adjustment shouldn't become the default for the whole series.
+    var template: Bill { dates.first { !$0.edited && $0.remaining > 0 && $0.date >= next.date } ?? next }
+  }
+  var series: [Series] {
+    let rules = bills.filter { $0.rule != nil && $0.freq != "once" }
+    return Dictionary(grouping: rules, by: \.rule).compactMap { rule, dates -> Series? in
+      guard let rule, let next = dates.first(where: { $0.date >= today && $0.remaining > 0 })
+        ?? dates.last(where: { $0.remaining > 0 }) ?? dates.last else { return nil }
+      return Series(id: rule, next: next, dates: dates)
+    }.sorted { ($0.next.date, $0.next.name) < ($1.next.date, $1.next.name) }
+  }
   @MainActor func concerns(_ store: Store) -> [String] {
     var result = warnings
     if !store.waiting.isEmpty { result.insert("Waiting entries could change this estimate.", at: 0) }
@@ -83,6 +111,7 @@ private struct Plan: Decodable, Sendable {
   var plan: Plan?
   var error: String?
   var saving = false
+  private(set) var changes = 0
   private var request = 0
 
   func refresh(_ store: Store) async {
@@ -109,6 +138,7 @@ private struct Plan: Decodable, Sendable {
     let data = try await store.client.write("planning", "POST", body)
     self.plan = try JSONDecoder().decode(Plan.self, from: data)
     error = nil
+    changes += 1
   }
 }
 
@@ -217,18 +247,22 @@ private struct PlanWarning: View {
 
 private struct PlanRow: View {
   @Environment(Store.self) private var store
+  @Environment(\.dynamicTypeSize) private var size
   let bill: Plan.Bill
   let today: String
   var body: some View {
-    HStack(spacing: 10) {
-      Logo(name: bill.name, category: nil, size: 34)
+    let stacked = size.isAccessibilitySize
+    let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+      : AnyLayout(HStackLayout(spacing: 10))
+    layout {
+      if !stacked { Logo(name: bill.name, category: nil, size: 34).accessibilityHidden(true) }
       VStack(alignment: .leading, spacing: 3) {
-        Text(bill.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+        Text(bill.name).font(.subheadline.weight(.semibold)).lineLimit(stacked ? nil : 1)
         Text(bill.date.day.label("MMM d") + " · " + (store.ledger.account(bill.account)?.name ?? "Check account"))
-          .font(.caption).foregroundStyle(Color.muted).lineLimit(2)
+          .font(.caption).foregroundStyle(Color.muted).lineLimit(stacked ? nil : 2)
       }
-      Spacer(minLength: 2)
-      VStack(alignment: .trailing, spacing: 3) {
+      if !stacked { Spacer(minLength: 2) }
+      VStack(alignment: stacked ? .leading : .trailing, spacing: 3) {
         Amount(value: bill.remaining == 0 ? bill.amount : bill.remaining, size: 16)
           .strikethrough(bill.skip == true)
         Text(bill.date < today && bill.remaining > 0 ? "Past due · " + bill.status : bill.status)
@@ -241,6 +275,7 @@ private struct PlanRow: View {
 
 private struct BillAgenda: View {
   @Environment(Store.self) private var store
+  @Environment(\.dynamicTypeSize) private var size
   let model: PlanModel
   let plan: Plan
   @State private var account = 0
@@ -279,6 +314,25 @@ private struct BillAgenda: View {
         Spacer()
         Button("Today") { choose(plan.today) }
       }.padding(.horizontal)
+      let count = plan.review.count
+      NavigationLink {
+        RecurringPayments(model: model)
+      } label: {
+        HStack(spacing: 10) {
+          Label(size.isAccessibilitySize ? "Recurring" : "Recurring payments", systemImage: "repeat")
+            .font(.subheadline.weight(.semibold))
+          Spacer(minLength: 0)
+          if count > 0 {
+            Text(size.isAccessibilitySize ? String(count) : "\(count) to review").font(.caption.bold())
+              .padding(.horizontal, 10).padding(.vertical, 5)
+              .background(Color.ocean.opacity(0.12), in: Capsule())
+          }
+          Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+        }.foregroundStyle(Color.ocean).frame(minHeight: 44).contentShape(Rectangle())
+          .accessibilityElement(children: .combine)
+      }.buttonStyle(Press()).padding(.horizontal)
+        .accessibilityLabel("Recurring payments").accessibilityValue("\(count) to review")
+        .accessibilityIdentifier("recurringPayments")
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 10) {
           if view == 1 {
@@ -323,7 +377,7 @@ private struct BillAgenda: View {
         }
       }
       .sheet(isPresented: $adding) {
-        BillEditor(model: model, plan: plan, bill: nil, initial: max(plan.today, selection))
+        BillEditor(model: model, plan: plan, mode: .add(max(plan.today, selection)))
       }
   }
   @State private var visible: String?
@@ -385,12 +439,207 @@ private struct BillCalendar: View {
   }
 }
 
+private struct RecurringPayments: View {
+  @Environment(Store.self) private var store
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  let model: PlanModel
+  @State private var reviewing: Plan.Candidate?
+  @State private var showDismissed = false
+  @State private var message: String?
+
+  var body: some View {
+    List {
+      if let error = model.error {
+        PlanWarning(text: error)
+        Button("Retry") { Task { await model.refresh(store) } }
+      }
+      if let plan = model.plan {
+        let review = plan.review
+        let series = plan.series
+        let hidden = (plan.candidates ?? []).filter(\.dismissed)
+        if !review.isEmpty {
+          Section {
+            ForEach(review) { item in
+              Button { reviewing = item } label: {
+                HStack {
+                  RecurringRow(item: item)
+                  Image(systemName: "chevron.right").font(.caption.bold())
+                    .foregroundStyle(Color.muted).accessibilityHidden(true)
+                }.contentShape(Rectangle())
+              }.buttonStyle(Press()).accessibilityHint("Review and confirm this series")
+                .swipeActions {
+                  Button("Dismiss", systemImage: "eye.slash") { toggle(item, plan) }.tint(Color.muted)
+                }
+            }
+          } header: {
+            Text("For review · \(review.count)")
+          } footer: {
+            Text("Estimates are already on your calendar. Suggestions appear there once you confirm them.")
+          }
+        }
+        if !series.isEmpty {
+          Section("Confirmed · \(series.count)") {
+            ForEach(series) { rule in
+              NavigationLink {
+                SeriesDetail(model: model, rule: rule.id)
+              } label: {
+                RecurringRow(bill: rule.next)
+              }.accessibilityHint("Edit this series or match a payment")
+            }
+          }
+        } else if review.isEmpty && model.error == nil {
+          ContentUnavailableView("No recurring payments", systemImage: "repeat",
+            description: Text("Repeated charges appear here for review. You can also add a repeating bill from Bills."))
+        }
+        if !hidden.isEmpty {
+          DisclosureGroup("Dismissed · \(hidden.count)", isExpanded: $showDismissed) {
+            ForEach(hidden) { item in
+              Button { toggle(item, plan) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                  RecurringRow(item: item)
+                  Label("Restore", systemImage: "arrow.uturn.backward").font(.subheadline.bold())
+                    .foregroundStyle(Color.ocean)
+                }.contentShape(Rectangle())
+              }.buttonStyle(Press()).accessibilityHint("Return this payment to review")
+            }
+          }
+        }
+      } else if model.error == nil { ProgressView("Loading payments") }
+    }.screen().navigationTitle("Recurring payments").navigationBarTitleDisplayMode(.inline)
+      .refreshable { await model.refresh(store) }
+      .disabled(model.saving)
+      .overlay { if model.saving { ProgressView("Saving").padding().background(.regularMaterial, in: Capsule()) } }
+      .animation(reduceMotion ? nil : .snappy, value: model.changes)
+      .sensoryFeedback(.success, trigger: model.changes)
+      .sheet(item: $reviewing) { item in
+        if let plan = model.plan { BillEditor(model: model, plan: plan, mode: .confirm(item)) }
+      }
+      .alert("Couldn’t update payment", isPresented: Binding(
+        get: { message != nil }, set: { if !$0 { message = nil } }
+      )) {
+        Button("OK", role: .cancel) {}
+      } message: { Text(message ?? "") }
+  }
+
+  private func toggle(_ item: Plan.Candidate, _ plan: Plan) {
+    Task {
+      do {
+        try await model.change(store, plan, ["action": item.dismissed ? "restore" : "dismiss", "id": item.id])
+      } catch { message = error.localizedDescription }
+    }
+  }
+}
+
+private struct RecurringRow: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dynamicTypeSize) private var size
+  let name, date, frequency, status: String
+  let account, previous: Int?
+  let amount: Int
+
+  init(item: Plan.Candidate) {
+    name = item.name
+    date = item.date
+    frequency = item.freq
+    account = item.account
+    previous = item.previous
+    amount = item.amount
+    status = item.dismissed ? "Dismissed" : item.estimate
+  }
+
+  init(bill: Plan.Bill) {
+    name = bill.name
+    date = bill.date
+    frequency = bill.freq
+    account = bill.account
+    previous = bill.previous
+    amount = bill.amount
+    status = bill.status
+  }
+
+  var body: some View {
+    let layout = size >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+    HStack(alignment: .top, spacing: 12) {
+      if !size.isAccessibilitySize {
+        Logo(name: name, category: nil, size: 38).accessibilityHidden(true)
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        layout {
+          Text(name).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+          Text(money(amount)).font(.headline.monospacedDigit()).layoutPriority(1)
+        }
+        Text((frequency == "biweekly" ? "Every 2 weeks" : frequency.capitalized)
+             + " · " + (store.ledger.account(account)?.name ?? "Check account"))
+          .font(.subheadline).foregroundStyle(Color.muted)
+        Text(status + " · " + date.day.label("MMM d, yyyy"))
+          .font(.footnote.weight(.medium)).foregroundStyle(Color.muted)
+        if let previous, previous != amount {
+          Label((amount > previous ? "Up from " : "Down from ") + money(previous),
+                systemImage: amount > previous ? "arrow.up.right" : "arrow.down.right")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(amount > previous ? Color.adaptive(0x934410, 0xFFB477) : Color.gain)
+        }
+      }
+    }.padding(.vertical, 5).accessibilityElement(children: .combine)
+  }
+}
+
+private struct SeriesDetail: View {
+  @Environment(\.dismiss) private var dismiss
+  let model: PlanModel
+  let rule: String
+  @State private var editing = false
+
+  var body: some View {
+    Group {
+      if let plan = model.plan, let series = plan.series.first(where: { $0.id == rule }) {
+        List {
+          Section {
+            RecurringRow(bill: series.next)
+            Button("Edit series", systemImage: "pencil") { editing = true }
+          } footer: {
+            Text("Choose a date to match a payment in Activity or change just that bill.")
+          }
+          dates("Earlier", series.dates.filter { $0.date < plan.today }.reversed())
+          dates("Upcoming", series.dates.filter { $0.date >= plan.today })
+        }.screen()
+          .sheet(isPresented: $editing) {
+            BillEditor(model: model, plan: plan, mode: .update(series.template))
+          }
+      } else {
+        ContentUnavailableView("Series removed", systemImage: "repeat").onAppear { dismiss() }
+      }
+    }.navigationTitle("Payment series").navigationBarTitleDisplayMode(.inline)
+  }
+
+  @ViewBuilder private func dates(_ title: String, _ bills: [Plan.Bill]) -> some View {
+    if !bills.isEmpty {
+      Section(title) {
+        ForEach(bills) { bill in
+          NavigationLink {
+            BillDetail(model: model, id: bill.id)
+          } label: {
+            LabeledContent {
+              Text(money(bill.amount)).monospacedDigit()
+            } label: {
+              Text(bill.date.day.label("EEE, MMM d, yyyy"))
+              Text(bill.status)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 private struct BillDetail: View {
   @Environment(Store.self) private var store
   @Environment(\.dismiss) private var dismiss
   let model: PlanModel
   let id: String
   @State private var edit = false
+  @State private var reviewing: Plan.Candidate?
   @State private var remove = false
   @State private var message: String?
 
@@ -418,6 +667,12 @@ private struct BillDetail: View {
             }
           } footer: {
             Text("Changes apply only to this plan. They leave your ledger, bank, Wallet and recurring schedules unchanged.")
+          }
+          if bill.source == "Expected", let item = plan.review.first(where: {
+            $0.source == "Expected" && $0.account == bill.account && $0.destination == bill.destination
+              && $0.name == bill.name && $0.freq == bill.freq
+          }) {
+            Button("Review recurring payment", systemImage: "repeat") { reviewing = item }
           }
           if bill.cleared != true {
             Section("This occurrence") {
@@ -448,16 +703,25 @@ private struct BillDetail: View {
           if let message { PlanWarning(text: message) }
         }.disabled(model.saving)
           .sheet(isPresented: $edit) {
-            BillEditor(model: model, plan: plan, bill: bill, initial: bill.date)
+            BillEditor(model: model, plan: plan, mode: .adjust(bill))
           }
-          .confirmationDialog("Remove this bill and all its dates from the plan?", isPresented: $remove,
-                              titleVisibility: .visible) {
+          .confirmationDialog(bill.freq == "once" ? "Remove this bill from your plan?" : "Remove this series?",
+                              isPresented: $remove, titleVisibility: .visible) {
             Button("Remove from plan", role: .destructive) { run("remove", plan) }
+          } message: {
+            if bill.freq != "once" {
+              Text("Estimates may return. You can dismiss them in Recurring payments.")
+            }
           }
       } else {
         ContentUnavailableView("Bill no longer in plan", systemImage: "calendar")
       }
     }.navigationTitle("Bill details").navigationBarTitleDisplayMode(.inline)
+      .sheet(item: $reviewing, onDismiss: {
+        if model.plan?.bills.contains(where: { $0.id == id }) == false { dismiss() }
+      }) { item in
+        if let plan = model.plan { BillEditor(model: model, plan: plan, mode: .confirm(item)) }
+      }
   }
 
   private func run(_ action: String, _ plan: Plan) {
@@ -540,70 +804,173 @@ private func decimalText(_ cents: Int) -> String {
 }
 
 private struct BillEditor: View {
+  enum Mode {
+    case add(String), adjust(Plan.Bill), confirm(Plan.Candidate), update(Plan.Bill)
+
+    var title: String {
+      switch self {
+      case .add: "Add bill"
+      case .adjust: "Confirm bill"
+      case .confirm: "Review payment"
+      case .update: "Edit series"
+      }
+    }
+    var footer: String {
+      switch self {
+      case .add: "Adds a reminder to your plan. No expenses will be created."
+      case .adjust: "Confirms this date and amount in your plan only. Other dates stay unchanged."
+      case .confirm: "Confirm once for all future dates. Tally won’t send money or create expenses."
+      case .update(let bill):
+        "Applies from " + bill.date.day.label("MMM d, yyyy") + " onward. Payments in Activity stay unchanged."
+      }
+    }
+  }
+
   @Environment(Store.self) private var store
   @Environment(\.dismiss) private var dismiss
   let model: PlanModel
-  let plan: Plan
-  let bill: Plan.Bill?
-  @State private var name = ""
-  @State private var account = 0
-  @State private var frequency = "once"
+  let mode: Mode
+  let action, id: String
+  let destination: Int?
+  @State private var plan: Plan
+  @State private var name: String
+  @State private var frequency: String
   @State private var amount: String
+  @State private var account: Int
   @State private var due: Date
   @State private var message: String?
+  @State private var removing = false
 
-  init(model: PlanModel, plan: Plan, bill: Plan.Bill?, initial: String) {
+  init(model: PlanModel, plan: Plan, mode: Mode) {
     self.model = model
-    self.plan = plan
-    self.bill = bill
-    _due = State(initialValue: initial.day)
-    _amount = State(initialValue: bill.map { decimalText($0.amount) } ?? "")
+    self.mode = mode
+    _plan = State(initialValue: plan)
+    switch mode {
+    case .add(let date):
+      action = "add"
+      id = ""
+      destination = nil
+      _name = State(initialValue: "")
+      _account = State(initialValue: 0)
+      _frequency = State(initialValue: "once")
+      _amount = State(initialValue: "")
+      _due = State(initialValue: date.day)
+    case .confirm(let item):
+      action = "confirm"
+      id = item.id
+      destination = item.destination
+      _name = State(initialValue: item.name)
+      _account = State(initialValue: item.account)
+      _frequency = State(initialValue: item.freq)
+      _amount = State(initialValue: decimalText(item.amount))
+      _due = State(initialValue: item.date.day)
+    case .adjust(let bill), .update(let bill):
+      if case .adjust = mode { action = "adjust" } else { action = "update" }
+      id = bill.id
+      destination = bill.destination
+      _name = State(initialValue: bill.name)
+      _account = State(initialValue: bill.account ?? 0)
+      _frequency = State(initialValue: bill.freq)
+      _amount = State(initialValue: decimalText(bill.amount))
+      _due = State(initialValue: bill.date.day)
+    }
+  }
+
+  private var accounts: [Account] {
+    store.ledger.accounts.filter { $0.active && ["cash", "card"].contains($0.kind) && $0.id != destination }
+  }
+  private var valid: Bool {
+    (parseCents(amount) ?? 0) > 0 && (action == "adjust" ||
+      (!name.trimmed.isEmpty && accounts.contains { $0.id == account }))
   }
 
   var body: some View {
     NavigationStack {
       Form {
+        if case .confirm(let item) = mode {
+          Section {
+            RecurringRow(item: item)
+          } footer: {
+            Text(item.reason.isEmpty ? "\(item.count) payments in Activity" : item.reason)
+          }
+        }
         Section {
-          if bill == nil {
+          if action == "adjust" {
+            Text(name).font(.headline)
+          } else {
             TextField("Bill name", text: $name)
             Picker("Pay from", selection: $account) {
               Text("Choose").tag(0)
-              ForEach(store.ledger.accounts.filter { $0.active && ["cash", "card"].contains($0.kind) }) { a in
-                Text(a.name).tag(a.id)
+              if account != 0 && !accounts.contains(where: { $0.id == account }) {
+                Text("Choose another account").tag(account)
               }
+              ForEach(accounts) { a in Text(a.name).tag(a.id) }
             }
+            if let to = store.ledger.account(destination) { LabeledContent("To", value: to.name) }
             Picker("Repeat", selection: $frequency) {
-              ForEach(["once", "weekly", "biweekly", "monthly", "quarterly", "yearly"], id: \.self) {
-                Text($0.capitalized).tag($0)
+              if action == "add" { Text("Once").tag("once") }
+              ForEach(["weekly", "biweekly", "monthly", "quarterly", "yearly"], id: \.self) {
+                Text($0 == "biweekly" ? "Every 2 weeks" : $0.capitalized).tag($0)
               }
             }
-          } else { Text(bill?.name ?? "").font(.headline) }
-          TextField("Amount in dollars", text: $amount).keyboardType(.decimalPad)
+          }
+          LabeledContent("Amount") {
+            TextField("Dollars", text: $amount).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+              .accessibilityLabel("Amount in dollars")
+          }
           DatePicker("Due", selection: $due, in: plan.start.day...plan.end.day, displayedComponents: .date)
-        } footer: {
-          Text(bill == nil ? "Adds a reminder to your plan. No expenses will be created."
-               : "Confirms this date and amount in your plan only. Other dates stay unchanged.")
+        } footer: { Text(mode.footer) }
+        if action == "confirm" {
+          Section {
+            Button("Dismiss suggestion", systemImage: "eye.slash") { save("dismiss") }
+          } footer: {
+            Text("Hides this series and its estimates. You can restore it in Recurring payments.")
+          }
+        } else if action == "update" {
+          Button("Remove series", role: .destructive) { removing = true }
+            .confirmationDialog("Remove this series?", isPresented: $removing, titleVisibility: .visible) {
+              Button("Remove from plan", role: .destructive) { save("remove") }
+            } message: {
+              Text("Estimates may return. You can dismiss them in Recurring payments.")
+            }
         }
-        if let message { PlanWarning(text: message) }
-      }.navigationTitle(bill == nil ? "Add bill" : "Confirm bill").navigationBarTitleDisplayMode(.inline)
+      }.navigationTitle(mode.title).navigationBarTitleDisplayMode(.inline)
+        .disabled(model.saving)
+        .scrollDismissesKeyboard(.interactively)
         .toolbar {
-          Close()
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Close", systemImage: "xmark") { dismiss() }.disabled(model.saving)
+          }
           ToolbarItem(placement: .confirmationAction) {
-            Button("Save") { save() }.disabled(model.saving || (parseCents(amount) ?? 0) <= 0
-              || (bill == nil && (name.trimmed.isEmpty || account == 0)))
+            if model.saving { ProgressView("Saving") }
+            else {
+              Button(action == "confirm" ? "Confirm" : "Save") { save(action) }.disabled(!valid)
+            }
           }
         }
-    }
+        .alert("Couldn’t save bill", isPresented: Binding(
+          get: { message != nil }, set: { if !$0 { message = nil } }
+        )) {
+          Button("OK", role: .cancel) {}
+        } message: { Text(message ?? "") }
+    }.interactiveDismissDisabled(model.saving)
   }
 
-  private func save() {
-    guard let cents = parseCents(amount) else { return }
+  private func save(_ operation: String) {
+    var fields: [String: Any] = ["action": operation, "id": id]
+    if operation == action {
+      guard valid, let cents = parseCents(amount) else { return }
+      fields["amount"] = decimalText(cents)
+      fields["date"] = due.key
+      if action != "adjust" {
+        fields["name"] = name.trimmed
+        fields["account"] = account
+        fields["freq"] = frequency
+      }
+    }
     Task {
       do {
-        try await model.change(store, plan, [
-          "action": bill == nil ? "add" : "adjust", "id": bill?.id ?? "",
-          "amount": decimalText(cents), "name": name, "account": account, "freq": frequency, "date": due.key,
-        ])
+        try await model.change(store, plan, fields)
         dismiss()
       } catch { message = error.localizedDescription }
     }
