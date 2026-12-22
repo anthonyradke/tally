@@ -2,6 +2,8 @@ import SwiftUI
 
 struct Ask: View {
   @Environment(Store.self) var store
+  @Environment(\.scenePhase) private var scenePhase
+  @State private var voice = VoiceInput()
   @State private var entries: [Entry]
   @State private var draft: String
   @State private var threads: [ThreadInfo] = []
@@ -22,7 +24,7 @@ struct Ask: View {
   @State private var updating = false
   @State private var followTail = true
   @State private var scrolling = false
-  private var busy: Bool { pending || updating }
+  private var busy: Bool { pending || updating || voice.active }
   private var running: Bool { job?.status == "running" && refreshError == nil }
   private var canSend: Bool {
     ready && !busy && job == nil && refreshError == nil && !draft.trimmed.isEmpty
@@ -81,7 +83,18 @@ struct Ask: View {
       }
       .task { await checkStatus() }
       .task { await loadThreads() }
-      .onDisappear { task?.cancel() }
+      .onChange(of: draft) { voice.clearIssue() }
+      .onChange(of: scenePhase) { _, phase in
+        // Permission prompts also make the scene inactive.
+        if phase == .background || (phase == .inactive && voice.listening) { voice.cancel() }
+      }
+      .onChange(of: inspect != nil) { _, showing in
+        if showing { voice.cancel() }
+      }
+      .onDisappear {
+        voice.cancel()
+        task?.cancel()
+      }
   }
   var historyStatus: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -237,12 +250,25 @@ struct Ask: View {
               }.font(.caption.bold()).padding(9).background(Color.elevated, in: Capsule())
             }
           }
-        }.disabled(pending)
+        }.disabled(pending || voice.active)
       }
-      if ready || !draft.isEmpty || job != nil {
+      if voice.active {
+        VoiceControls(voice: voice)
+      } else if ready || !draft.isEmpty || job != nil {
+        if let issue = voice.issue {
+          Text(issue).font(.footnote).foregroundStyle(Color.muted)
+        }
         input
       }
     }.padding(.leading, 18).padding(.trailing, 9).padding(.vertical, 8)
+      .padding(.bottom, voice.active ? 28 : 0)
+      .overlay {
+        if voice.active {
+          VoiceWaveform(voice: voice).frame(height: 35)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .clipShape(RoundedRectangle(cornerRadius: 28))
+        }
+      }
       .background(Color.surface, in: RoundedRectangle(cornerRadius: 28))
       .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
       .modifier(AgentRimModifier(active: running || pending)).padding(14)
@@ -267,6 +293,19 @@ struct Ask: View {
       } else if pending {
         ProgressView().frame(width: 44, height: 44).accessibilityLabel("Sending question")
       } else {
+        Button {
+          focused = false
+          voice.start { [draft = $draft] words in
+            let prefix = draft.wrappedValue
+            let space = prefix.last.map { $0.isWhitespace ? "" : " " } ?? ""
+            draft.wrappedValue = prefix + space + words
+          }
+        } label: {
+          Image(systemName: "mic.fill").font(.title3).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Dictate question")
+        .accessibilityHint("Adds speech to your draft on this iPhone. Review before sending.")
+        .disabled(!ready || busy || job != nil || refreshError != nil)
         Button("Send", systemImage: "arrow.up", action: send)
           .labelStyle(.iconOnly).font(.headline).buttonStyle(.glassProminent).disabled(!canSend)
       }

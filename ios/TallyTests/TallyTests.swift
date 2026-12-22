@@ -3,6 +3,33 @@ import XCTest
 @testable import Tally
 
 final class TallyTests: XCTestCase {
+  @MainActor func testTransferDialLocksDirectionAndKeepsCents() {
+    let original = DecimalPad(cents: 1234)
+    var horizontal = DialDrag()
+    horizontal.update(CGSize(width: -3, height: 1), digits: original)
+    horizontal.update(CGSize(width: -37, height: 2), digits: original)
+    XCTAssertEqual(horizontal.preview(for: original), 2734)
+    XCTAssertNil(horizontal.preview(for: DecimalPad(cents: 1235)))
+    horizontal.update(.zero, digits: original)
+    XCTAssertNil(horizontal.preview(for: original))
+    var vertical = DialDrag()
+    vertical.update(CGSize(width: 5, height: 23), digits: original)
+    vertical.update(CGSize(width: -70, height: 26), digits: original)
+    XCTAssertNil(vertical.preview(for: original))
+    XCTAssertEqual(DialDrag.adjusted(250, by: -1), 0)
+    XCTAssertEqual(DialDrag.adjusted(DialDrag.maximum, by: 1), DialDrag.maximum)
+  }
+
+  @MainActor func testVoiceMeterRespondsAndDecaysAfterSilence() {
+    let meter = VoiceMeter()
+    meter.push(1)
+    let now = Date.timeIntervalSinceReferenceDate
+    XCTAssertGreaterThan(meter.level(at: now), 0.5)
+    XCTAssertLessThan(meter.level(at: now + 2), 0.001)
+    meter.reset()
+    XCTAssertEqual(meter.level(at: now), 0)
+  }
+
   let expense = Category(id: 1, name: "Food", type: "Spending", active: true)
   let income = Category(id: 2, name: "Pay", type: "Money in", active: true)
   let entry = Entry(

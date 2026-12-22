@@ -73,7 +73,6 @@ struct Editor: View {
   @State private var initialized = false
   @State private var saving = false
   @State private var failure: String?
-  @State private var submitting = false
   private enum Field { case merchant, note }
   @FocusState private var focused: Field?
 
@@ -121,13 +120,19 @@ struct Editor: View {
     ScrollView {
       VStack(spacing: 12) {
         Segments(["Expense", "Income", "Transfer"], Binding(get: { flow }, set: switchFlow))
-        Text((isRefund ? "+" : "") + digits.display)
-          .font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
-          .lineLimit(1).minimumScaleFactor(0.42).frame(height: 68)
-          .foregroundStyle(isRefund ? Color.gain : Color.primary)
-          .modifier(Shake(count: reduce ? 0 : CGFloat(shake)))
-          .animation(reduce ? nil : .linear(duration: 0.32), value: shake)
-          .onTapGesture { focused = nil }
+        if flow == 2 {
+          TransferDial(
+            digits: $digits, from: source, to: destination, optional: chosen?.type != "Transfer",
+            shake: shake, dismissKeyboard: { focused = nil })
+        } else {
+          Text((isRefund ? "+" : "") + digits.display)
+            .font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
+            .lineLimit(1).minimumScaleFactor(0.42).frame(height: 68)
+            .foregroundStyle(isRefund ? Color.gain : Color.primary)
+            .modifier(Shake(count: reduce ? 0 : CGFloat(shake)))
+            .animation(reduce ? nil : .linear(duration: 0.32), value: shake)
+            .onTapGesture { focused = nil }
+        }
         merchant
         details
         if flow == 2, chosen?.name.localizedCaseInsensitiveContains("card payment") == true,
@@ -222,12 +227,14 @@ struct Editor: View {
       }
       Divider()
       if flow == 2 {
-        HStack(spacing: 6) { accountFields }
-        Divider()
         noteField
       } else {
         HStack {
-          accountFields
+          if flow == 0 {
+            AccountPicker(title: isRefund ? "Refund to" : "From", id: source)
+          } else {
+            AccountPicker(title: "To", id: destination)
+          }
           Spacer()
           noteField.multilineTextAlignment(.trailing)
         }
@@ -239,30 +246,19 @@ struct Editor: View {
     TextField("Note", text: $note).focused($focused, equals: .note).submitLabel(.done)
   }
 
-  @ViewBuilder private var accountFields: some View {
-    if flow != 1 {
-      AccountPicker(title: isRefund ? "Refund to" : "From", id: Binding(
-        get: { route.from },
-        set: { id in
-          route.from = id
-          route.choseFrom = true
-          if flow == 2 && route.to == id {
-            route.to = 0
-            route.choseTo = false
-          }
-        }), showTitle: flow == 2)
-    }
-    if flow == 2 {
-      Spacer()
-      Image(systemName: "arrow.right").foregroundStyle(Color.muted)
-      Spacer()
-    }
-    if flow != 0 {
-      AccountPicker(title: "To", id: Binding(
-        get: { route.to }, set: { route.to = $0; route.choseTo = true }),
-        optional: flow == 2 && chosen?.type != "Transfer", showTitle: flow == 2,
-        excluding: flow == 2 ? route.from : nil)
-    }
+  private var source: Binding<Int> {
+    Binding(get: { route.from }, set: { id in
+      route.from = id
+      route.choseFrom = true
+      if flow == 2 && route.to == id {
+        route.to = 0
+        route.choseTo = false
+      }
+    })
+  }
+
+  private var destination: Binding<Int> {
+    Binding(get: { route.to }, set: { route.to = $0; route.choseTo = true })
   }
 
   private var filing: some View {
@@ -292,9 +288,6 @@ struct Editor: View {
           title: entry == nil ? "Add Transaction" : queuedID == nil ? "Save" : "Save & Retry",
           symbol: entry == nil ? "plus" : "checkmark", dim: digits.cents == 0 || validation != nil,
           finished: { dismiss() }, action: save)
-          .overlay(alignment: .trailing) {
-            if submitting { ProgressView().tint(.white).padding(.trailing, 18) }
-          }
         if focused != nil {
           Button("Done") { focused = nil }.buttonStyle(.glass).controlSize(.large)
             .accessibilityIdentifier("entryKeyboardDone")
@@ -356,8 +349,6 @@ struct Editor: View {
         Task { await store.flush() }
       } else if let original {
         let others = all && filingChanged ? same?.ids ?? [] : []
-        submitting = true
-        defer { submitting = false }
         let confirmed = try await store.edit(original, to: e, others: others,
           remember: remember && flow != 2 && filingChanged)
         saved?(confirmed)
@@ -407,7 +398,7 @@ struct AccountPicker: View {
   var title: String
   @Binding var id: Int
   var optional = false
-  var showTitle = false
+  var transferTint: Color?
   var excluding: Int?
   var body: some View {
     Menu {
@@ -416,15 +407,27 @@ struct AccountPicker: View {
         Button(a.name, systemImage: a.id == id ? "checkmark" : "creditcard") { id = a.id }
       }
     } label: {
-      HStack(spacing: 5) {
-        Image(systemName: "creditcard")
-        VStack(alignment: .leading, spacing: 2) {
-          if showTitle { Text(title).font(.caption).foregroundStyle(Color.muted) }
-          Text(store.ledger.account(id)?.name ?? (optional ? "None" : showTitle ? "Choose" : title))
-            .lineLimit(showTitle ? 2 : 1)
+      let account = store.ledger.account(id)
+      if let transferTint {
+        HStack(spacing: 9) {
+          let tint = account == nil ? Color.muted : transferTint
+          Image(systemName: account?.glyph ?? "wallet.bifold")
+            .font(.footnote.bold()).foregroundStyle(tint)
+            .frame(width: 28, height: 28).background(tint.opacity(0.14), in: Circle())
+          Text(title).foregroundStyle(Color.muted)
+          Text(account?.name ?? (optional ? "None" : "Choose")).lineLimit(2)
+            .foregroundStyle(Color.primary)
+          Spacer(minLength: 0)
+          Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Color.muted)
+        }.font(.subheadline.weight(.semibold)).frame(minHeight: 48).contentShape(Rectangle())
+      } else {
+        HStack(spacing: 5) {
+          Image(systemName: "creditcard")
+          Text(account?.name ?? title).lineLimit(1)
+          Image(systemName: "chevron.down").font(.caption2)
         }
-        Image(systemName: "chevron.down").font(.caption2)
-      }.font(.subheadline.weight(.medium))
+        .font(.subheadline.weight(.medium))
+      }
     }.frame(minHeight: 36).accessibilityLabel(title + " account")
       .accessibilityValue(store.ledger.account(id)?.name ?? (optional ? "None" : "Choose"))
   }

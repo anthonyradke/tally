@@ -3,6 +3,8 @@
 <plist version="1.0"><dict>
 <key>NSFaceIDUsageDescription</key><string>Unlock Tally to see your finances.</string>
 <key>NSMotionUsageDescription</key><string>Use the tilt of your phone to move reflections on wallet cards.</string>
+<key>NSMicrophoneUsageDescription</key><string>Use the microphone to dictate a question in Ask. Audio stays on this iPhone.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Turn your voice into an editable draft on this iPhone. Only the text you choose to send goes to Ask.</string>
 <key>TallyServer</key><string>$(TALLY_SERVER)</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>ITSAppUsesNonExemptEncryption</key><false/>

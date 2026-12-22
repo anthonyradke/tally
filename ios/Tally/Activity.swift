@@ -61,6 +61,8 @@ struct EntryRow: View {
 }
 struct EntryLink: View {
   @Environment(Store.self) var store
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.dynamicTypeSize) private var typeSize
   let entry: Entry
   var account: Account?
   var select: (() -> Void)?
@@ -75,8 +77,14 @@ struct EntryLink: View {
       deletingSplit = true
       return
     }
-    flights?.launch(
-      bounds, store.ledger.category(entry.category_id)?.pigment.color ?? .ocean, dust: true)
+    if let flights, bounds.width > 0, bounds.height > 0, !UIAccessibility.isReduceMotionEnabled {
+      let renderer = ImageRenderer(content: EntryRow(entry: entry, account: account, showDate: showDate)
+        .frame(width: bounds.width, height: bounds.height).background(Color.canvas)
+        .environment(store).environment(\.colorScheme, scheme).environment(\.dynamicTypeSize, typeSize))
+      renderer.scale = 2
+      flights.launch(bounds, store.ledger.category(entry.category_id)?.pigment.color ?? .ocean,
+                     dust: true, row: renderer.uiImage)
+    }
     store.delete(entry)
   }
   var body: some View {
@@ -1089,14 +1097,24 @@ struct SplitMergeView: View {
     if selected.contains(id) { selected.removeAll { $0 == id } } else { selected.append(id) }
   }
   func chip(_ id: Int) -> some View {
-    Button {
+    let joined = selected.contains(id)
+    let person = name(id)
+    let pigment = Pigment(hue: Double(id % 360) * 137.508)
+    return Button {
       toggle(id)
     } label: {
-      Text(name(id)).lineLimit(1).font(.subheadline.bold()).padding(.horizontal, 15).frame(
-        height: 44
-      )
-      .background(selected.contains(id) ? Color.ocean.opacity(0.12) : Color.elevated, in: Capsule())
-      .matchedGeometryEffect(id: id, in: cluster)
+      HStack(spacing: 6) {
+        Text(String(person.prefix(1)).uppercased())
+          .font(.system(.subheadline, design: .rounded, weight: .heavy))
+          .foregroundStyle(pigment.ink).frame(width: 32, height: 32)
+          .background(pigment.color.gradient, in: Circle())
+          .overlay(Circle().strokeBorder(.white.opacity(0.45)))
+          .shadow(color: pigment.color.opacity(joined ? 0.42 : 0), radius: 5)
+          .accessibilityHidden(true)
+        Text(person).lineLimit(1).font(.subheadline.bold())
+      }.padding(.leading, 6).padding(.trailing, 12).frame(minHeight: 44)
+        .background(joined ? pigment.color.opacity(0.19) : Color.elevated, in: Capsule())
+        .matchedGeometryEffect(id: id, in: cluster)
     }.buttonStyle(.plain).draggable(String(id))
       .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
   }
@@ -1132,7 +1150,7 @@ struct SplitMergeView: View {
               Text(name(id))
               Spacer()
               Amount(value: shares[index], size: 19)
-            }
+            }.transition(reduce ? .identity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
           }
         }.surface()
         Picker("Transfer category", selection: $transfer) {

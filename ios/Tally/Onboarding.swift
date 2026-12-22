@@ -401,16 +401,24 @@ struct Onboarding: View {
 
   @ViewBuilder var chips: some View {
     heading("Pick your categories", "Tap to include or remove a category before your first import.")
-    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : 145))], spacing: 9) {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize >= .xxLarge ? 260 : 155))], spacing: 9) {
       ForEach($categories) { $category in
         Button {
           category.active.toggle()
         } label: {
           HStack(spacing: 7) {
             IconBloom(category: category, size: 28, trigger: category.active ? 1 : 0)
+              .overlay(alignment: .bottomTrailing) {
+                if category.active {
+                  Image(systemName: "checkmark.circle.fill").font(.system(size: 13, weight: .bold))
+                    .symbolRenderingMode(.palette).foregroundStyle(Color.canvas, Color.primary)
+                    .offset(x: 3, y: 2).accessibilityHidden(true)
+                }
+              }
             Text(category.name).font(.subheadline.weight(.semibold))
+              .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+              .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.83)
             Spacer(minLength: 1)
-            if category.active { Image(systemName: "checkmark").font(.caption.bold()) }
           }.padding(7).frame(minHeight: 44).background(
             category.pigment.color.opacity(category.active ? 0.17 : 0.02), in: Capsule()
           )

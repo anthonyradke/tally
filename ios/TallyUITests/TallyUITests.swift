@@ -1,5 +1,62 @@
 import XCTest
 
+extension TallyUITests {
+  func testMotionNavigation() async throws {
+    let host = "http://127.0.0.1:18099"
+    guard let (data, _) = try? await URLSession.shared.data(from: URL(string: host + "/api/bootstrap")!),
+      let ledger = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let accounts = ledger["accounts"] as? [[String: Any]],
+      accounts.first?["bank"] as? String == "Juniper Bank"
+    else { throw XCTSkip("Run the disposable demo ledger.") }
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-tallyServer", host]
+    app.launch()
+    XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 18))
+    app.buttons["newEntry"].firstMatch.tap()
+    app.buttons["Transfer"].firstMatch.tap()
+    for key in ["1","2",".","5","0"] { app.buttons[key].tap() }
+    let dial = app.descendants(matching: .any)["transferDial"].firstMatch
+    XCTAssertTrue(dial.waitForExistence(timeout: 4))
+    let original = dial.value as? String
+    XCTAssertEqual(original, "$12.50")
+    let start = dial.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+    start.press(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: -92, dy: 0)),
+      withVelocity: .init(135), thenHoldForDuration: 0.2)
+    let changed = try XCTUnwrap(dial.value as? String)
+    XCTAssertNotEqual(changed, original)
+    XCTAssertTrue(changed.hasSuffix(".50"))
+    app.buttons["Expense"].firstMatch.tap()
+    if !app.staticTexts["$12.50"].exists { app.buttons["1"].tap() }
+    let add = app.buttons["Add Transaction"].firstMatch
+    let point = add.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    point.press(forDuration: 0.42, thenDragTo: point.withOffset(CGVector(dx: 0, dy: -36)),
+      withVelocity: .init(130), thenHoldForDuration: 0.25)
+    try await Task.sleep(for: .milliseconds(900))
+    XCTAssertTrue(add.isHittable)
+    app.buttons["Close"].firstMatch.tap()
+    app.buttons["Ask"].firstMatch.tap()
+    XCTAssertTrue(app.navigationBars["Ask"].waitForExistence(timeout: 6))
+    let (status, _) = try await URLSession.shared.data(from: URL(string: host + "/api/assistant/status")!)
+    if (try JSONSerialization.jsonObject(with: status) as? [String: Any])?["ready"] as? Bool == true {
+      XCTAssertTrue(app.buttons["Dictate question"].waitForExistence(timeout: 6))
+    }
+    app.buttons["Close"].firstMatch.tap()
+    app.buttons["Settings"].firstMatch.tap()
+    app.swipeUp()
+    app.buttons["Preview Onboarding"].firstMatch.tap()
+    app.buttons["Continue"].tap()
+    app.buttons.matching(NSPredicate(format: "label CONTAINS 'Manual Tracking'")).firstMatch.tap()
+    app.buttons["Liquid Glass"].firstMatch.tap()
+    try await Task.sleep(for: .seconds(1))
+    app.buttons["Continue"].tap()
+    let finish = app.buttons["Preview Finish"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    finish.press(forDuration: 0.45, thenDragTo: finish.withOffset(CGVector(dx: 0, dy: -120)),
+      withVelocity: .init(120), thenHoldForDuration: 0.45)
+    XCTAssertTrue(app.buttons["Open Tally"].waitForExistence(timeout: 5))
+  }
+}
+
 @MainActor final class TallyUITests: XCTestCase {
   func testDemoNavigation() async throws {
     let host = "http://127.0.0.1:18099"
