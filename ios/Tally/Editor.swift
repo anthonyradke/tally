@@ -10,6 +10,18 @@ struct EntryRoute {
   var choseTo = false
   var choseCategory = false
 
+  func canReverse(in ledger: Ledger) -> Bool {
+    guard from != to, let src = ledger.account(from), let dst = ledger.account(to),
+      src.active, dst.active, let c = ledger.category(category), c.active,
+      !c.name.localizedCaseInsensitiveContains("card payment"),
+      !src.name.localizedCaseInsensitiveContains("owes me"),
+      !dst.name.localizedCaseInsensitiveContains("owes me")
+    else { return false }
+    if c.type == "Saving" { return src.kind == "cash" && dst.kind == "cash" }
+    return c.type == "Transfer" && ["cash", "card"].contains(src.kind)
+      && ["cash", "card"].contains(dst.kind)
+  }
+
   static func defaults(
     flow: Int, ledger: Ledger, recent: [Entry], category: Int? = nil, source: Int? = nil
   ) -> EntryRoute {
@@ -57,6 +69,7 @@ struct Editor: View {
   var queuedID: UUID?
   var saved: ((Entry) -> Void)?
   var initialCents: Int = 0
+  var initialFlow: Int = 0
   @State private var original: Entry?
   @State private var name = ""
   @State private var note = ""
@@ -123,7 +136,16 @@ struct Editor: View {
         if flow == 2 {
           TransferDial(
             digits: $digits, from: source, to: destination, optional: chosen?.type != "Transfer",
-            shake: shake, dismissKeyboard: { focused = nil })
+            shake: shake, dismissKeyboard: { focused = nil },
+            canSwap: route.canReverse(in: store.ledger), swapAccounts: {
+              guard route.canReverse(in: store.ledger) else { return }
+              let previous = route
+              route.from = previous.to
+              route.to = previous.from
+              route.choseTo = true
+              route.choseFrom = true
+              focused = nil
+            })
         } else {
           Text((isRefund ? "+" : "") + digits.display)
             .font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
@@ -172,6 +194,7 @@ struct Editor: View {
               choseCategory: true)
             date = entry.date.day
           } else {
+            flow = initialFlow
             digits = DecimalPad(cents: initialCents)
             date = today
             route = EntryRoute.defaults(flow: flow, ledger: store.ledger, recent: store.posted)

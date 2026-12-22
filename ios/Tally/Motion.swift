@@ -84,12 +84,11 @@ struct SyncPill: View {
   @Environment(Store.self) private var store
   var body: some View {
     if let label = store.syncLabel {
-      Label(
-        label,
-        systemImage: label == "Syncing"
-          ? "arrow.triangle.2.circlepath" : label == "Synced" ? "checkmark" : "wifi.exclamationmark"
-      )
-      .font(.caption.bold()).frame(width: 106, height: 34).glassEffect()
+      HStack(spacing: 8) {
+        SyncDots(label: label)
+        Text(label).fixedSize()
+      }
+      .font(.caption.bold()).padding(.horizontal, 14).frame(minHeight: 38).glassEffect()
       .contentTransition(.opacity).padding(.top, 4).allowsHitTesting(false)
     }
   }

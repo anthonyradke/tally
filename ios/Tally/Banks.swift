@@ -286,7 +286,7 @@ struct ReviewGroup: Identifiable, Decodable {
   }
 }
 
-private extension BankRow {
+extension BankRow {
   func accountLabel(_ ledger: Ledger) -> String {
     [institution, ledger.account(account_id)?.name, mask.map { "•• " + $0 }]
       .compactMap { $0 }.joined(separator: " · ")
@@ -308,23 +308,26 @@ private extension BankRow {
   }
 }
 
-private struct ReviewReceipt: Codable, Identifiable {
+struct ReviewReceipt: Codable, Identifiable {
   let id: String
   let title: String
   var date = Date.now
+  var rowIDs: [Int]?
 }
 
-private enum Filing: String, CaseIterable {
+enum Filing: String, CaseIterable {
   case once = "Just this selection"
   case suggest = "Suggest next time"
   case auto = "Automatically file future matches"
 }
 
-@MainActor @Observable private final class ReviewActions {
+@MainActor @Observable final class ReviewActions {
   private static let file = "checkin-undo.json"
   var history: [ReviewReceipt] = []
   var latest: ReviewReceipt?
   var result: String?
+  var restoredID: Int?
+  var resultRevision: Int?
 
   func load(_ store: Store) {
     do {
@@ -339,20 +342,59 @@ private enum Filing: String, CaseIterable {
     catch { store.notice("Couldn’t save your Undo history on this device.") }
   }
 
+  private func forget(_ ids: Set<String>, store: Store) {
+    history.removeAll { ids.contains($0.id) }
+    if let latest, ids.contains(latest.id) {
+      self.latest = nil
+      result = nil
+    }
+    persist(store)
+  }
+
+  func reopen(_ row: BankRow, store: Store) {
+    guard !store.reviewBusy, !store.offline, store.reviewError == nil,
+      let version = row.version else { return }
+    store.reviewBusy = true
+    latest = nil
+    result = nil
+    store.attempt { [self] in
+      defer { store.reviewBusy = false }
+      do {
+        try await store.client.write("bank/imports/\(row.id)/reopen", "POST", ["version": version])
+      } catch {
+        await store.refresh()
+        throw error
+      }
+      forget(Set(history.filter { $0.rowIDs?.contains(row.id) == true }.map(\.id)), store: store)
+      restoredID = row.id
+      result = "Back in Check-In · " + row.name
+      await store.refresh()
+      resultRevision = store.revision
+    }
+  }
+
   func undo(_ receipt: ReviewReceipt, store: Store) {
     struct Reverted: Decodable { let count: Int }
-    guard !store.reviewBusy else { return }
+    guard !store.reviewBusy, history.contains(where: { $0.id == receipt.id }) else { return }
     store.reviewBusy = true
     store.attempt { [self] in
       defer { store.reviewBusy = false }
-      let restored = try await store.client.decode(
-        store.client.request("bank/inbox/undo", "POST", body: ["operation_id": receipt.id]),
-        Reverted.self)
-      history.removeAll { $0.id == receipt.id }
-      persist(store)
+      let restored: Reverted
+      do {
+        restored = try await store.client.decode(
+          store.client.request("bank/inbox/undo", "POST", body: ["operation_id": receipt.id]),
+          Reverted.self)
+      } catch {
+        if (error as? Failure)?.status == 409 { forget([receipt.id], store: store) }
+        await store.refresh()
+        throw error
+      }
+      forget([receipt.id], store: store)
+      restoredID = receipt.rowIDs?.first
       latest = nil
       result = "Undone · \(restored.count) back in Check-In"
       await store.refresh()
+      resultRevision = store.revision
     }
   }
 
@@ -364,8 +406,10 @@ private enum Filing: String, CaseIterable {
     struct Applied: Decodable {
       let operation_id: String?
       let added, skipped, count, rule_id: Int?
+      let ids: [Int]?
     }
-    guard !store.reviewBusy, !rows.isEmpty else { return }
+    guard !store.reviewBusy, !rows.isEmpty, store.reviewLoaded, !store.offline,
+      store.reviewError == nil else { return }
     let current = Dictionary(store.inbox.map { ($0.id, $0.version ?? "") }, uniquingKeysWith: { _, _ in "" })
     var versions: [String: String] = [:]
     for row in rows {
@@ -386,6 +430,8 @@ private enum Filing: String, CaseIterable {
       body["version"] = rows[0].version
     }
     store.reviewBusy = true
+    latest = nil
+    result = nil
     store.attempt { [self] in
       defer { store.reviewBusy = false }
       do {
@@ -405,10 +451,9 @@ private enum Filing: String, CaseIterable {
           }
           if let past = fields["past_ids"] as? [Int] { title += " · Updated \(past.count) past" }
         }
-        latest = nil
         result = title
         if let id = applied.operation_id {
-          let receipt = ReviewReceipt(id: id, title: title)
+          let receipt = ReviewReceipt(id: id, title: title, rowIDs: applied.ids ?? rows.map(\.id))
           history = [receipt] + Array(history.prefix(19))
           persist(store)
           latest = receipt
@@ -419,6 +464,7 @@ private enum Filing: String, CaseIterable {
         throw error
       }
       await store.refresh()
+      resultRevision = store.revision
     }
   }
 
@@ -459,6 +505,7 @@ struct CheckIn: View {
   @State private var editing: BankRow?
   @State private var actions = ReviewActions()
   @State private var showingHistory = false
+  @State private var showingImports = false
   @State private var attemptedLoad = false
 
   init(accountID: Int? = nil, rowIDs: Set<Int>? = nil) {
@@ -500,18 +547,22 @@ struct CheckIn: View {
       } else if filtered || list {
         reviews
       } else if store.reviewCount == 0 {
-        VStack(spacing: 24) {
-          MilestoneBadgeStack(symbol: "checkmark", celebrate: !reduce)
-          Text("All Caught Up!").font(.largeTitle.bold())
-          Text("Spending this month").foregroundStyle(.secondary)
-          Amount(value: store.ledger.current?.spent ?? 0, size: 50)
-          if !store.recent.isEmpty { Button("Recently added") { list = true }.buttonStyle(.glass) }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        ScrollView {
+          VStack(spacing: 24) {
+            MilestoneBadgeStack(symbol: "checkmark", celebrate: !reduce)
+            Text("All Caught Up!").font(.largeTitle.bold())
+            Text("Spending this month").foregroundStyle(.secondary)
+            Amount(value: store.ledger.current?.spent ?? 0, size: 50)
+            imports
+            if !store.recent.isEmpty { Button("Recently added") { list = true }.buttonStyle(.glass) }
+          }.frame(maxWidth: .infinity).padding(.vertical, 24)
+        }.defaultScrollAnchor(.center, for: .alignment)
           .background(MilestoneBadgeStack.backdrop).environment(\.colorScheme, .dark)
       } else {
         cards
       }
     }
+    .animation(reduce ? nil : .snappy(duration: 0.32), value: store.reviewCount == 0)
     .disabled(store.reviewBusy)
     .safeAreaInset(edge: .bottom) { confirmation }
     .environment(actions)
@@ -530,13 +581,28 @@ struct CheckIn: View {
         }
       }
     }
+    .sheet(isPresented: $showingImports) {
+      CheckInImports().safeAreaInset(edge: .bottom) { confirmation }
+        .environment(actions).feedback()
+    }
     .sheet(item: $editing) { row in
       NavigationStack {
         Form { Review(row: row, open: true) }.disabled(!ready)
           .navigationTitle("Review").toolbar { Close() }
       }.environment(actions).feedback()
     }
+    .onChange(of: store.revision) {
+      // Editing a linked entry outside Check-In can invalidate the last receipt.
+      // History still permits a server-validated Undo.
+      if !store.reviewBusy, actions.resultRevision != store.revision {
+        actions.latest = nil
+        actions.result = nil
+      }
+    }
     .onChange(of: store.inbox.map(\.version)) {
+      if let id = actions.restoredID, !store.inbox.contains(where: { $0.id == id }) {
+        actions.restoredID = nil
+      }
       if let editing, !store.inbox.contains(where: {
         $0.id == editing.id && $0.version == editing.version
       }) { self.editing = nil }
@@ -587,29 +653,49 @@ struct CheckIn: View {
           Button("Undo") { actions.undo(receipt, store: store) }.bold().disabled(!ready)
         }
         Button("Dismiss", systemImage: "xmark") {
+          actions.latest = nil
           actions.result = nil
         }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
       }.padding(.horizontal).background(.bar)
     }
   }
 
+  @ViewBuilder private var imports: some View {
+    if !store.banks.items.isEmpty {
+      Button("Import flow", systemImage: "arrow.triangle.branch") {
+        showingImports = true
+      }.buttonStyle(.glass).controlSize(.large)
+    }
+  }
+
   private var cards: some View {
     ScrollView {
       VStack(spacing: 22) {
-        Text(counts).font(.subheadline.bold()).monospacedDigit()
-        let deck = store.deck
-        if let group = deck.first, !group.rows.isEmpty {
+        ViewThatFits(in: .horizontal) {
+          HStack {
+            Text(counts).fixedSize()
+            Spacer()
+            imports.fixedSize()
+          }
+          VStack {
+            Text(counts)
+            imports
+          }
+        }.font(.subheadline.bold()).monospacedDigit()
+        let deck = ReviewGroup.deal(store.deck, restoring: actions.restoredID)
+        if let group = deck.first {
           SwipeReview(group: group) { editing = group.rows.first }
-            .background {
-              if deck.count > 1 {
-                RoundedRectangle(cornerRadius: 30).fill(Color.surface)
-                  .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(Color.hairline))
-                  .scaleEffect(0.94, anchor: .bottom).offset(y: 10)
-              }
-            }
-            .padding(.bottom, deck.count > 1 ? 10 : 0)
             .id(group.rows.map { $0.version ?? String($0.id) })
-            .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
+            .transition(reduce ? .identity : .asymmetric(
+              insertion: actions.restoredID == nil ? .scale(scale: 0.94, anchor: .bottom).combined(with: .opacity)
+                : .move(edge: .leading).combined(with: .opacity),
+              removal: .move(edge: .leading).combined(with: .opacity)))
+            .zIndex(3)
+          ForEach(Array(deck.dropFirst().enumerated()), id: \.element.id) { index, next in
+            CheckInPeek(group: next, depth: index + 1)
+              .padding(.top, -54).zIndex(Double(2 - index))
+              .transition(reduce ? .identity : .offset(y: -24).combined(with: .opacity))
+          }
         }
         ForEach(ask) { Mapper(account: $0) }
         catchUp
@@ -635,6 +721,7 @@ struct CheckIn: View {
       if !filtered {
         Section {
           Text(counts).font(.subheadline.bold())
+          imports
           catchUp
         }
       }
@@ -656,7 +743,7 @@ struct CheckIn: View {
               Spacer()
               row.amountLabel(store.ledger, size: 16)
             }
-            .swipeActions {
+            .swipeActions(allowsFullSwipe: false) {
               Button("Remove", role: .destructive) {
                 store.attempt {
                   if let id = row.txn_id {
@@ -687,7 +774,9 @@ private struct SwipeReview: View {
   @State private var reviewed = false
   @State private var confirmingRule = false
   @State private var initialized = false
-  @GestureState private var dx: CGFloat = 0
+  @State private var dealt = false
+  @GestureState private var dragging = false
+  @State private var drag = CheckInDrag()
 
   var row: BankRow { group.rows[0] }
   var multiple: Bool { group.rows.count > 1 }
@@ -750,6 +839,9 @@ private struct SwipeReview: View {
           }
         }
       }.frame(maxWidth: .infinity).contentShape(Rectangle()).simultaneousGesture(swipe)
+        .overlay(alignment: .top) { swipeHint }
+        .onChange(of: dragging) { if !dragging { resetDrag() } }
+        .sensoryFeedback(.selection, trigger: drag.armed) { _, armed in armed }
       if multiple {
         controls
       } else {
@@ -785,14 +877,16 @@ private struct SwipeReview: View {
           .brushed(0.18).shadow(color: .black.opacity(0.19), radius: 14, y: 9)
       }
       .overlay(RoundedRectangle(cornerRadius: 30).strokeBorder(Color.hairline))
-      .overlay(alignment: dx > 0 ? .topLeading : .topTrailing) {
-        Text(dx > 0 ? addLabel : skipLabel).font(.title2.bold())
-          .padding(9).background(Color.surface, in: RoundedRectangle(cornerRadius: 8))
-          .accessibilityHidden(true).padding(20).opacity(min(1, abs(dx) / 70))
-          .allowsHitTesting(false)
+      .rotationEffect(.degrees(reduce ? 0 : Double(drag.offset) / 25), anchor: .bottom)
+      .offset(x: reduce ? 0 : drag.offset)
+      .disabled(!dealt)
+      .task {
+        // A second tap on the departing card must not approve the incoming merchant.
+        if actions.result != nil {
+          do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
+        }
+        dealt = true
       }
-      .rotation3DEffect(.degrees(reduce ? 0 : dx / 11), axis: (x: 0.16, y: 1, z: 0.7))
-      .offset(x: reduce ? 0 : dx * 0.77)
       .onAppear {
         guard !initialized else { return }
         initialized = true
@@ -871,18 +965,49 @@ private struct SwipeReview: View {
     }
   }
 
-  private var swipe: some Gesture {
-    DragGesture(minimumDistance: 18).updating($dx) { v, s, tx in
-      if abs(v.translation.width) > abs(v.translation.height) {
-        tx.animation = .interactiveSpring
-        s = v.translation.width
+  @ViewBuilder private var swipeHint: some View {
+    if drag.offset != 0 && !included.isEmpty {
+      let skip = drag.outcome(canSkip: !needsReview) == .skip
+      let color: Color = skip ? .adaptive(0x9B4815, 0xFFB675) : .ocean
+      let count = skip ? included.count : group.rows.count
+      let text = (skip ? "Skip " : "Review ") + "\(count) " + (count == 1 ? "row" : "rows")
+      HStack {
+        Image(systemName: skip ? "forward.fill" : "list.bullet.rectangle")
+        Text((drag.armed ? "Release · " : "Keep sliding · ") + text)
+          .multilineTextAlignment(.center)
       }
-    }.onEnded { v in
-      let x = v.translation.width
-      if abs(x) > abs(v.translation.height)
-        && (abs(x) > 84 || (abs(x) > 34 && abs(v.predictedEndTranslation.width) > 155))
-      { decide(x > 0) }
+      .font(.subheadline.bold()).foregroundStyle(color)
+      .padding(.horizontal, 16).padding(.vertical, 12)
+      .background(Color.surface, in: Capsule())
+      .overlay(Capsule().strokeBorder(color.opacity(drag.armed ? 1 : 0.35), lineWidth: 2))
+      .scaleEffect(reduce || drag.armed ? 1 : 0.94)
+      .animation(reduce ? nil : .bouncy(duration: 0.22), value: drag.armed)
+      .accessibilityHidden(true).allowsHitTesting(false)
     }
+  }
+
+  private func resetDrag() {
+    withAnimation(reduce ? nil : .snappy(duration: 0.28)) { drag = CheckInDrag() }
+  }
+
+  private var swipe: some Gesture {
+    DragGesture(minimumDistance: 18, coordinateSpace: .global)
+      .updating($dragging) { _, active, _ in active = true }
+      .onChanged { value in
+        guard !included.isEmpty else { return }
+        drag.update(value.translation)
+      }
+      .onEnded { value in
+        let action = drag.release(value.translation, canSkip: !needsReview)
+        resetDrag()
+        guard dealt, !store.reviewBusy, !included.isEmpty else { return }
+        switch action {
+        case .skip: decide(false)
+        case .review:
+          if multiple { inspecting = true } else { edit() }
+        case nil: break
+        }
+      }
   }
 }
 
@@ -910,7 +1035,7 @@ private struct ReviewCategory: View {
   }
 }
 
-private struct Review: View {
+struct Review: View {
   @SwiftUI.Environment(Store.self) var store
   @SwiftUI.Environment(ReviewActions.self) var actions
   let row: BankRow
@@ -990,7 +1115,7 @@ private struct Review: View {
     .swipeActions(edge: .leading, allowsFullSwipe: false) {
       Button("Review", systemImage: "pencil") { expanded = true }
     }
-    .swipeActions {
+    .swipeActions(allowsFullSwipe: false) {
       Button("Skip", systemImage: "forward") {
         actions.decide(row, store: store, skip: true)
       }.tint(.orange)

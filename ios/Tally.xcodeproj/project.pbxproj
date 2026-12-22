@@ -11,6 +11,7 @@
 		5FA4F89DABC3B708CAEAD6EC /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8F3B2D31D5D6BB69977E46E6 /* Foundation.framework */; };
 		728F366D246E6B4B53DC2650 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8F3B2D31D5D6BB69977E46E6 /* Foundation.framework */; };
 		C849B6DBD6C52232A7B3F6C9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8F3B2D31D5D6BB69977E46E6 /* Foundation.framework */; };
+		D60600000000000000000002 = {isa = PBXBuildFile; fileRef = D60600000000000000000001; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -28,6 +29,7 @@
 			remoteGlobalIDString = 20ED8624ADBEBD66D311FC3A;
 			remoteInfo = Tally;
 		};
+		D60600000000000000000006 = {isa = PBXContainerItemProxy; containerPortal = 0102CF04AC81B8EA92E05CAC; proxyType = 1; remoteGlobalIDString = D60600000000000000000007; remoteInfo = SyncWidget; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -37,6 +39,7 @@
 		8F3B2D31D5D6BB69977E46E6 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		96F6EA3CE174A429E0A91AEF /* TallyTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TallyTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F7C199899A1674B03CB50176 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		D60600000000000000000001 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = SyncWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -67,6 +70,8 @@
 			path = TallyTests;
 			sourceTree = "<group>";
 		};
+		D60600000000000000000003 = {isa = PBXFileSystemSynchronizedRootGroup; path = SyncShared; sourceTree = "<group>"; };
+		D60600000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = SyncWidget; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -97,6 +102,10 @@
 		};
 /* End PBXFrameworksBuildPhase section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		D60600000000000000000005 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (D60600000000000000000002, ); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXGroup section */
 		4C0C48746EF4E5B270287CAD /* iOS */ = {
 			isa = PBXGroup;
@@ -110,6 +119,8 @@
 			isa = PBXGroup;
 			children = (
 				BC9E915ACD1C5DB71E41168A /* Products */,
+				D60600000000000000000003,
+				D60600000000000000000004,
 				B09C9DE26E64FF499F9FC412 /* Frameworks */,
 				783DE8F9B04C2BDD6399FBC6 /* Config */,
 				512F3C476208BFF7AED27E36 /* Tally */,
@@ -140,6 +151,7 @@
 			isa = PBXGroup;
 			children = (
 				727EEAB0BFA77F6EF822095C /* Tally.app */,
+				D60600000000000000000001,
 				96F6EA3CE174A429E0A91AEF /* TallyTests.xctest */,
 				22F60D884FF766C7D74D4436 /* TallyUITests.xctest */,
 			);
@@ -177,12 +189,15 @@
 				75F5673E03BF472CD9DDCB67 /* Sources */,
 				7124E1C9DDE30EEA62363EFC /* Frameworks */,
 				52F0CD5363C47E73ED1E2CF8 /* Resources */,
+				D60600000000000000000005,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				D60600000000000000000008,
 			);
 			fileSystemSynchronizedGroups = (
+				D60600000000000000000003,
 				512F3C476208BFF7AED27E36 /* Tally */,
 			);
 			name = Tally;
@@ -214,6 +229,18 @@
 			productReference = 96F6EA3CE174A429E0A91AEF /* TallyTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		D60600000000000000000007 /* SyncWidget */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = D60600000000000000000010;
+            buildPhases = (D60600000000000000000009, );
+            buildRules = ();
+            dependencies = ();
+            fileSystemSynchronizedGroups = (D60600000000000000000003, D60600000000000000000004, );
+            name = SyncWidget;
+            productName = SyncWidget;
+            productReference = D60600000000000000000001;
+            productType = "com.apple.product-type.app-extension";
+        };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -241,6 +268,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				D60600000000000000000007,
 				20ED8624ADBEBD66D311FC3A /* Tally */,
 				D7CB8D67A32877334FC03010 /* TallyTests */,
 				1678C9618C4491DC6041909B /* TallyUITests */,
@@ -294,6 +322,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D60600000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -309,6 +338,7 @@
 			target = 20ED8624ADBEBD66D311FC3A /* Tally */;
 			targetProxy = BEDE05E1E0436EC5FA25F4D0 /* PBXContainerItemProxy */;
 		};
+		D60600000000000000000008 = {isa = PBXTargetDependency; target = D60600000000000000000007; targetProxy = D60600000000000000000006; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -379,7 +409,7 @@
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "aurora-black aurora-white blossom-black blossom-white citrus-black citrus-white classic-black classic-white forest-black forest-white midnight-black midnight-white ocean-black ocean-white silver-black silver-white sunset-black sunset-white";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CURRENT_PROJECT_VERSION = 605;
+				CURRENT_PROJECT_VERSION = 606;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -472,7 +502,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CURRENT_PROJECT_VERSION = 605;
+				CURRENT_PROJECT_VERSION = 606;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anthonyradke.tallytests;
@@ -491,7 +521,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CURRENT_PROJECT_VERSION = 605;
+				CURRENT_PROJECT_VERSION = 606;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anthonyradke.tallytests;
@@ -508,7 +538,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CURRENT_PROJECT_VERSION = 605;
+				CURRENT_PROJECT_VERSION = 606;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anthonyradke.tallyuitests;
@@ -528,7 +558,7 @@
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "aurora-black aurora-white blossom-black blossom-white citrus-black citrus-white classic-black classic-white forest-black forest-white midnight-black midnight-white ocean-black ocean-white silver-black silver-white sunset-black sunset-white";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CURRENT_PROJECT_VERSION = 605;
+				CURRENT_PROJECT_VERSION = 606;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -551,7 +581,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CLANG_ENABLE_OBJC_WEAK = NO;
-				CURRENT_PROJECT_VERSION = 605;
+				CURRENT_PROJECT_VERSION = 606;
 				GENERATE_INFOPLIST_FILE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.anthonyradke.tallyuitests;
@@ -564,6 +594,38 @@
 			};
 			name = Debug;
 		};
+		D60600000000000000000011 /* Debug */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CURRENT_PROJECT_VERSION = 606;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Config/SyncWidget.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+                PRODUCT_BUNDLE_IDENTIFIER = com.anthonyradke.tally.sync;
+                PRODUCT_NAME = SyncWidget;
+                SKIP_INSTALL = YES;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Debug;
+        };
+		D60600000000000000000012 /* Release */ = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CURRENT_PROJECT_VERSION = 606;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Config/SyncWidget.plist;
+                LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks");
+                PRODUCT_BUNDLE_IDENTIFIER = com.anthonyradke.tally.sync;
+                PRODUCT_NAME = SyncWidget;
+                SKIP_INSTALL = YES;
+                SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+                TARGETED_DEVICE_FAMILY = 1;
+            };
+            name = Release;
+        };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -603,6 +665,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		D60600000000000000000010 = {isa = XCConfigurationList; buildConfigurations = (D60600000000000000000011, D60600000000000000000012, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */

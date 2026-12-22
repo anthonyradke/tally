@@ -1,6 +1,34 @@
 import XCTest
 
 extension TallyUITests {
+  func testQuickActionsAndReceipts() async throws {
+    let url = URL(string: "http://127.0.0.1:18099/api/bootstrap")!
+    guard let (_, response) = try? await URLSession.shared.data(from: url),
+      (response as? HTTPURLResponse)?.statusCode == 200
+    else { throw XCTSkip("Run the disposable demo ledger.") }
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-tallyServer", "http://127.0.0.1:18099"]
+    app.launch()
+    XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 18))
+    for title in ["Income", "Transfer", "Scan Receipt"] {
+      app.buttons["newEntry"].firstMatch.press(forDuration: 0.7)
+      let option = app.buttons[title].firstMatch
+      XCTAssertTrue(option.waitForExistence(timeout: 5))
+      option.tap()
+      if title == "Scan Receipt" {
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+      } else {
+        XCTAssertTrue(app.buttons["Add Transaction"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[title].firstMatch.isSelected)
+      }
+      app.buttons["Close"].firstMatch.tap()
+    }
+    app.tabBars.buttons["Activity"].tap()
+    app.buttons["receipt-gallery"].firstMatch.tap()
+    XCTAssertTrue(app.navigationBars["Receipts"].waitForExistence(timeout: 5))
+  }
+
   func testMotionNavigation() async throws {
     let host = "http://127.0.0.1:18099"
     guard let (data, _) = try? await URLSession.shared.data(from: URL(string: host + "/api/bootstrap")!),
@@ -148,7 +176,7 @@ extension TallyUITests {
     }
     capture("Summary")
     for (id, title) in [("planningBills", "Bills"), ("planningCash", "Before payday"),
-                        ("planningBudgets", "Budgets")] {
+                        ("planningBudgets", "Budgets"), ("planningGoals", "Savings goals")] {
       let control = app.buttons[id]
       XCTAssertTrue(control.waitForExistence(timeout: 8))
       // Let XCTest reveal each target, including rows above the current viewport.
@@ -159,7 +187,23 @@ extension TallyUITests {
         app.buttons["Calendar"].tap()
         XCTAssertTrue(app.buttons["Calendar"].isSelected)
         capture("Calendar")
+        app.buttons["Cycle"].tap()
+        XCTAssertTrue(app.staticTexts["Between paydays"].waitForExistence(timeout: 4))
+        capture("Cycle")
         app.buttons["Agenda"].tap()
+        app.buttons["recurringPayments"].tap()
+        app.buttons["planningAudit"].tap()
+        let audit = app.navigationBars["Subscription audit"]
+        XCTAssertTrue(audit.waitForExistence(timeout: 5))
+        capture("Audit")
+        audit.buttons.firstMatch.tap()
+        app.navigationBars["Recurring payments"].buttons.firstMatch.tap()
+      } else if title == "Budgets" {
+        app.buttons["planningScenarios"].tap()
+        let scenarios = app.navigationBars["Compare scenarios"]
+        XCTAssertTrue(scenarios.waitForExistence(timeout: 5))
+        capture("Scenarios")
+        scenarios.buttons.firstMatch.tap()
       }
       app.buttons["Close"].firstMatch.tap()
       XCTAssertTrue(app.navigationBars[title].waitForNonExistence(timeout: 5))

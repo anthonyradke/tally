@@ -12,6 +12,13 @@ import SwiftUI
   var active: Bool { phase != .idle }
   var listening: Bool { phase == .listening }
   let meter = VoiceMeter()
+  private(set) var frozenTime: TimeInterval?
+  private var started: TimeInterval?
+  private var duration: TimeInterval = 0
+  var elapsed: Int {
+    guard let started else { return Int(duration) }
+    return Int(max(0, ProcessInfo.processInfo.systemUptime - started))
+  }
 
   private var sessionID = UUID()
   private var engine: AVAudioEngine?
@@ -24,6 +31,9 @@ import SwiftUI
   func start(insert: @escaping (String) -> Void) {
     guard !active else { return }
     self.insert = insert
+    frozenTime = nil
+    duration = 0
+    meter.reset()
     phase = .requesting
     issue = nil
     let id = sessionID
@@ -79,8 +89,8 @@ import SwiftUI
         if finished { self.complete() }
       }
     }
-    meter.reset()
     try engine.start()
+    started = ProcessInfo.processInfo.systemUptime
     phase = .listening
   }
 
@@ -114,6 +124,11 @@ import SwiftUI
 
   private func stopMicrophone() {
     guard let engine else { return }
+    if let started {
+      duration = max(0, ProcessInfo.processInfo.systemUptime - started)
+      self.started = nil
+      frozenTime = Date.timeIntervalSinceReferenceDate
+    }
     engine.stop()
     if let feed {
       engine.inputNode.removeTap(onBus: 0)
@@ -194,6 +209,10 @@ private final class VoiceFeed: @unchecked Sendable {
 
 struct VoiceControls: View {
   let voice: VoiceInput
+  let recorder: Namespace.ID
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.dynamicTypeSize) private var type
+  @State private var orb = false
   private var status: String {
     switch voice.phase {
     case .requesting: "Preparing microphone…"
@@ -205,23 +224,59 @@ struct VoiceControls: View {
   }
 
   var body: some View {
-    HStack(spacing: 8) {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(status).font(.subheadline.weight(.medium)).foregroundStyle(Color.muted)
-        if !voice.transcript.isEmpty {
-          Text(voice.transcript).lineLimit(4).truncationMode(.head)
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(spacing: 6) {
+        Text(status).font(.subheadline.weight(.semibold)).foregroundStyle(Color.muted)
+        Spacer(minLength: 0)
+        if voice.listening {
+          Button {
+            withAnimation(reduce ? nil : .spring(duration: 0.42, bounce: 0.18)) { orb.toggle() }
+          } label: {
+            Label(orb ? "Meter" : "Orb", systemImage: orb ? "waveform" : "circle.inset.filled")
+              .font(.subheadline.bold()).padding(.horizontal, 8).frame(minHeight: 44)
+          }.accessibilityLabel(orb ? "Use compact meter" : "Show voice orb")
         }
-      }.frame(maxWidth: .infinity, alignment: .leading)
-      Button("Cancel dictation", systemImage: "xmark", action: voice.cancel)
-        .buttonStyle(.glass)
-      if voice.listening || voice.phase == .review {
-        Button("Add dictation to draft", systemImage: "checkmark", action: voice.done)
-          .buttonStyle(.glassProminent)
-      } else {
-        ProgressView().frame(width: 44, height: 44)
       }
+      if orb && voice.listening {
+        AskVoiceOrb(voice: voice)
+          .frame(maxWidth: .infinity).frame(height: type.isAccessibilitySize ? 90 : 142)
+          .transition(reduce ? .identity : .scale(scale: 0.08, anchor: .bottom).combined(with: .opacity))
+      }
+      if !voice.transcript.isEmpty {
+        Text(voice.transcript).lineLimit(4).truncationMode(.head)
+          .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 4)
+      }
+      HStack(spacing: 6) {
+        Button(action: voice.cancel) {
+          Image(systemName: "xmark").frame(width: 44, height: 44)
+        }.accessibilityLabel("Cancel dictation")
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+          let seconds = voice.elapsed
+          Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
+            .font(.system(.subheadline, design: .rounded, weight: .semibold))
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+            .accessibilityLabel("\(seconds) seconds")
+        }.layoutPriority(1)
+        if voice.phase == .requesting || voice.phase == .finishing {
+          AskWaitingWave().frame(maxWidth: .infinity).frame(height: 28).accessibilityHidden(true)
+        } else {
+          VoiceWaveform(voice: voice).frame(maxWidth: .infinity).frame(height: 35).clipped()
+        }
+        Button(action: voice.done) {
+          ViewThatFits(in: .horizontal) {
+            Text("Done").font(.subheadline.bold()).fixedSize().padding(.horizontal, 13)
+            Image(systemName: "checkmark")
+          }.frame(minWidth: 44, minHeight: 44)
+            .background(Color.ocean, in: Capsule()).foregroundStyle(Color.adaptive(0xffffff, 0x061422))
+        }
+        .accessibilityLabel("Done").accessibilityHint("Add dictation to draft for review")
+        .disabled(!voice.listening && voice.phase != .review)
+        .opacity(voice.listening || voice.phase == .review ? 1 : 0.4)
+      }.buttonStyle(.plain).padding(4)
+        .glassEffect(.regular.tint(Color.ocean.opacity(0.07)), in: .capsule)
+        .glassEffectID("recorder", in: recorder)
     }
-    .labelStyle(.iconOnly).controlSize(.large)
+    .animation(reduce ? nil : .snappy, value: voice.listening)
     .onReceive(
       NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
         .receive(on: RunLoop.main)
@@ -265,12 +320,13 @@ struct VoiceWaveform: View {
   @Environment(\.colorScheme) private var scheme
 
   var body: some View {
-    let moving = voice.listening && !reduce
-    TimelineView(.animation(minimumInterval: 1 / 60, paused: !moving)) { clock in
-      let now = clock.date.timeIntervalSinceReferenceDate
-      let phase = moving ? now.truncatingRemainder(dividingBy: 20 * .pi) : 0
+    let listening = voice.listening
+    let frozen = voice.frozenTime
+    TimelineView(.animation(minimumInterval: reduce ? 0.2 : 1 / 60, paused: !listening)) { clock in
+      let now = frozen ?? clock.date.timeIntervalSinceReferenceDate
+      let phase = reduce ? 0 : now.truncatingRemainder(dividingBy: 20 * .pi)
       let levels = (0..<32).map { i in
-        moving ? voice.meter.level(at: now - 0.035 - Double(i) * 0.014) : 0
+        voice.meter.level(at: now - 0.035 - Double(i) * 0.014)
       }
       Canvas { context, size in
         let palette: [Color] = [
@@ -292,7 +348,7 @@ struct VoiceWaveform: View {
           let j = Int(delay)
           let energy = levels[j] + (levels[j + 1] - levels[j]) * (delay - Double(j))
           let ripple = 0.7 + 0.2 * sin(18 * u - 3 * phase) + 0.1 * sin(35 * u + 5 * phase)
-          let height = 5 + 2 * ripple + 28 * energy * ripple
+          let height = reduce ? 12 : 5 + 28 * energy * ripple
           glow.addLine(to: CGPoint(x: x, y: size.height - height * 0.72))
           for row in 0...Int(height / pitch) {
             let rise = Double(row) * pitch
@@ -307,6 +363,7 @@ struct VoiceWaveform: View {
           layer.opacity = scheme == .dark ? 0.76 : 0.4
           layer.fill(glow, with: spectrum)
         }
+        if reduce { context.opacity = 0.35 + 0.65 * levels[0] }
         context.fill(dots, with: spectrum)
       }
     }.allowsHitTesting(false).accessibilityHidden(true)

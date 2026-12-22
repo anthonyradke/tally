@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from . import bank, db, names
 from .api import Body, Con
+from .api_cards import FINISH_CODES, set_finish
 from .engine import KINDS, SHAPE_HINT, TYPES, Txn, month_of, validate
 from .inputs import bad, body, day, flag, ids, money, month, number, opt_id, opt_text, text, whole
 
@@ -218,7 +219,19 @@ async def card_glass(id: int, request: Request, con: Con):
     """Keep the underlying account color intact when switching the glass finish on or off."""
     enabled = flag((await body(request)).get("enabled"), "Liquid Glass")
     _get(con, "accounts", id)
-    db.set_setting(con, f"card_glass:{id}", str(enabled))
+    set_finish(con, id, "Liquid Glass" if enabled else "Brushed")
+    con.commit()
+    return Response(status_code=204)
+
+
+@router.put("/accounts/{id}/finish", status_code=204)
+def card_finish(id: int, b: Body, con: Con):
+    name = text(b.get("finish"), "Finish")
+    if name not in FINISH_CODES:
+        bad("Unknown card finish.")
+    con.execute("BEGIN IMMEDIATE")
+    _get(con, "accounts", id)
+    set_finish(con, id, name)
     con.commit()
     return Response(status_code=204)
 

@@ -63,6 +63,29 @@ def test_glass_preserves_card_color_and_resets_on_delete(client):
     assert client.get("/api/cards").json()[str(new)]["glass"] is False
 
 
+def test_finish_switches_keep_color_and_support_legacy_glass(client):
+    account = {"name": "Travel", "kind": "card", "color": "075344"}
+    aid = client.post("/api/accounts", json=account).json()["id"]
+    url = f"/api/accounts/{aid}/finish"
+
+    def face():
+        return client.get("/api/cards").json()[str(aid)]
+
+    assert face()["finish"] == "Brushed"
+    for name in ["Foil", "Liquid Glass", "Brushed", "Liquid Gold"]:
+        assert client.put(url, json={"finish": name}).status_code == 204
+        result = face()
+        assert result["finish"] == name and result["glass"] is (name == "Liquid Glass")
+        assert client.get("/api/bootstrap").json()["accounts"][0]["color"] == "075344"
+    for invalid in [False, None, ["Foil"], "Chrome"]:
+        assert client.put(url, json={"finish": invalid}).status_code == 422
+    assert face()["finish"] == "Liquid Gold"
+    assert client.put(f"/api/accounts/{aid}/glass", json={"enabled": True}).status_code == 204
+    assert face()["finish"] == "Liquid Glass"
+    assert client.delete(f"/api/accounts/{aid}").status_code == 204
+    assert client.put(url, json={"finish": "Foil"}).status_code == 404
+
+
 def test_card_art(client, world):
     aid = client.get("/api/bootstrap").json()["accounts"][0]["id"]
     jpg = b"\xff\xd8\xff\xe0" + b"0" * 100

@@ -50,6 +50,11 @@ private struct WalletData: Decodable, Sendable {
   }
 }
 
+// Record the source geometry without invalidating the deck on every scroll frame.
+@MainActor private final class WalletFrames {
+  var cards: [Int: CGRect] = [:]
+}
+
 struct Wallet: View {
   @Environment(Store.self) var store
   @Namespace private var zoom
@@ -61,8 +66,9 @@ struct Wallet: View {
   @AppStorage("walletSummary") private var summary = true
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.dynamicTypeSize) private var type
-  @State private var tilt = WalletTilt()
-  @Environment(\.scenePhase) var phase
+  @State private var selected: Int?
+  @State private var frames = WalletFrames()
+  @State private var origins: [Int: CGRect] = [:]
 
   private var deck: [Account] {
     store.ledger.accounts.filter { $0.active && ["card", "cash"].contains($0.kind) }
@@ -99,7 +105,7 @@ struct Wallet: View {
           Button("Wallet details unavailable. Retry") { Task { await wallet.load(store.client) } }
         } else if let card = nextDue, let due = wallet.data?.cards[String(card.id)]?.due {
           Button {
-            detail = card
+            open(card)
           } label: {
             HStack {
               Image(systemName: "calendar")
@@ -134,9 +140,10 @@ struct Wallet: View {
       .sheet(isPresented: $ordering) { WalletOrder(cards: deck).privacyCover() }
       .navigationDestination(item: $detail) { a in
         if reduced {
-          AccountDetail(account: a, wallet: wallet)
+          AccountDetail(initial: a, wallet: wallet, deck: deck, origins: origins, selected: $selected)
         } else {
-          AccountDetail(account: a, wallet: wallet).navigationTransition(.zoom(sourceID: a.id, in: zoom))
+          AccountDetail(initial: a, wallet: wallet, deck: deck, origins: origins, selected: $selected)
+            .navigationTransition(.zoom(sourceID: selected ?? a.id, in: zoom))
         }
       }
       .overlay {
@@ -146,9 +153,12 @@ struct Wallet: View {
       }
       .background { Contours().ignoresSafeArea() }
       .page("Accounts").overlay(alignment: .top) { SyncPill() }
-      .onChange(of: !reduced && phase == .active, initial: true) { _, on in tilt.enable(on) }
-      .onAppear { tilt.enable(!reduced && phase == .active) }
-      .onDisappear { tilt.enable(false) }
+  }
+
+  private func open(_ account: Account) {
+    origins = reduced ? [:] : frames.cards
+    selected = account.id
+    detail = account
   }
 
   private var stack: some View {
@@ -156,13 +166,21 @@ struct Wallet: View {
     let step: CGFloat = open ? 208 : type > .large ? 92 : 78
     return ZStack(alignment: .top) {
       ForEach(Array(deck.enumerated()), id: \.element.id) { i, a in
-        Button { detail = a } label: {
-          Card(account: a, tilt: tilt, compact: !open)
+        Button { self.open(a) } label: {
+          Card(account: a, compact: !open, inDeck: true)
+            .overlay {
+              if selected == a.id {
+                RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.78), lineWidth: 2)
+              }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 24))
         }
         .buttonStyle(.plain)
         .matchedTransitionSource(id: a.id, in: zoom)
         .accessibilityIdentifier("wallet-\(a.id)")
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+          frames.cards[a.id] = frame
+        }
         .offset(y: CGFloat(i) * step)
         .zIndex(Double(i))
       }
@@ -175,7 +193,7 @@ struct Wallet: View {
       Text(title).font(.headline).padding(.top, 24)
       ForEach(accounts) { a in
         NavigationLink {
-          AccountDetail(account: a, wallet: wallet)
+          AccountDetail(initial: a, wallet: wallet, deck: [], origins: [:], selected: .constant(a.id))
         } label: {
           HStack {
             Image(systemName: a.glyph).foregroundStyle(Color.ocean).frame(width: 36, height: 36)
@@ -204,10 +222,7 @@ private struct WalletOrder: View {
   @State var cards: [Account]
   var body: some View {
     NavigationStack {
-      List {
-        ForEach(cards) { a in Label(a.name, systemImage: a.glyph) }
-          .onMove { cards.move(fromOffsets: $0, toOffset: $1) }
-      }.environment(\.editMode, .constant(.active))
+      WalletSlots(cards: $cards)
         .navigationTitle("Reorder Wallet").navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -296,6 +311,7 @@ private struct BalanceHistory: View {
             Button("Current") { index = nil }.buttonStyle(.borderless)
           }
           Text(current.month.day.label("MMM yyyy")).font(.subheadline).foregroundStyle(.secondary)
+            .accessibilityIdentifier("wallet-month-\(account?.id ?? 0)")
         }
         Amount(value: credit ? -values[i] : values[i], size: 38)
         if let note = source(current) {
@@ -310,6 +326,7 @@ private struct BalanceHistory: View {
               [m.month.day.label("MMMM yyyy"), source(m)].compactMap { $0 }.joined(separator: ", ")
             }
           ).frame(height: account == nil ? 85 : 120)
+            .accessibilityIdentifier("wallet-plot-\(account?.id ?? 0)")
         }
         if rows.count < store.ledger.past.count {
           Text("Earlier months need valuations to show a trend.").font(.caption).foregroundStyle(.secondary)
@@ -367,7 +384,10 @@ private struct Contours: View {
     motion.startDeviceMotionUpdates(to: .main) { [weak self] sample, _ in
       guard let g = sample?.gravity else { return }
       let p = CGPoint(x: g.x, y: g.y + 0.6)
-      Task { @MainActor in self?.point = p }
+      Task { @MainActor in
+        guard let self, self.motion.isDeviceMotionActive else { return }
+        self.point = p
+      }
     }
   }
 }
@@ -414,28 +434,36 @@ struct GlassFinish: View {
 
 struct Card: View {
   @Environment(Store.self) var store
-  @Environment(\.accessibilityReduceMotion) var reduce
   let account: Account
-  var tilt: WalletTilt?
   var compact = false
+  var inDeck = false
+  var focused = false
+  var canFlip = false
   var body: some View {
     let face = store.cache.faces[String(account.id)]
     let value = store.ledger.current?.balances[String(account.id)]
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
     let savings = face?.subtype == "savings" || account.savings
-    let gold = account.kind == "loan" || account.kind == "investment"
-    let tone = gold ? 0x8D663E : savings ? 0x075344 : account.kind == "card" ? 0x173C85 : 0x333A45
-    let base = Color(rgb: account.color.flatMap { Int($0, radix: 16) } ?? tone)
-    let sheen = tilt?.point ?? .zero
+    let finish: WalletFinish = face?.art == nil ? WalletFinish(face) : .brushed
+    let base = finish.tint(for: account, face: face)
     ZStack {
-      if face?.glass == true && face?.art == nil {
-        GlassFinish(tilt: reduce ? .zero : sheen)
-      } else {
+      switch finish {
+      case .foil, .glass:
+        if focused {
+          WalletLight(finish: finish)
+        } else if finish == .foil {
+          FoilFinish(tilt: .zero)
+        } else {
+          GlassFinish(tilt: .zero)
+        }
+      case .gold:
+        GoldFinish(focused: focused)
+      case .brushed:
         LinearGradient(
           colors: [base, base.mix(with: .black, by: 0.48), base],
           startPoint: .topLeading, endPoint: .bottomTrailing
         )
-        .brushed(0.86, tilt: reduce ? .zero : sheen)
+        .brushed(0.86)
       }
       if let art = face?.art {
         GeometryReader { g in
@@ -471,7 +499,11 @@ struct Card: View {
           Text(face?.mask.map { "••••  " + $0 } ?? (face?.subtype ?? account.kind).capitalized)
             .font(.subheadline.monospacedDigit().weight(.medium))
           Spacer()
-          if tilt != nil { Image(systemName: "chevron.right").font(.caption.bold()) }
+          if inDeck { Image(systemName: "chevron.right").font(.caption.bold()) }
+          if canFlip {
+            Label("Statement", systemImage: "arrow.triangle.2.circlepath")
+              .font(.caption.bold()).padding(8).background(.black.opacity(0.4), in: Capsule())
+          }
         }.opacity(0.87)
       }.padding(18).foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 1, y: 1)
     }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(height: compact ? 150 : 192).clipShape(shape)
@@ -800,22 +832,229 @@ private struct WalletAudit: View {
   }
 }
 
+private struct WalletHero: View {
+  @Environment(Store.self) private var store
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  let account: Account
+  let terms: CardTerms?
+  let focused: Bool
+  @State private var reversed = false
+
+  var body: some View {
+    if let terms {
+      Button {
+        withAnimation(reduced ? nil : .easeInOut(duration: 0.46)) { reversed.toggle() }
+      } label: {
+        ZStack {
+          Card(account: account, focused: focused && !reversed, canFlip: true)
+            .modifier(WalletFlipSide(angle: reversed ? 180 : 0))
+            .accessibilityHidden(reversed)
+          statement(terms)
+            .modifier(WalletFlipSide(angle: reversed ? 0 : -180))
+            .accessibilityHidden(!reversed)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 24))
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(reversed ? "Show the card front" : "Show the manual statement")
+      .accessibilityIdentifier("wallet-flip-\(account.id)")
+      .onChange(of: focused) { _, active in if !active { reversed = false } }
+      .onChange(of: store.cache.faces[String(account.id)]?.finish) { _, _ in reversed = false }
+      .sensoryFeedback(.selection, trigger: reversed)
+    } else {
+      Card(account: account, focused: focused)
+    }
+  }
+
+  private func statement(_ terms: CardTerms) -> some View {
+    let overdue = terms.due.map { $0 < store.ledger.today } ?? false
+    let shape = RoundedRectangle(cornerRadius: 24)
+    return ZStack {
+      LinearGradient(colors: [Color(rgb: 0x1F465F), Color(rgb: 0x352656)],
+                     startPoint: .topLeading, endPoint: .bottomTrailing)
+      WalletEngraving().opacity(0.75)
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Manual statement").font(.subheadline.bold())
+          Spacer()
+          Image(systemName: "arrow.triangle.2.circlepath").accessibilityHidden(true)
+        }
+        if let amount = terms.statement_cents {
+          Text(terms.paid ? "Paid" : amount == 0 ? "No payment due" : "\(money(amount)) remaining")
+            .font(.title2.bold().monospacedDigit())
+          if let due = terms.due_date {
+            Text("\(overdue ? "Past due" : "Due date") · \(due.day.label("MMM d, yyyy"))")
+          } else if !terms.paid && amount > 0 {
+            Text("Due date unknown")
+          }
+        } else {
+          Text("No statement recorded").font(.headline)
+          Text("Add one in Card details below.").font(.footnote)
+        }
+      }
+      .lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.white)
+      .padding(16).background(Color(rgb: 0x12182B), in: RoundedRectangle(cornerRadius: 15))
+      .padding(.horizontal, 22)
+    }
+    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    .frame(height: 192).clipShape(shape).overlay(shape.strokeBorder(.white.opacity(0.5)))
+  }
+}
+
+private struct WalletPages: View {
+  @Environment(Store.self) var store
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  let cards: [Account]
+  let origins: [Int: CGRect]
+  let data: WalletData?
+  @Binding var selected: Int?
+  @Binding var month: String?
+  @State private var position: CGFloat?
+  @State private var unfolded = false
+
+  private var current: Int { cards.firstIndex { $0.id == selected } ?? 0 }
+  private var index: Binding<Int?> {
+    let months = store.ledger.past.map(\.month)
+    return Binding(
+      get: { month.flatMap { months.firstIndex(of: $0) } },
+      set: { newValue in
+        month = newValue.flatMap { months.indices.contains($0) ? months[$0] : nil }
+      })
+  }
+
+  var body: some View {
+    VStack(spacing: 8) {
+      if cards.count > 1 { tabs }
+      ScrollView(.horizontal) {
+        LazyHStack(spacing: 0) {
+          ForEach(cards) { account in
+            WalletHero(account: account, terms: data?.cards[String(account.id)],
+                       focused: account.id == selected)
+              .padding(.horizontal, 10)
+              .containerRelativeFrame(.horizontal)
+              .accessibilityHidden(account.id != selected)
+          }
+        }.scrollTargetLayout()
+      }
+      .frame(height: 216)
+      .scrollIndicators(.hidden)
+      .scrollTargetBehavior(.paging)
+      .scrollPosition(id: Binding<Int?>(
+        get: { selected },
+        set: { id in if let id { selected = id } }
+      ), anchor: .center)
+      .onScrollGeometryChange(for: CGFloat.self) { geometry in
+        (geometry.contentOffset.x + geometry.contentInsets.leading) / max(1, geometry.containerSize.width)
+      } action: { _, page in
+        position = page
+      }
+      histories
+    }
+  }
+
+  // Only the hero pages horizontally. The history follows its exact displacement
+  // while keeping horizontal chart scrubbing independent of account navigation.
+  private var histories: some View {
+    let page = reduced ? CGFloat(current) : position ?? CGFloat(current)
+    return ZStack(alignment: .top) {
+      ForEach(Array(cards.enumerated()), id: \.element.id) { i, account in
+        let distance = CGFloat(i) - page
+        if abs(distance) < 1.01 || i == current {
+          BalanceHistory(account: account, data: data, index: index)
+            .padding(.horizontal, 10)
+            .visualEffect { content, proxy in
+              content.offset(x: distance * proxy.size.width)
+            }
+            .allowsHitTesting(i == current)
+            .accessibilityHidden(i != current)
+        }
+      }
+    }.clipped()
+  }
+
+  private var tabs: some View {
+    ScrollViewReader { proxy in
+      ScrollView(.horizontal) {
+        HStack(spacing: 7) {
+          ForEach(cards) { account in
+            let face = store.cache.faces[String(account.id)]
+            let tone = WalletFinish(face).tint(for: account, face: face)
+            let active = selected == account.id
+            let source = reduced || unfolded ? nil : origins[account.id]
+            Button {
+              withAnimation(reduced ? nil : .snappy) { selected = account.id }
+            } label: {
+              HStack(spacing: 6) {
+                Image(systemName: active ? "checkmark.circle.fill" : account.glyph)
+                Text(account.name).font(.subheadline.bold()).lineLimit(1)
+              }
+              .foregroundStyle(.white).padding(.horizontal, 13).frame(minHeight: 44)
+              .background(tone.mix(with: .black, by: 0.28), in: RoundedRectangle(cornerRadius: 15))
+              .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(
+                .white.opacity(active ? 0.76 : 0.15), lineWidth: active ? 2 : 1))
+              .opacity(active ? 1 : 0.8)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(account.name).accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityIdentifier("wallet-tab-\(account.id)")
+            .visualEffect { view, proxy in
+              let tab = proxy.frame(in: .global)
+              let start = source ?? tab
+              return view
+                .scaleEffect(x: start.width / max(1, tab.width), y: start.height / max(1, tab.height))
+                .offset(x: start.midX - tab.midX, y: start.midY - tab.midY)
+            }
+            .opacity(source == nil ? 1 : 0)
+            .id(account.id)
+          }
+        }.padding(.horizontal, 10)
+      }
+      .scrollIndicators(.hidden).scrollClipDisabled()
+      .onChange(of: selected, initial: true) { _, id in
+        guard let id else { return }
+        withAnimation(!unfolded || reduced ? nil : .snappy) { proxy.scrollTo(id, anchor: .center) }
+      }
+      .onAppear {
+        withAnimation(reduced ? nil : .spring(duration: 0.48, bounce: 0.1)) { unfolded = true }
+      }
+      .sensoryFeedback(.selection, trigger: selected)
+    }
+  }
+}
+
 private struct AccountDetail: View {
   @Environment(Store.self) var store
-  let account: Account
+  let initial: Account
   let wallet: WalletState
+  let deck: [Account]
+  let origins: [Int: CGRect]
+  @Binding var selected: Int?
+  private var account: Account { deck.first { $0.id == selected } ?? initial }
+  @State private var month: String?
   @State private var index: Int?
   @State private var item: PhotosPickerItem?
   @State private var entries: [Entry]?
+  @State private var loadedID: Int?
+  @State private var retry = 0
   @State private var partial = false
   @State private var editing = false
   private var key: String { String(account.id) }
 
   var body: some View {
+    let account = self.account
     let pending = store.pending.filter { $0.account_id == account.id }
-    let rows = entries ?? store.posted.filter { $0.from_id == account.id || $0.to_id == account.id }
+    let cached = loadedID == account.id ? entries : nil
+    let rows = cached ?? store.posted.filter { $0.from_id == account.id || $0.to_id == account.id }
     List {
-      Card(account: account).padding(.vertical, 12).cleanRow().listRowSeparator(.hidden)
+      if deck.isEmpty {
+        WalletHero(account: account, terms: wallet.data?.cards[key], focused: true)
+          .padding(.vertical, 12).cleanRow().listRowSeparator(.hidden)
+      } else {
+        WalletPages(cards: deck, origins: origins, data: wallet.data, selected: $selected, month: $month)
+          .padding(.vertical, 10).listRowBackground(Color.clear)
+          .listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
+          .listRowSeparator(.hidden)
+      }
       if let data = wallet.data {
         if let terms = data.cards[key] { credit(terms, bank: data.banks?[key]) }
         if let observed = data.valuations[key] { valuations(observed, opened: data.opened[key]) }
@@ -833,8 +1072,10 @@ private struct AccountDetail: View {
       } else if wallet.failed {
         Button("Wallet details unavailable. Retry") { Task { await wallet.load(store.client) } }
       } else { ProgressView() }
-      BalanceHistory(account: account, data: wallet.data, index: $index)
-        .padding(.vertical, 8).cleanRow().listRowSeparator(.hidden)
+      if deck.isEmpty {
+        BalanceHistory(account: account, data: wallet.data, index: $index)
+          .padding(.vertical, 8).cleanRow().listRowSeparator(.hidden)
+      }
       if !pending.isEmpty {
         Section("Pending") {
           if store.reviewError != nil {
@@ -843,16 +1084,27 @@ private struct AccountDetail: View {
           ForEach(pending) { row in Pending(row: row, account: account) }
         }
       }
-      DisclosureGroup("Customize card") { appearance }
+      DisclosureGroup("Customize card") { appearance }.id(account.id)
       Section("Transactions") {
-        if partial {
-          Button("Showing saved entries only. Retry") { Task { await loadEntries() } }
+        if loadedID == account.id && partial {
+          Button("Showing saved entries only. Retry") { retry += 1 }
         }
         ForEach(rows) { e in EntryLink(entry: e, account: account).cleanRow() }
       }
-    }.listStyle(.plain).screen().navigationTitle(account.name).navigationBarTitleDisplayMode(.inline)
-      .task(id: store.revision) {
-        await wallet.load(store.client)
+    }.coordinateSpace(name: "walletViewport")
+      .listStyle(.plain).screen().navigationTitle(account.name).navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        if let face = store.cache.faces[key], face.art == nil, face.glass != nil {
+          ToolbarItem(placement: .topBarTrailing) {
+            Menu("Card finish", systemImage: "paintpalette") {
+              finishPicker(face, id: key).pickerStyle(.inline)
+            }
+            .accessibilityValue(WalletFinish(face).rawValue)
+          }
+        }
+      }
+      .task(id: store.revision) { await wallet.load(store.client) }
+      .task(id: [account.id, store.revision, retry]) {
         await loadEntries()
       }
       .onChange(of: store.entries) { _, _ in
@@ -863,9 +1115,11 @@ private struct AccountDetail: View {
   }
 
   private func loadEntries() async {
+    let id = account.id
     let page = try? await store.client.get("transactions", Page.self,
-      query: ["account": key, "end": store.ledger.today, "limit": "100000"])
-    guard !Task.isCancelled else { return }
+      query: ["account": String(id), "end": store.ledger.today, "limit": "100000"])
+    guard !Task.isCancelled, id == account.id else { return }
+    loadedID = id
     entries = page?.items
     partial = page == nil || page?.total != page?.items.count
   }
@@ -925,29 +1179,41 @@ private struct AccountDetail: View {
     }
   }
 
+  private func finishPicker(_ face: CardFace, id: String) -> some View {
+    let current = WalletFinish(face)
+    return Picker("Finish", selection: Binding(
+      get: { current },
+      set: { finish in
+        guard current != finish else { return }
+        store.commit("Card finish updated") { forward in
+          let value = forward ? finish : current
+          store.cache.faces[id]?.finish = face.finish == nil ? nil : value.rawValue
+          store.cache.faces[id]?.glass = value == .glass
+        } save: {
+          try await saveFinish(finish, for: id, legacy: face.finish == nil)
+        } reverse: {
+          try await saveFinish(current, for: id, legacy: face.finish == nil)
+        }
+      })) {
+      ForEach(WalletFinish.allCases, id: \.self) { finish in
+        Text(finish.rawValue).tag(finish)
+          .disabled(face.finish == nil && (finish == .foil || finish == .gold))
+      }
+    }
+  }
+
   private var appearance: some View {
     let face = store.cache.faces[key]
+    let id = key
     return Group {
-      if let glass = face?.glass, face?.art == nil {
-        Toggle("Liquid Glass", isOn: Binding(
-          get: { glass },
-          set: { enabled in
-            store.commit("Card finish updated") { forward in
-              store.cache.faces[String(account.id)]?.glass = forward ? enabled : glass
-            } save: {
-              try await store.client.write("accounts/\(account.id)/glass", "PUT", ["enabled": enabled])
-            } reverse: {
-              try await store.client.write("accounts/\(account.id)/glass", "PUT", ["enabled": glass])
-            }
-          }))
-      }
+      if let face, face.art == nil, face.glass != nil { finishPicker(face, id: id) }
       PhotosPicker(selection: $item, matching: .images) {
         Label("Card Picture", systemImage: "photo")
       }
       if face?.art != nil {
         Button("Remove Picture", role: .destructive) {
           store.attempt {
-            try await store.client.write("accounts/\(account.id)/art", "DELETE")
+            try await store.client.write("accounts/\(id)/art", "DELETE")
             await store.refresh()
           }
         }
@@ -960,9 +1226,17 @@ private struct AccountDetail: View {
           let image = UIImage(data: data),
           let jpeg = image.jpegData(compressionQuality: 0.84)
         else { throw Failure("Choose a photo that can be opened.") }
-        try await store.client.upload("accounts/\(account.id)/art", jpeg: jpeg)
+        try await store.client.upload("accounts/\(id)/art", jpeg: jpeg)
         await store.refresh()
       }
+    }
+  }
+
+  private func saveFinish(_ finish: WalletFinish, for id: String, legacy: Bool) async throws {
+    if legacy {
+      try await store.client.write("accounts/\(id)/glass", "PUT", ["enabled": finish == .glass])
+    } else {
+      try await store.client.write("accounts/\(id)/finish", "PUT", ["finish": finish.rawValue])
     }
   }
 }

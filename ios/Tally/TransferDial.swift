@@ -7,6 +7,9 @@ struct TransferDial: View {
   let optional: Bool
   let shake: Int
   let dismissKeyboard: () -> Void
+  let canSwap: Bool
+  let swapAccounts: () -> Void
+  @State private var flips = 0
 
   @Environment(\.accessibilityReduceMotion) private var reduce
   @State private var drag = DialDrag()
@@ -16,14 +19,16 @@ struct TransferDial: View {
   var body: some View {
     let preview = scrubbing ? drag.preview(for: digits) : nil
     let amount = preview ?? digits.cents
-    let animateArrow = !reduce && to != 0
     VStack(spacing: -16) {
-      AccountPicker(title: "From", id: $from, transferTint: .ocean)
+      AccountPicker(title: "From", id: $from, transferTint: flips.isMultiple(of: 2) ? .ocean : .gain)
+        .padding(.trailing, 43)
         .padding(.horizontal, 9).padding(.bottom, 16)
         .background(Color.elevated, in: RoundedRectangle(cornerRadius: 20))
         .padding(.horizontal, 7)
       VStack(spacing: 0) {
-        AccountPicker(title: "To", id: $to, optional: optional, transferTint: .gain, excluding: from)
+        AccountPicker(title: "To", id: $to, optional: optional,
+          transferTint: flips.isMultiple(of: 2) ? .gain : .ocean, excluding: from)
+          .padding(.trailing, 43)
           .padding(.horizontal, 16)
         Text(preview.map { DecimalPad(cents: $0).display } ?? digits.display)
           .font(.system(size: min(amountSize, 64), weight: .semibold, design: .rounded))
@@ -60,19 +65,20 @@ struct TransferDial: View {
           .shadow(color: .black.opacity(0.12), radius: 6, y: -2)
       }
       .overlay(RoundedRectangle(cornerRadius: 23).strokeBorder(Color.hairline))
-      .overlay(alignment: .topLeading) {
-        Image(systemName: "arrow.down")
-          .font(.caption2.bold()).foregroundStyle(to == 0 ? Color.muted : Color.gain)
-          .frame(width: 18, height: 18).background(Color.surface, in: Circle())
-          .keyframeAnimator(initialValue: CGFloat.zero, trigger: [from, to, digits.cents]) { arrow, y in
-            arrow.offset(y: animateArrow ? y : 0)
-          } keyframes: { _ in
-            MoveKeyframe(-5)
-            CubicKeyframe(4, duration: 0.17)
-            CubicKeyframe(0, duration: 0.16)
-          }
-          .offset(x: 21, y: -9).allowsHitTesting(false).accessibilityHidden(true)
-      }
+    }.overlay(alignment: .topTrailing) {
+      Button {
+        withAnimation(reduce ? nil : .spring(duration: 0.42, bounce: 0.19)) {
+          swapAccounts()
+          flips += 1
+        }
+      } label: {
+        Image(systemName: canSwap ? "arrow.up.arrow.down" : "arrow.down")
+          .rotationEffect(.degrees(reduce ? 0 : Double(flips) * 180))
+          .font(.subheadline.bold()).frame(width: 44, height: 44)
+          .background(.thinMaterial, in: Circle())
+      }.buttonStyle(.plain).disabled(!canSwap).opacity(canSwap ? 1 : 0.38)
+        .accessibilityLabel("Swap accounts").padding(.trailing, 10).padding(.top, 26)
+        .sensoryFeedback(.selection, trigger: flips)
     }
   }
 

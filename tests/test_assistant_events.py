@@ -63,6 +63,48 @@ def test_text_after_a_tool_starts_a_new_stretch():
     assert [e["id"] for e in w.since(0) if e["kind"] == "text"] == ["text0", "text1"]
 
 
+def test_timeline_keeps_only_counts_and_dates_from_results():
+    job = assistant.Job("c")
+    assistant.feed(job, {"type": "assistant", "message": {"content": [{
+        "type": "tool_use", "id": "search", "name": "mcp__tally__search_entries",
+        "input": {"start": "2026-02-01", "end": "2026-02-28", "prompt": "private"}}]}})
+    seen = job.work.seq
+    result = {"total": 73, "shown": 1, "entries": [{"what": "private", "date": "2026-02-23"}]}
+    assistant.feed(job, {"type": "user", "message": {"content": [{
+        "type": "tool_result", "tool_use_id": "search", "content": [{"type": "text", "text": json.dumps(result)}]}]}})
+    [event] = job.work.since(seen)
+    [stored] = job.work.record()["tools"]
+    for row in (event, stored):
+        assert row["status"] == "done" and row["result_count"] == 73
+        assert (row["start_date"], row["end_date"]) == ("2026-02-01", "2026-02-28")
+        assert "private" not in json.dumps(row)
+
+
+def test_timeline_scopes_and_missing_metadata():
+    def step(name, result, error=False):
+        work = Work()
+        work.tool("t", name)
+        work.tool_done("t", error=error, result=result)
+        return work.record()["tools"][0]
+
+    feb = step("month_summary", {"month": "2024-02", "by_category": [{}, {}]})
+    assert (feb["start_date"], feb["end_date"], feb["result_count"]) == ("2024-02-01", "2024-02-29", 2)
+    assert step("month_summary", {"month": "2026-11", "through": "2026-11-07"})["end_date"] == "2026-11-07"
+    assert step("list_categories", {"categories": []})["result_count"] == 0
+    assert step("list_accounts", {"accounts": [{}], "as_of": "2026-11-05"})["start_date"] == "2026-11-05"
+    rows = [{"date": "2026-11-02"}, {"date": "2026-10-30"}]
+    for name in ("get_entries", "propose_change"):
+        item = step(name, {"entries": rows, "count": 2})
+        assert (item["start_date"], item["end_date"], item["result_count"]) == ("2026-10-30", "2026-11-02", 2)
+    for name in ("merchant_history", "checkin_list"):
+        page = step(name, {"count": 80, "rows": rows, "latest": rows})
+        assert page["result_count"] == 80 and "start_date" not in page
+    for bad in (-1, True, "secret", 2**70):
+        assert "result_count" not in step("search_entries", {"total": bad})
+    assert "start_date" not in step("list_accounts", {"as_of": "2026-01-01 private"})
+    assert "result_count" not in step("get_entries", {"entries": rows}, error=True)
+
+
 def test_finish_stops_running_tools_and_fixes_the_length():
     w = Work()
     w.tool("t", "month_summary", {"month": "2026-10"})

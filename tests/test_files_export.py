@@ -32,6 +32,40 @@ def test_upload_limit(client, entry):
     assert r.status_code == 413 and "12 MB" in r.json()["detail"]["errors"][0]
 
 
+def test_gallery_is_private_metadata_for_attached_entries_only(client, world, entry):
+    def add(day):
+        row = client.post("/api/transactions", json=txn(world, date=day, note="Private")).json()
+        name = upload(client, row["id"]).json()["receipt"]
+        return {"id": row["id"], "date": day, "what": row["what"], "receipt": name}
+
+    old = add("2026-08-01")
+    recent = add("2026-09-01")
+    same_day = add("2026-09-01")
+    gallery = client.get("/api/receipts")
+    assert gallery.headers["Cache-Control"] == "private, no-store"
+    assert gallery.json() == [same_day, recent, old]
+    client.delete(f"/api/transactions/{recent['id']}")
+    client.delete(f"/api/transactions/{old['id']}/receipt")
+    assert client.get("/api/receipts").json() == [same_day]
+
+
+def test_receipt_write_checks_confirmed_transaction_under_lock(client, entry):
+    path = f"/api/transactions/{entry['id']}"
+    url = path + "/receipt"
+    original = {"expected_revision": entry["revision"]}
+    pdf = {"file": ("pages.pdf", SAMPLES["application/pdf"], "application/pdf")}
+    name = client.post(url, params=original, files=pdf).json()["receipt"]
+    current = {"expected_revision": client.get(path).json()["revision"]}
+    assert client.post(url, params=original, files=pdf).status_code == 409
+    assert client.delete(url, params=original).status_code == 409
+    assert client.get(path).json()["receipt"] == name
+    assert client.get("/api/receipts/" + name).content == SAMPLES["application/pdf"]
+    assert client.delete(url, params=current).status_code == 204
+    assert client.post(url, params=current, files=pdf).status_code == 409
+    client.delete(path)
+    assert client.delete(url, params=original).status_code == 404
+
+
 @pytest.mark.parametrize("ctype", ["text/plain", "image/gif", "application/octet-stream", "text/html", ""])
 def test_wrong_types_are_refused(client, entry, ctype):
     assert upload(client, entry["id"], ctype=ctype).status_code == 422

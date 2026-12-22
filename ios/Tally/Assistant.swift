@@ -58,11 +58,42 @@ struct Proposal: Decodable, Identifiable {
   var count, proposed_count, skipped: Int?
   var row_ids, skipped_ids: [Int]?
   var proposed: Int { proposed_count ?? count ?? entries?.count ?? 0 }
-  func isSkipped(_ index: Int, _ row: Citation) -> Bool {
-    let bankID = row_ids.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-    guard let id = row.row_id ?? bankID ?? row.id else { return false }
-    return skipped_ids?.contains(id) == true
+  // Bank row identifiers and ledger entry identifiers belong to different namespaces.
+  // A skipped total alone doesn't identify which rows changed.
+  var receipt: AskReceipt {
+    let rows = entries ?? []
+    let skippedIDs = Set(skipped_ids ?? [])
+    let bankIDs: [Int?] = rows.enumerated().map { i, row in
+      row.row_id ?? row_ids.flatMap { $0.count == rows.count ? $0[i] : nil }
+    }
+    let skippedRows = rows.indices.filter { bankIDs[$0].map(skippedIDs.contains) == true }
+    let expected = skipped ?? skippedIDs.count
+    guard state == "applied", proposed == rows.count, let count,
+      expected == skippedIDs.count, expected == skippedRows.count, rows.count - expected == count,
+      expected == 0 || Set(bankIDs.compactMap { $0 }).count == rows.count
+    else { return AskReceipt(unverified: Array(rows.indices)) }
+    let skippedSet = Set(skippedRows)
+    return AskReceipt(changed: rows.indices.filter { !skippedSet.contains($0) }, skipped: skippedRows)
   }
+
+  func untouched(in attached: [Citation]) -> [Citation] {
+    guard state == "applied", let entries, entries.count == proposed else { return [] }
+    let ledgerRows: ArraySlice<Citation>
+    switch kind {
+    case "names": ledgerRows = entries[...]
+    case "answer": ledgerRows = entries.dropFirst()
+    case "add", "accept": ledgerRows = []
+    default: return []
+    }
+    let ids = Set(ledgerRows.compactMap(\.id))
+    guard ids.count == ledgerRows.count else { return [] }
+    return attached.filter { row in row.id.map { !ids.contains($0) } == true }
+  }
+}
+struct AskReceipt {
+  var changed: [Int] = []
+  var skipped: [Int] = []
+  var unverified: [Int] = []
 }
 struct ProposalResult: Decodable {
   let proposal: Proposal
@@ -70,6 +101,8 @@ struct ProposalResult: Decodable {
 }
 struct Step: Decodable {
   var id, kind, name, label, status: String?
+  var start_ms, end_ms, result_count: Int?
+  var start_date, end_date: String?
   var isThinking: Bool { kind == "thinking" || name == "thinking" }
   var symbol: String {
     switch status {

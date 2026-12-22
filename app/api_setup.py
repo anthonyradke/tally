@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from . import bank, db, plaid, service, untrusted_text
 from .api import Con
 from .api_bank import Bank, _settle
+from .api_cards import FINISH_CODES, set_finish
 from .engine import month_of
 from .inputs import bad, body, flag, opt_text, text, whole
 
@@ -99,7 +100,7 @@ def _finish_locked(b, con, raw: dict) -> dict:
 
 
 FINISHES = {"Titanium": "495566", "Emerald": "075344", "Cobalt": "173C85",
-            "Champagne": "8D663E", "Obsidian": "212229", "Liquid Glass": None}
+            "Champagne": "8D663E", "Obsidian": "212229", "Liquid Glass": None, "Foil": None, "Liquid Gold": None}
 
 
 def _finish_name(value):
@@ -199,8 +200,8 @@ def _finish(b, con, raw: dict) -> dict:
         finish = _finish_name(raw.get("finish"))
         tid = db.next_id(con, "accounts")
         con.execute("INSERT INTO accounts(id,name,kind,color) VALUES(?,?,'cash',?)", (tid, name, FINISHES.get(finish)))
-        if finish == "Liquid Glass":
-            db.set_setting(con, f"card_glass:{tid}", "1")
+        if finish in FINISH_CODES:
+            set_finish(con, tid, finish)
         receipt = {"accounts": [{"id": tid, "name": name, "kind": "cash"}], "start": start.isoformat(),
                    "added": 0, "waiting": 0}
         db.set_setting(con, "internal:bank_setup_receipt", json.dumps(receipt))
@@ -211,8 +212,8 @@ def _finish(b, con, raw: dict) -> dict:
         tid = db.next_id(con, "accounts")
         con.execute("INSERT INTO accounts(id,name,kind,bank,start_balance,sort,color) VALUES(?,?,?,?,0,?,?)",
                     (tid, name, KIND[a["type"]], _brand(a["institution"]), i, FINISHES.get(finish)))
-        if finish == "Liquid Glass":
-            db.set_setting(con, f"card_glass:{tid}", "1")
+        if finish in FINISH_CODES:
+            set_finish(con, tid, finish)
         # All history: no start on the inbox, since the bank keeps sending older rows for a few minutes after
         # connecting, and the ledger's start month follows them back (api_bank._settle).
         b.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=0, anchor=1 WHERE id=?",

@@ -70,6 +70,7 @@ struct Insights: View {
     let total = flow == 0 ? history[index].spent : history[index].money_in
     let gross = parts.reduce(0) { $0 + $1.gross }
     let active = parts.first { $0.id == categoryID }
+    let days = InsightDay.days(series.days, in: ledger)
     VStack(alignment: .leading, spacing: 10) {
       StepperTitle(
         title: month.day.label("MMMM yyyy"), back: index > 0, next: index + 1 < history.count,
@@ -78,6 +79,14 @@ struct Insights: View {
         if history.indices.contains(index + n) { monthKey = history[index + n].month }
       }
       if current { Text("Through " + ledger.today.day.label("MMM d")).font(.subheadline).foregroundStyle(Color.muted) }
+      if ledger.daily != nil && !days.isEmpty {
+        let layout = textSize >= .xxLarge ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(alignment: .top))
+        layout {
+          ForEach([0, 1], id: \.self) { kind in
+            InsightStat(days: days, flow: kind, detailed: ledger.daily_refunds != nil)
+          }
+        }.id(month)
+      }
       if style == 0 {
         if ledger.daily != nil {
           Mix(parts: parts, total: gross, flow: flow, selected: $categoryID)
@@ -88,13 +97,10 @@ struct Insights: View {
         trends(history, index)
       }
       Divider()
-      LabeledContent(flow == 0 ? "Net spending" : "Net income") {
-        Amount(value: total, size: 22)
-      }.font(.headline)
-      if gross > total && ledger.daily != nil {
-        Text(money(gross) + (flow == 0 ? " purchases − " : " deposits − ") + money(gross - total)
-          + (flow == 0 ? " refunds" : " reversals"))
-          .font(.footnote.monospacedDigit())
+      if ledger.daily == nil || days.isEmpty {
+        LabeledContent(flow == 0 ? "Net spending" : "Net income") {
+          Amount(value: total, size: 22)
+        }.font(.headline)
       }
       if ledger.daily != nil {
         let average = Int((Double(total) / Double(max(1, series.days.count))).rounded())
@@ -121,7 +127,32 @@ struct Insights: View {
           }
         }
       }.font(.subheadline.bold()).frame(minHeight: 44)
+      if let active, style == 0 {
+        InsightQuestions(range: series.range, flow: flow, category: active.category.name)
+      } else if style == 1 {
+        InsightQuestions(range: series.range, flow: flow)
+      }
     }.surface(16)
+    if ledger.daily != nil, let last = days.last {
+      let window = InsightDay.window(ending: last.date, in: ledger)
+      InsightPulse(month: days, window: window, flow: flow)
+        .id(month + ledger.start + last.id + String(flow))
+    }
+    VStack(alignment: .leading, spacing: 0) {
+      if ledger.daily != nil {
+        NavigationLink {
+          InsightYear(month: month)
+        } label: {
+          explore("Spending by day · " + month.day.label("yyyy"), "circle.grid.3x3.fill")
+        }
+        Divider()
+      }
+      NavigationLink {
+        InsightTransfers(month: month)
+      } label: {
+        explore("Transfer paths · " + month.day.label("MMM"), "arrow.left.arrow.right")
+      }
+    }.buttonStyle(.plain).surface(14)
     if flow == 1 { ReviewStatus(range: series.range, incomeOnly: true) }
     if current, flow == 0, let highlights {
       HighlightRows(highlights: highlights, today: ledger.today)
@@ -134,6 +165,15 @@ struct Insights: View {
         Divider()
       }
     }
+  }
+
+  private func explore(_ title: String, _ icon: String) -> some View {
+    HStack {
+      Image(systemName: icon).foregroundStyle(Color.ocean).frame(width: 24)
+      Text(title).font(.subheadline.bold())
+      Spacer()
+      Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
+    }.frame(minHeight: 48).contentShape(Rectangle())
   }
 
   @ViewBuilder private func trends(_ history: [Month], _ index: Int) -> some View {
@@ -371,6 +411,7 @@ struct CategoryDetail: View {
             }))
           if selected != nil {
             Button("Show full range") { focus = nil }.buttonStyle(.borderless).frame(minHeight: 44)
+            InsightQuestions(range: dates, flow: category.flow, category: category.name)
           } else if let month {
             Button("Return to " + month.day.label("MMMM yyyy")) { focus = month }
               .buttonStyle(.borderless).frame(minHeight: 44)
@@ -409,6 +450,7 @@ struct ReportDetail: View {
           }
         }
         if flow == 1 && category == nil { ReviewStatus(range: range, incomeOnly: true) }
+        InsightQuestions(range: range, flow: flow, category: category?.name)
       }.padding(.vertical).cleanRow()
       ReportRows(range: range, flow: flow, category: category)
     }.listStyle(.plain).screen()

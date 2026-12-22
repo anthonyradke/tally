@@ -11,6 +11,7 @@ Each event has an `id` and a `seq`. A change to an event (a tool finishing) send
 
 Times are milliseconds from the start of the answer, not clock times, so the phone's clock never matters."""
 from __future__ import annotations
+import calendar
 import threading
 import time
 from datetime import date, timedelta
@@ -35,6 +36,49 @@ def _day(s: Any) -> Optional[date]:
 
 def _month(d: date) -> str:
     return f"{d:%b} {d.year}"
+
+
+def _iso(value: Any) -> Optional[str]:
+    day = _day(value)
+    return value if day and day.isoformat() == value else None
+
+
+def _facts(name: str, result: Any) -> dict:
+    """Whitelist counts and calendar bounds only. Never retain raw responses or infer totals from a page."""
+    if not isinstance(result, dict):
+        return {}
+    count = None
+    start = end = None
+    if name == "search_entries":
+        count = result.get("total")
+    elif name in ("merchant_history", "checkin_list", "propose_change"):
+        count = result.get("count")
+    elif name in ("list_accounts", "list_categories", "get_entries", "month_summary"):
+        key = {"list_accounts": "accounts", "list_categories": "categories", "get_entries": "entries",
+               "month_summary": "by_category"}[name]
+        if isinstance(result.get(key), list):
+            count = len(result[key])
+    if name == "month_summary":
+        month = _iso(f"{result.get('month')}-01")
+        if month:
+            d = date.fromisoformat(month)
+            last = d.replace(day=calendar.monthrange(d.year, d.month)[1]).isoformat()
+            through = _iso(result.get("through", last))
+            if through and month <= through <= last:
+                start, end = month, through
+    elif name == "list_accounts":
+        start = end = _iso(result.get("as_of"))
+    elif name in ("get_entries", "propose_change", "checkin_list", "merchant_history"):
+        key = {"checkin_list": "rows", "merchant_history": "latest"}.get(name, "entries")
+        rows = result.get(key)
+        if isinstance(rows, list) and rows and len(rows) == count:
+            dates = [_iso(row.get("date")) for row in rows if isinstance(row, dict)]
+            if len(dates) == len(rows) and all(dates):
+                start, end = min(dates), max(dates)
+    facts = {"result_count": count} if type(count) is int and 0 <= count < 2**63 else {}
+    if start and end:
+        facts.update(start_date=start, end_date=end)
+    return facts
 
 
 def _last(d: date) -> bool:
@@ -180,17 +224,25 @@ class Work:
         self.text_open = False
         self._thought()
         old = self._events.get(tid)
+        bounds = {}
+        if name == "search_entries" and isinstance(args, dict):
+            for key in ("start", "end"):
+                if day := _iso(args.get(key)):
+                    bounds[key + "_date"] = day
         if old is None:
             self._emit({"id": tid, "kind": "tool", "name": name, "label": label(name, args), "status": "running",
-                        "start_ms": self.ms(), "end_ms": None})
-        elif args and old["label"] != label(name, args):
-            self._emit({**old, "label": label(name, args)})
+                        "start_ms": self.ms(), "end_ms": None, **bounds})
+        elif args and old["status"] == "running":
+            updated = {**old, "label": label(name, args), **bounds}
+            if updated != old:
+                self._emit(updated)
 
     @locked
-    def tool_done(self, tid: str, error: bool = False) -> None:
+    def tool_done(self, tid: str, error: bool = False, result: Any = None) -> None:
         old = self._events.get(tid)
         if old is not None and old["status"] == "running":
-            self._emit({**old, "status": "error" if error else "done", "end_ms": self.ms()})
+            facts = {} if error else _facts(old["name"], result)
+            self._emit({**old, "status": "error" if error else "done", "end_ms": self.ms(), **facts})
 
     @locked
     def proposal(self, pid: str, title: str) -> None:
@@ -213,6 +265,6 @@ class Work:
     def record(self) -> dict:
         """What is kept with the stored answer: its steps (tool calls, and thinking as name "thinking") and how
         long it took."""
-        keep = ("status", "start_ms", "end_ms")
-        return {"tools": [{"name": e.get("name", "thinking"), "label": e.get("label", "Thought"), **{k: e[k] for k in keep}}
+        keep = ("status", "start_ms", "end_ms", "start_date", "end_date", "result_count")
+        return {"tools": [{"name": e.get("name", "thinking"), "label": e.get("label", "Thought"), **{k: e[k] for k in keep if k in e}}
                           for e in self.steps()], "duration_ms": self.ms()}

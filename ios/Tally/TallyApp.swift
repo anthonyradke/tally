@@ -98,6 +98,8 @@ struct Root: View {
               case .settings: SettingsView()
               case .edit(let e): Editor(entry: e)
               case .quickAdd(let cents): Editor(entry: nil, initialCents: cents)
+              case .newFlow(let flow): Editor(initialFlow: flow)
+              case .scanReceipt: ReceiptScanFlow()
               case .check: CheckIn()
               case .banks: BanksView()
               case .detail(let e): Detail(entry: e).toolbar { Close() }

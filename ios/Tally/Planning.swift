@@ -12,7 +12,7 @@ struct PlanSchedule: Codable {
   let label, what, freq, next_date: String
 }
 
-private struct Plan: Decodable, Sendable {
+struct Plan: Decodable, Sendable {
   struct Cash: Decodable, Identifiable {
     let id, waiting: Int
     let name: String
@@ -27,6 +27,18 @@ private struct Plan: Decodable, Sendable {
   struct Deposit: Decodable {
     let date, name: String
     let account: Int
+    let amount: Int?
+  }
+  struct Commitment: Decodable, Identifiable {
+    let id, name, source, freq: String
+    let category: String?
+    var subscription: Bool {
+      guard let category else { return false }
+      return ["subscription", "subscriptions", "membership", "memberships"]
+        .contains(category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+    let account, previous: Int?
+    let amount, annual: Int
   }
   struct Payment: Decodable, Identifiable {
     let id, account, amount: Int
@@ -73,6 +85,7 @@ private struct Plan: Decodable, Sendable {
   let categories: [Limit]
   let cash: [Cash]
   let suggestions: [Deposit]
+  let commitments: [Commitment]?
 
   var interval: String {
     guard let payday, days > 0 else { return "Choose payday and cash accounts" }
@@ -107,12 +120,13 @@ private struct Plan: Decodable, Sendable {
   }
 }
 
-@MainActor @Observable private final class PlanModel {
+@MainActor @Observable final class PlanModel {
   var plan: Plan?
   var error: String?
   var saving = false
   private(set) var changes = 0
   private var request = 0
+  var clock = Date.now
 
   func refresh(_ store: Store) async {
     guard !saving else { return }
@@ -149,6 +163,7 @@ private enum PlanTab: String, Identifiable {
 
 struct PlanningPreview: View {
   @Environment(Store.self) private var store
+  @Environment(\.scenePhase) private var phase
   @State private var model = PlanModel()
   @State private var tab: PlanTab?
   @State private var detail: Plan.Bill?
@@ -184,11 +199,11 @@ struct PlanningPreview: View {
             if let warning = plan.concerns(store).first, plan.days > 0 {
               PlanWarning(text: warning)
             }
-            if let left = plan.left, !store.offline {
+            if let left = plan.estimate(store, model) {
               HStack(alignment: .firstTextBaseline) {
                 Amount(value: left, size: 27)
                 Spacer()
-                if left >= 0 { Text(money(left / max(1, plan.days)) + " / day").font(.subheadline) }
+                Text(plan.dailyCash(left)).font(.subheadline)
               }
             } else if plan.days > 0 {
               Text("Check cash inputs").foregroundStyle(Color.ocean)
@@ -205,8 +220,26 @@ struct PlanningPreview: View {
           }.font(.subheadline.weight(.medium)).frame(minHeight: 32).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("planningBudgets")
       } else { ProgressView().frame(maxWidth: .infinity) }
+      Divider()
+      SavingsGoalsLink()
     }.surface(16)
       .task(id: store.revision) { await model.refresh(store) }
+      .task(id: model.plan?.version) {
+        guard let plan = model.plan else { return }
+        model.clock = .now
+        let tomorrow = Date.gregorian.startOfDay(for: .now).adding(.day, 1)
+        for deadline in Set(plan.cash.compactMap(\.expires) + [tomorrow]).sorted() where deadline > .now {
+          do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+          catch { return }
+          model.clock = .now
+        }
+      }
+      .onChange(of: phase) { _, phase in
+        if phase == .active {
+          model.clock = .now
+          Task { await model.refresh(store) }
+        }
+      }
       .sheet(item: $detail) { bill in
         NavigationStack {
           BillDetail(model: model, id: bill.id).toolbar { Close() }
@@ -236,7 +269,7 @@ struct PlanningPreview: View {
   }
 }
 
-private struct PlanWarning: View {
+struct PlanWarning: View {
   let text: String
   var body: some View {
     Label(text, systemImage: "exclamationmark.triangle")
@@ -245,7 +278,7 @@ private struct PlanWarning: View {
   }
 }
 
-private struct PlanRow: View {
+struct PlanRow: View {
   @Environment(Store.self) private var store
   @Environment(\.dynamicTypeSize) private var size
   let bill: Plan.Bill
@@ -294,7 +327,7 @@ private struct BillAgenda: View {
     let byDay = Dictionary(grouping: filtered, by: \.date)
     VStack(spacing: 8) {
       HStack {
-        Segments(["Agenda", "Calendar"], $view)
+        Segments(["Agenda", "Calendar", "Cycle"], $view)
         Menu {
           Picker("Paying account", selection: $account) {
             Text("All accounts").tag(0)
@@ -307,13 +340,15 @@ private struct BillAgenda: View {
             .font(.subheadline).lineLimit(1).frame(maxWidth: 115, minHeight: 44)
         }
       }.padding(.horizontal)
-      HStack {
-        DatePicker("Start", selection: Binding(get: { selection.day }, set: { choose($0.key) }),
-                   in: plan.start.day...plan.end.day, displayedComponents: .date)
-          .labelsHidden().accessibilityLabel("Selected date")
-        Spacer()
-        Button("Today") { choose(plan.today) }
-      }.padding(.horizontal)
+      if view != 2 {
+        HStack {
+          DatePicker("Start", selection: Binding(get: { selection.day }, set: { choose($0.key) }),
+                     in: plan.start.day...plan.end.day, displayedComponents: .date)
+            .labelsHidden().accessibilityLabel("Selected date")
+          Spacer()
+          Button("Today") { choose(plan.today) }
+        }.padding(.horizontal)
+      }
       let count = plan.review.count
       NavigationLink {
         RecurringPayments(model: model)
@@ -333,43 +368,47 @@ private struct BillAgenda: View {
       }.buttonStyle(Press()).padding(.horizontal)
         .accessibilityLabel("Recurring payments").accessibilityValue("\(count) to review")
         .accessibilityIdentifier("recurringPayments")
-      ScrollView {
-        LazyVStack(alignment: .leading, spacing: 10) {
-          if view == 1 {
-            BillCalendar(selection: selection, start: plan.start, end: plan.end, days: byDay) {
-              choose($0)
-            }.surface(12).id("calendar")
+      if view == 2 {
+        PlanCycle(model: model, plan: plan, bills: filtered)
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 10) {
+            if view == 1 {
+              BillCalendar(model: model, plan: plan, selection: selection, days: byDay) {
+                choose($0)
+              }.surface(12).id("calendar")
+            }
+            if view == 1 && byDay[selection] == nil {
+              Text("No bills on " + selection.day.label("MMM d")).foregroundStyle(Color.muted)
+            }
+            let dates = byDay.keys.sorted().filter { $0 >= selection }
+            if dates.isEmpty {
+              ContentUnavailableView("No upcoming bills", systemImage: "calendar",
+                description: Text("Choose an earlier date or add a bill to your plan."))
+            }
+            ForEach(dates, id: \.self) { key in
+              VStack(alignment: .leading, spacing: 10) {
+                Text(key.day.label("EEE, MMM d, yyyy")).font(.footnote.weight(.semibold)).foregroundStyle(Color.muted)
+                ForEach(byDay[key] ?? []) { bill in
+                  NavigationLink {
+                    BillDetail(model: model, id: bill.id)
+                  } label: {
+                    PlanRow(bill: bill, today: plan.today)
+                  }.buttonStyle(Press())
+                }
+              }.surface(14)
+            }
+          }.scrollTargetLayout().padding(16)
+        }.scrollPosition(id: $position, anchor: .top)
+          .onChange(of: view) { _, mode in
+            if mode == 1 { position = "calendar" }
+            else { position = filtered.first { $0.date >= (visible ?? selection) }?.date }
           }
-          if view == 1 && byDay[selection] == nil {
-            Text("No bills on " + selection.day.label("MMM d")).foregroundStyle(Color.muted)
+          .onChange(of: account) { _, _ in choose(selection) }
+          .onChange(of: position) { _, key in
+            if view == 0, let key, key != "calendar", key >= selection { visible = key }
           }
-          let dates = byDay.keys.sorted().filter { $0 >= selection }
-          if dates.isEmpty {
-            ContentUnavailableView("No upcoming bills", systemImage: "calendar",
-              description: Text("Choose an earlier date or add a bill to your plan."))
-          }
-          ForEach(dates, id: \.self) { key in
-            VStack(alignment: .leading, spacing: 10) {
-              Text(key.day.label("EEE, MMM d, yyyy")).font(.footnote.weight(.semibold)).foregroundStyle(Color.muted)
-              ForEach(byDay[key] ?? []) { bill in
-                NavigationLink {
-                  BillDetail(model: model, id: bill.id)
-                } label: {
-                  PlanRow(bill: bill, today: plan.today)
-                }.buttonStyle(Press())
-              }
-            }.surface(14)
-          }
-        }.scrollTargetLayout().padding(16)
-      }.scrollPosition(id: $position, anchor: .top)
-        .onChange(of: view) { _, mode in
-          if mode == 1 { position = "calendar" }
-          else { position = filtered.first { $0.date >= (visible ?? selection) }?.date }
-        }
-        .onChange(of: account) { _, _ in choose(selection) }
-        .onChange(of: position) { _, key in
-          if view == 0, let key, key != "calendar", key >= selection { visible = key }
-        }
+      }
     }.screen()
       .toolbar {
         ToolbarItem(placement: .primaryAction) {
@@ -388,57 +427,6 @@ private struct BillAgenda: View {
   }
 }
 
-private struct BillCalendar: View {
-  let selection, start, end: String
-  let days: [String: [Plan.Bill]]
-  let select: (String) -> Void
-
-  var body: some View {
-    let first = (String(selection.prefix(7)) + "-01").day
-    let offset = Date.gregorian.component(.weekday, from: first) - 1
-    let n = Date.gregorian.range(of: .day, in: .month, for: first)?.count ?? 31
-    VStack {
-      HStack {
-        Button("Previous month", systemImage: "chevron.left") {
-          select(max(start, first.adding(.month, -1).key))
-        }.disabled(first.key <= start)
-        Spacer()
-        Text(first.label("MMMM yyyy")).font(.headline)
-        Spacer()
-        Button("Next month", systemImage: "chevron.right") {
-          select(first.adding(.month, 1).key)
-        }.disabled(first.adding(.month, 1).key > end)
-      }.labelStyle(.iconOnly).buttonStyle(.borderless)
-      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 7), spacing: 4) {
-        ForEach(0..<7, id: \.self) { i in
-          Text(first.adding(.day, i - offset).label("EEEEE")).font(.caption).foregroundStyle(Color.muted)
-        }
-        ForEach(0..<(offset + n), id: \.self) { i in
-          if i < offset { Color.clear } else {
-            let date = first.adding(.day, i - offset).key
-            let rows = days[date] ?? []
-            Button { select(date) } label: {
-              VStack(spacing: 2) {
-                Text(String(i - offset + 1)).font(.subheadline.weight(.medium))
-                HStack(spacing: -2) {
-                  ForEach(rows.prefix(2)) { bill in
-                    Logo(name: bill.name, category: nil, size: 14)
-                  }
-                  if rows.count > 2 { Text("+\(rows.count - 2)").font(.system(size: 10)) }
-                }.frame(height: 15)
-              }.frame(maxWidth: .infinity, minHeight: 44)
-                .background(selection == date ? Color.ocean.opacity(0.16) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 12))
-            }.buttonStyle(.plain).disabled(date < start || date > end)
-              .accessibilityLabel(date.day.label("MMMM d") + ", \(rows.count) bills")
-              .accessibilityAddTraits(selection == date ? .isSelected : [])
-          }
-        }
-      }
-    }
-  }
-}
-
 private struct RecurringPayments: View {
   @Environment(Store.self) private var store
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -454,6 +442,11 @@ private struct RecurringPayments: View {
         Button("Retry") { Task { await model.refresh(store) } }
       }
       if let plan = model.plan {
+        NavigationLink {
+          PlanAudit(model: model, reviewing: $reviewing)
+        } label: {
+          Label("Subscription audit", systemImage: "chart.bar.xaxis")
+        }.accessibilityIdentifier("planningAudit")
         let review = plan.review
         let series = plan.series
         let hidden = (plan.candidates ?? []).filter(\.dismissed)
@@ -530,7 +523,7 @@ private struct RecurringPayments: View {
   }
 }
 
-private struct RecurringRow: View {
+struct RecurringRow: View {
   @Environment(Store.self) private var store
   @Environment(\.dynamicTypeSize) private var size
   let name, date, frequency, status: String
@@ -585,7 +578,7 @@ private struct RecurringRow: View {
   }
 }
 
-private struct SeriesDetail: View {
+struct SeriesDetail: View {
   @Environment(\.dismiss) private var dismiss
   let model: PlanModel
   let rule: String
@@ -633,7 +626,7 @@ private struct SeriesDetail: View {
   }
 }
 
-private struct BillDetail: View {
+struct BillDetail: View {
   @Environment(Store.self) private var store
   @Environment(\.dismiss) private var dismiss
   let model: PlanModel
@@ -799,7 +792,7 @@ private struct PaymentPicker: View {
   }
 }
 
-private func decimalText(_ cents: Int) -> String {
+func decimalText(_ cents: Int) -> String {
   NSDecimalNumber(decimal: Decimal(cents) / 100).stringValue
 }
 
@@ -988,9 +981,8 @@ private struct CashPlan: View {
         Button(plan.days == 0 ? "Set up before payday" : "Change payday, cash or reserve") { edit = true }
         if plan.days > 0 {
           ForEach(plan.concerns(store), id: \.self) { PlanWarning(text: $0) }
-          if let left = plan.left, model.error == nil, !store.offline {
-            PlanPace(title: left < 0 ? "Estimated shortfall" : "Estimated cash left",
-                     range: plan.interval, amount: left, days: plan.days)
+          if let left = plan.estimate(store, model) {
+            PlanClock(plan: plan, left: left)
           } else {
             Text("Estimate unavailable. Check the accounts and bills below.").foregroundStyle(Color.muted)
           }
@@ -999,16 +991,19 @@ private struct CashPlan: View {
         Text("Uses bank available cash through the day before your confirmed payday. Expected deposits and credit limits are excluded. Pending holds are never subtracted separately.")
       }
       if plan.days > 0 {
+        Section("To payday") {
+          PlanTimeline(plan: plan, left: plan.estimate(store, model))
+        }
         Section("Available cash") {
           ForEach(plan.cash.filter { plan.pool.contains($0.id) }) { a in
             VStack(alignment: .leading, spacing: 4) {
-              LabeledContent(a.name, value: a.available.map { money($0) } ?? "Unavailable")
+              LabeledContent(a.name, value: a.freshAmount.map { money($0) } ?? "Unavailable")
               Text(a.institution ?? "Bank").font(.footnote)
               Text("Balance · " + stamp(a.balance_at) + "\nSync · " + stamp(a.synced_at))
                 .font(.caption).foregroundStyle(Color.muted)
             }
           }
-          LabeledContent("Available", value: plan.available.map { money($0) } ?? "Unavailable")
+          LabeledContent("Available", value: plan.freshCash(store, model).map { money($0) } ?? "Unavailable")
           LabeledContent("Minimum reserve", value: money(-plan.reserve))
         }
         Section {
@@ -1127,7 +1122,7 @@ private struct ForecastEditor: View {
               VStack(alignment: .leading, spacing: 3) {
                 Text(account.name)
                 if let issue = account.issue { PlanWarning(text: issue) }
-                else if let value = account.available { Text(money(value)).font(.footnote) }
+                else if let value = account.freshAmount { Text(money(value)).font(.footnote) }
               }
             }
           }
@@ -1172,6 +1167,13 @@ private struct BudgetPlan: View {
       } footer: {
         Text("Net spending includes refunds through today. Only active categories with a limit count toward this daily pace.")
       }
+      if !plan.categories.isEmpty {
+        NavigationLink {
+          PlanScenarios(model: model, plan: plan)
+        } label: {
+          Label("Compare scenarios", systemImage: "rectangle.stack")
+        }.accessibilityIdentifier("planningScenarios")
+      }
       Section("Spending categories") {
         ForEach(plan.categories) { limit in
           Button { selected = limit } label: {
@@ -1196,7 +1198,7 @@ private struct BudgetPlan: View {
       }
     }.navigationTitle("Budgets")
       .sheet(item: $selected) { limit in
-        LimitEditor(model: model, month: plan.month, limit: limit)
+        LimitEditor(model: model, plan: plan, limit: limit)
       }
   }
   private func caption(_ limit: Plan.Limit) -> String {
@@ -1211,7 +1213,8 @@ private struct LimitEditor: View {
   @Environment(Store.self) private var store
   @Environment(\.dismiss) private var dismiss
   let model: PlanModel
-  let month: String
+  let plan: Plan
+  var month: String { plan.month }
   let limit: Plan.Limit
   @State private var current = false
   @State private var amount = ""
@@ -1228,6 +1231,12 @@ private struct LimitEditor: View {
             Text(month.day.label("MMMM") + " only").tag(true)
           }
           TextField("Limit in dollars", text: $amount).keyboardType(.decimalPad)
+          if let cents = parseCents(amount), cents >= 0 {
+            PlanImpact(plan: plan, limit: limit, amount: current ? cents : (limit.override ?? cents))
+            if !current && limit.override != nil {
+              Text("This month’s override keeps your daily amount unchanged.").font(.footnote)
+            }
+          }
           LabeledContent("Default", value: limit.standard.map { money($0) } ?? "None")
           LabeledContent(month.day.label("MMMM"), value: limit.override.map { money($0) } ?? "Uses default")
         } footer: {

@@ -7,7 +7,9 @@ private enum Finish: String, CaseIterable {
   case champagne = "Champagne"
   case obsidian = "Obsidian"
   case glass = "Liquid Glass"
-  static let brushed = allCases.filter { $0 != .glass }
+  case foil = "Foil"
+  case gold = "Liquid Gold"
+  static let brushed: [Finish] = [.titanium, .emerald, .cobalt, .champagne, .obsidian]
   var color: Color {
     switch self {
     case .titanium: Color(rgb: 0x697D96)
@@ -16,12 +18,21 @@ private enum Finish: String, CaseIterable {
     case .champagne: Color(rgb: 0xBB895A)
     case .obsidian: Color(rgb: 0x30323B)
     case .glass: Color(rgb: 0x157DA1)
+    case .foil: Color(rgb: 0x414586)
+    case .gold: Color(rgb: 0xA76B1F)
     }
   }
-  @MainActor @ViewBuilder func surface(_ strength: Float, tilt: CGPoint = .zero) -> some View {
-    if self == .glass {
+  @MainActor @ViewBuilder func surface(
+    _ strength: Float, tilt: CGPoint = .zero, focused: Bool = false
+  ) -> some View {
+    switch self {
+    case .glass:
       GlassFinish(tilt: tilt)
-    } else {
+    case .foil:
+      FoilFinish(tilt: .zero)
+    case .gold:
+      GoldFinish(focused: focused)
+    default:
       LinearGradient(
         colors: [color.mix(with: .white, by: 0.23), color, color.mix(with: .black, by: 0.57), color],
         startPoint: .topLeading, endPoint: .bottomTrailing
@@ -37,16 +48,14 @@ private struct StudioCard: View {
   let finish: Finish
   var hero = false
   var editable = false
-  private var animated: Bool { !reduce && (hero || editable) }
+  private var animated: Bool { !reduce && (hero || (editable && finish != .gold && finish != .foil)) }
   @Environment(\.accessibilityReduceMotion) private var reduce
-  @GestureState private var drag = CGSize.zero
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 24)
     ZStack {
       TimelineView(.animation(minimumInterval: 1 / 30, paused: !animated)) { time in
         let t = animated ? sin(time.date.timeIntervalSinceReferenceDate * 0.85) : 0
-        finish.surface(
-          0.98, tilt: CGPoint(x: 0.32 * t + drag.width / 220, y: drag.height / 220))
+        finish.surface(0.98, tilt: CGPoint(x: 0.32 * t, y: 0), focused: editable)
       }
       ForEach(0..<13, id: \.self) { i in
         Circle().strokeBorder(.white.opacity(0.10), lineWidth: 0.8)
@@ -80,15 +89,73 @@ private struct StudioCard: View {
             startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.25)
       )
       .shadow(color: finish.color.opacity(0.24), radius: 15, y: 10)
-      .rotation3DEffect(.degrees(reduce ? 0 : drag.width / 12), axis: (x: 0.25, y: 1, z: 0))
       .animation(reduce ? nil : .spring(duration: 0.45), value: finish)
-      .simultaneousGesture(
-        DragGesture().updating($drag) { event, state, _ in state = event.translation },
-        isEnabled: editable && !reduce
-      )
       .wave(finish.rawValue)
   }
 }
+private struct ImportGuide: View {
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @State private var open = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      Button {
+        withAnimation(reduce ? nil : .easeInOut(duration: 0.3)) { open.toggle() }
+      } label: {
+        HStack {
+          Label("How imports work", systemImage: open ? "envelope.open.fill" : "envelope.fill")
+          Spacer()
+          Image(systemName: "chevron.down").font(.caption.bold())
+            .rotationEffect(.degrees(open ? 180 : 0))
+            .animation(reduce ? nil : .easeInOut(duration: 0.2), value: open)
+        }.font(.subheadline.bold()).frame(minHeight: 44).contentShape(Rectangle())
+      }.buttonStyle(Press()).accessibilityValue(open ? "Expanded" : "Collapsed")
+        .sensoryFeedback(.selection, trigger: open)
+      HStack(spacing: 0) {
+        panel("Checking", "creditcard.fill", 0xd4ebff, side: -1)
+        panel("Café · $5", "receipt.fill", 0xfff5d9, side: 0)
+        panel("Dining", "fork.knife", 0xc4efde, side: 1)
+      }
+      .frame(height: 88).clipShape(RoundedRectangle(cornerRadius: 11))
+      .shadow(color: .black.opacity(0.12), radius: 4, y: 4)
+      .padding(.vertical, 10)
+      .frame(height: open ? 108 : 0, alignment: .top).clipped()
+      .animation(reduce ? nil : .easeInOut(duration: 0.26), value: open)
+      .accessibilityHidden(true)
+      if open {
+        Text("Say you spend $5 at a café. If you track Checking and the purchase falls within your import dates, Tally can file it under Dining. Entries that need your help go to Bank Check-In.")
+          .font(.subheadline).foregroundStyle(Color.muted)
+          .fixedSize(horizontal: false, vertical: true).padding(.bottom, 8)
+      }
+    }.surface(12, radius: 20)
+  }
+
+  // The two covers share a hinge with the receipt. Close in reverse order.
+  private func panel(_ title: String, _ symbol: String, _ paper: Int, side: Int) -> some View {
+    let hinge: UnitPoint = side < 0 ? .trailing : side > 0 ? .leading : .top
+    let angle = side == 0 ? -85.0 : Double(side) * 165
+    let order = side == 0 ? 0 : side < 0 ? 1 : 2
+    let delay = Double(open ? order : 2 - order) * 0.09
+    return VStack(spacing: 7) {
+      Image(systemName: symbol).font(.system(size: 23, weight: .semibold))
+      Text(title).font(.system(size: 13, weight: .bold, design: .rounded))
+        .lineLimit(1).minimumScaleFactor(0.75)
+    }
+    .foregroundStyle(Color(rgb: 0x203851))
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color(rgb: paper))
+    .overlay {
+      LinearGradient(colors: [.black.opacity(open ? 0.12 : 0.38), .clear, .white.opacity(0.35)],
+                     startPoint: hinge, endPoint: side < 0 ? .leading : side > 0 ? .trailing : .bottom)
+    }
+    .rotation3DEffect(.degrees(open || reduce ? 0 : angle),
+                      axis: (x: side == 0 ? 1 : 0, y: side == 0 ? 0 : 1, z: 0),
+                      anchor: hinge, perspective: 0.36)
+    .zIndex(Double(order))
+    .animation(reduce ? nil : .spring(duration: 0.48, bounce: 0.19).delay(delay), value: open)
+  }
+}
+
 private struct SetupCard: Identifiable {
   let id: Int
   let institution: String
@@ -316,6 +383,7 @@ struct Onboarding: View {
       heading(
         "Connect your banks",
         "Link through Plaid, then choose which accounts to track and how much history to import. You can also start with a manual account.")
+      ImportGuide()
       if let loadFailure {
         Text(loadFailure).font(.subheadline)
         Button("Retry") { Task { await reload() } }
@@ -370,7 +438,8 @@ struct Onboarding: View {
         Spacer()
         Text(card.finish.rawValue).font(.subheadline).foregroundStyle(Color.muted)
       }
-      HStack(spacing: 4) {
+      LazyVGrid(columns: Array(repeating: GridItem(.adaptive(minimum: 44), spacing: 8), count: 4),
+                spacing: 10) {
         ForEach(Finish.allCases, id: \.self) { finish in
           Button {
             binding.finish.wrappedValue = finish

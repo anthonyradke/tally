@@ -93,6 +93,27 @@ extension View {
       .init(top: 0, leading: 20, bottom: 0, trailing: 20))
   }
 }
+/// The system menu tracks a continuous press-slide-release and cancels off target.
+struct QuickEntryButton: View {
+  @Environment(Store.self) private var store
+  var body: some View {
+    Menu {
+      Button("Expense", systemImage: "minus.circle") { store.panel = .edit(nil) }
+      Button("Income", systemImage: "plus.circle") { store.panel = .newFlow(1) }
+      Button("Transfer", systemImage: "arrow.left.arrow.right") { store.panel = .newFlow(2) }
+      Divider()
+      Button("Scan Receipt", systemImage: "doc.viewfinder") { store.panel = .scanReceipt }
+    } label: {
+      Label("Add", systemImage: "plus")
+    } primaryAction: {
+      store.panel = .edit(nil)
+    }
+    .menuOrder(.fixed)
+    .menuIndicator(.hidden)
+    .accessibilityIdentifier("newEntry")
+    .accessibilityHint("Tap for an expense, or hold for income, transfer and receipt scanning.")
+  }
+}
 struct PageChrome: ViewModifier {
   @Environment(Store.self) var store
   var title: String
@@ -106,8 +127,7 @@ struct PageChrome: ViewModifier {
           Button("Ask", systemImage: "bubble.left.and.text.bubble.right") {
             store.panel = .ask([], "")
           }
-          Button("Add", systemImage: "plus") { store.panel = .edit(nil) }.accessibilityIdentifier(
-            "newEntry")
+          QuickEntryButton()
         }
       }
   }

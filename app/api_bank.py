@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio, hmac, json, logging, os, sqlite3, threading, time
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
+from uuid import UUID
+from . import sync_progress
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from . import bank, bank_dupes, bank_offsets, bank_pending, bank_review, db, names, plaid, provenance, rules, service, untrusted_text
 from .api import Body, Con
@@ -378,8 +380,14 @@ def _map_account(b, con, aid: int, target: Optional[int], ask: bool = False, raw
         return plan
 
 
+@router.get("/sync-progress/{key}")
+def sync_counts(key: UUID):
+    return sync_progress.snapshot(key)
+
+
 @router.post("/sync")
-def sync(b: Bank, con: Con, max_age: Optional[int] = None, repaired: Optional[int] = None):
+def sync(b: Bank, con: Con, max_age: Optional[int] = None, repaired: Optional[int] = None,
+         progress_id: Optional[UUID] = None):
     """`max_age` (seconds): skip asking the banks when every connection was checked more recently than that (the app
     asks on every open; the banks only change a few times a day). `repaired`: a connection the phone just signed in
     again through update mode (Link finished, not cancelled): this sync clears its expiry warning.
@@ -397,7 +405,8 @@ def sync(b: Bank, con: Con, max_age: Optional[int] = None, repaired: Optional[in
     if max_age is None:
         asked = bank.claim_refresh(b, bank.REFRESH_PULL)
         refreshed = bank.refresh(b, asked)
-        return {**_refresh(b, con), "refreshing": len(asked), "refresh_results": refreshed}
+        with sync_progress.track(progress_id):
+            return {**_refresh(b, con), "refreshing": len(asked), "refresh_results": refreshed}
     asked = bank.claim_refresh(b, bank.REFRESH_OPEN, skip_errors=True)
     refresh_later(asked)
     if bank.fresh(b, max_age):
@@ -576,6 +585,57 @@ def inbox(b: Bank, con: Con):
 def groups(b: Bank, con: Con):
     with bank.settling:
         return bank.groups(b, _link(b, con))
+
+
+_DECIDED_IMPORTS = """
+    SELECT t.*,a.since,a.mask,i.institution FROM txns t JOIN accounts a ON a.id=t.account_id
+    JOIN items i ON i.id=a.item_id WHERE t.pending=0 AND t.status!='new'
+    AND t.how IS NOT 'reversal' AND t.how IS NOT 'zero'
+"""
+
+
+@router.get("/imports")
+def imports(b: Bank, con: Con):
+    """One snapshot of posted bank rows in tracked history. Count transfer legs separately.
+
+    The phone counts these arrays directly, including decisions older than /recent's window.
+    A matched leg of a transfer is a match even if its other leg created the entry.
+    """
+    with bank.settling:
+        st = _link(b, con)
+        mapped = bank._mapped(b, st)
+        entries = {t.id: t for t in st.txns}
+        result = {"matched": [], "auto": [], "added": [], "skipped": [],
+                  "waiting": [item for item in bank.inbox(b, st) if not item["pending"]]}
+        for r in b.execute(_DECIDED_IMPORTS + " ORDER BY t.date DESC,t.id DESC"):
+            acct = mapped.get(r["account_id"])
+            if acct is None or bank._before(r, r["since"]):
+                continue
+            item = {"id": r["id"], "date": r["date"], "amount": r["amount"], "raw": r["raw"],
+                    "merchant": r["merchant"], "account_id": acct, "mask": r["mask"],
+                    "institution": untrusted_text.clean(r["institution"], 120)}
+            if r["status"] == "ignored":
+                # Deleted automatic entries can retain a transaction id. Never offer a link to it.
+                item["version"] = names.digest([dict(r), acct])
+                result["skipped"].append(item)
+            else:
+                t = entries[r["txn_id"]]
+                item.update(txn_id=t.id, what=t.what, category_id=t.category_id)
+                branch = {"auto": "auto", "rule": "auto", "added": "added"}.get(r["how"], "matched")
+                result[branch].append(item)
+        return result
+
+
+@router.post("/imports/{bid}/reopen")
+def reopen_import(bid: int, raw: Body, b: Bank, con: Con):
+    """Return only the exact set-aside row shown in Imports to manual review."""
+    with bank.settling, b:
+        r = b.execute(_DECIDED_IMPORTS + " AND t.id=? AND t.status='ignored'", (bid,)).fetchone()
+        acct = bank._mapped(b, service.load(con)).get(r["account_id"]) if r else None
+        if acct is None or bank._before(r, r["since"]) or raw.get("version") != names.digest([dict(r), acct]):
+            bank_review.conflict()
+        unlink(b, bid)
+    return {"ok": True}
 
 
 @router.post("/inbox/batch")

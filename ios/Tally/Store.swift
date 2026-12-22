@@ -6,6 +6,7 @@ enum Panel: Identifiable {
   case settings
   case edit(Entry?)
   case quickAdd(Int)
+  case newFlow(Int), scanReceipt
   case ask([Entry], String)
   case check, banks
   case detail(Entry)
@@ -15,6 +16,8 @@ enum Panel: Identifiable {
     case .settings: "settings"
     case .edit: "edit"
     case .quickAdd: "quickAdd"
+    case .newFlow(let flow): "newFlow-\(flow)"
+    case .scanReceipt: "scanReceipt"
     case .ask: "ask"
     case .check: "check"
     case .banks: "banks"
@@ -66,13 +69,14 @@ struct Notice: Identifiable {
   var syncLabel: String?
   var syncPulse = 0
   func refreshWithStatus() async {
-    guard syncLabel != "Syncing" else { return }
+    guard syncLabel != "Syncing", !syncing, !lock.locked, !client.server.address.isEmpty else { return }
     syncPulse += 1
     let id = syncPulse
     syncLabel = "Syncing"
     syncFailed = false
-    await refresh(sync: true)
-    syncLabel = offline || syncFailed ? "Failed" : syncIssues.isEmpty ? "Synced" : "Needs attention"
+    await refresh(sync: ledger.bank_enabled != false)
+    let partial = !syncIssues.isEmpty || reviewError != nil
+    syncLabel = offline || syncFailed ? "Failed" : partial ? "Needs attention" : "Synced"
     try? await Task.sleep(for: .milliseconds(900))
     if syncPulse == id { syncLabel = nil }
   }
@@ -190,8 +194,11 @@ struct Notice: Identifiable {
     guard !client.server.address.isEmpty, !lock.locked else { return }
     if sync && !syncing {
       syncing = true
+      let display = SyncDisplay()
+      let key = UUID().uuidString
+      display.begin(client: client, key: key, connections: banks.items.count)
       do {
-        let data = try await client.write("bank/sync")
+        let data = try await client.write("bank/sync", query: ["progress_id": key])
         let result = try JSONDecoder().decode(SyncResponse.self, from: data)
         syncIssues = result.issues(items: banks.items)
         if let first = syncIssues.first { notice(first) }
@@ -202,6 +209,7 @@ struct Notice: Identifiable {
         syncFailed = true
         notice(error.localizedDescription)
       }
+      await display.finish()
       syncing = false
     }
     guard writes == 0 else { return }
@@ -286,6 +294,7 @@ struct Notice: Identifiable {
     }
   }
   func monitor() async {
+    await SyncDisplay.clearPreviousSession()
     let monitor = NWPathMonitor()
     monitor.pathUpdateHandler = { [weak self] path in
       if path.status == .satisfied { Task { @MainActor in await self?.flush() } }
@@ -433,11 +442,18 @@ struct SyncResponse: Decodable {
     var error, message: String?
   }
   let synced: [String: Outcome]
+  let refresh_results: [String: String]?
   func issues(items: [BankItem]) -> [String] {
-    synced.keys.sorted().compactMap { key in
-      guard let outcome = synced[key], let code = outcome.error, !code.isEmpty else { return nil }
+    Set(synced.keys).union(refresh_results?.keys.map { $0 } ?? []).sorted().compactMap { key in
       let item = items.first { String($0.id) == key }
-      return (item?.institution ?? "Bank") + ": " + (outcome.message ?? code)
+      let name = item?.institution ?? "Bank"
+      if let outcome = synced[key], let code = outcome.error, !code.isEmpty {
+        return name + ": " + (outcome.message ?? code)
+      }
+      if let refresh = refresh_results?[key], refresh != "ok" {
+        return name + ": Latest bank refresh unavailable. Showing last reported activity."
+      }
+      return nil
     }
   }
 }

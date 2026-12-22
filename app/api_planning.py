@@ -1,5 +1,6 @@
 ﻿"""A read-only projection of Activity, schedules and bank balances. Planning writes
-only user choices to one private setting. Nothing here runs the recurring generator.
+user choices to one private setting or explicitly approved monthly budget overrides.
+Nothing here runs the recurring generator.
 """
 from __future__ import annotations
 
@@ -76,7 +77,8 @@ def _schedule(st, saved, start, end, linked):
         meta = assigned.get(t.id)
         if st.cat[t.category_id].type == "Money in":
             if t.date > st.today and t.to_id in st.acct and st.acct[t.to_id].kind == "cash":
-                suggestions.append(dict(date=t.date.isoformat(), name=t.what, account=t.to_id))
+                suggestions.append(dict(date=t.date.isoformat(), name=t.what or st.cat[t.category_id].name,
+                                        account=t.to_id, amount=t.amount))
             continue
         if not t.from_id:
             continue
@@ -112,8 +114,9 @@ def _schedule(st, saved, start, end, linked):
             if (rid, due) in slots:
                 continue
             if st.cat[r["category_id"]].type == "Money in":
-                if due > st.today.isoformat() and row["destination"] in st.acct and st.acct[row["destination"]].kind == "cash":
-                    suggestions.append(dict(date=due, name=name, account=row["destination"]))
+                if (due > st.today.isoformat() and row["amount"] > 0 and row["destination"] in st.acct
+                        and st.acct[row["destination"]].kind == "cash"):
+                    suggestions.append(dict(date=due, name=name, account=row["destination"], amount=row["amount"]))
             elif row["account"] and row["amount"] > 0:
                 bills[f"schedule:{rid}:{due}"] = dict(row, date=due)
 
@@ -346,6 +349,25 @@ def _budgets(st):
                 monthDays=(next_month(first) - st.today).days)
 
 
+def _commitments(st, saved):
+    """One base price per recurring bill, regardless of individual slot edits or matches."""
+    rates = {"weekly": 52, "biweekly": 26, "monthly": 12, "quarterly": 4, "yearly": 1}
+    result = []
+    for key, row in saved["rules"].items():
+        if row["freq"] in rates:
+            result.append(dict(id=key, name=row["name"], account=row["account"], freq=row["freq"],
+                               amount=row["amount"], previous=row.get("previous"), source="Confirmed"))
+    for r in st.con.execute("SELECT * FROM recurring WHERE active=1 ORDER BY id"):
+        if r["amount"] > 0 and r["freq"] in rates and st.cat[r["category_id"]].type == "Spending":
+            result.append(dict(id=f"schedule:{r['id']}", name=r["what"] or r["label"],
+                               account=r["from_account_id"], freq=r["freq"], amount=r["amount"],
+                               previous=None, source="Scheduled",
+                               category=st.cat[r["category_id"]].name))
+    for row in result:
+        row["annual"] = row["amount"] * rates[row["freq"]]
+    return result
+
+
 def _snapshot(con, saved):
     st = service.load(con)
     today = st.today
@@ -396,7 +418,8 @@ def _snapshot(con, saved):
                   start=start.isoformat(), end=end.isoformat(), cash=cash, suggestions=suggestions, candidates=candidates,
                   bills=sorted(bills.values(), key=lambda r: (r["date"], r["name"], r["id"])),
                   payments=payments, taken=sorted(taken), days=max(days, 0), warnings=list(dict.fromkeys(warnings)),
-                  available=available, left=left, deductions=deductions, **_budgets(st))
+                  commitments=_commitments(st, saved), available=available, left=left,
+                  deductions=deductions, **_budgets(st))
     result["version"] = _digest([result, saved])
     return result
 
@@ -540,6 +563,24 @@ def _apply(b, saved, plan, con):
         bad("Choose a planning action.")
 
 
+def _apply_scenario(con, plan, b):
+    changes = b.get("limits")
+    if b.get("month") != plan["month"] or not isinstance(changes, list) or not changes:
+        bad("Choose limits for the current month.")
+    allowed = {c["id"] for c in plan["categories"]}
+    rows = []
+    for change in changes:
+        if not isinstance(change, dict):
+            bad("Choose a category and limit.")
+        category = whole(change.get("id"), "Category")
+        amount = money(change.get("amount"), "Limit")
+        if category not in allowed or amount < 0:
+            bad("Choose each active spending category once and enter a nonnegative limit.")
+        allowed.remove(category)
+        rows.append((category, plan["month"], amount))
+    con.executemany("INSERT OR REPLACE INTO budgets(category_id, month, amount) VALUES(?,?,?)", rows)
+
+
 @router.post("")
 def change_plan(b: Body, con: Con):
     con.execute("BEGIN IMMEDIATE")
@@ -547,8 +588,11 @@ def change_plan(b: Body, con: Con):
     before = _snapshot(con, saved)
     if b.get("version") != before["version"]:
         raise HTTPException(409, "Planning inputs changed. Refresh before saving.")
-    _apply(b, saved, before, con)
-    db.set_setting(con, KEY, json.dumps(saved))
+    if b.get("action") == "scenario":
+        _apply_scenario(con, before, b)
+    else:
+        _apply(b, saved, before, con)
+        db.set_setting(con, KEY, json.dumps(saved))
     result = _snapshot(con, saved)
     con.commit()
     return result

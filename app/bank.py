@@ -461,8 +461,11 @@ def fresh(bcon, max_age: int) -> bool:
 def sync_all(bcon) -> dict:
     """Sync every connection; one that fails (Plaid's refusal, the network, anything else) is marked and the rest
     still run."""
+    from . import sync_progress
     out = {}
-    for it in bcon.execute("SELECT id, access_token FROM items").fetchall():
+    items = bcon.execute("SELECT id, access_token FROM items").fetchall()
+    sync_progress.report(0, len(items))
+    for it in items:
         try:
             out[it["id"]] = sync_item(bcon, it["id"])
         except plaid.PlaidError as e:
@@ -472,6 +475,7 @@ def sync_all(bcon) -> dict:
             bcon.rollback()
             _sync_error(bcon, it, "SYNC_FAILED")
             out[it["id"]] = {"error": "SYNC_FAILED", "message": "Syncing this bank failed; it will be tried again."}
+        sync_progress.report(len(out), len(items))
     return out
 
 

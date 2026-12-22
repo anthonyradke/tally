@@ -16,15 +16,19 @@ def _blocks(content: Any) -> list[dict]:
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
-def _card(job, b: dict) -> None:
-    """A propose_change result: the card it returned."""
+def _result(b: dict) -> dict:
     c = b.get("content")
     raw = c if isinstance(c, str) else "".join(str(x.get("text", "")) for x in _blocks(c))
     try:
         p = json.loads(raw)
-    except ValueError:
-        return
-    if isinstance(p, dict) and p.get("kind") in ("names", "add", "answer", "accept"):
+    except (ValueError, RecursionError):
+        return {}
+    return p if isinstance(p, dict) else {}
+
+
+def _card(job, p: dict) -> None:
+    """A propose_change result: the card it returned."""
+    if p.get("kind") in ("names", "add", "answer", "accept"):
         card = {**p, "id": uuid.uuid4().hex[:12], "state": "proposed"}
         job.proposals.append(card)
         job.work.proposal(card["id"], str(p.get("title") or ""))
@@ -71,9 +75,11 @@ def _feed(job, ev: dict) -> None:
             if b.get("type") != "tool_result":
                 continue
             tid = b.get("tool_use_id", "")
-            job.work.tool_done(tid, error=bool(b.get("is_error")))
-            if job._calls.get(tid) == "propose_change" and not b.get("is_error"):
-                _card(job, b)
+            error = bool(b.get("is_error"))
+            result = {} if error else _result(b)
+            job.work.tool_done(tid, error=error, result=result)
+            if job._calls.get(tid) == "propose_change" and not error:
+                _card(job, result)
     elif kind == "result":
         job._result = ev.get("result") or ""
         if ev.get("is_error") or (ev.get("subtype") not in (None, "success")):

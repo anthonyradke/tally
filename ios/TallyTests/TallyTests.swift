@@ -3,6 +3,28 @@ import XCTest
 @testable import Tally
 
 final class TallyTests: XCTestCase {
+  func testSwapRequiresReversiblePair() {
+    var ledger = Ledger()
+    ledger.accounts = [1, 2].map { Account(id: $0, name: "Cash", kind: "cash", start_balance: 0, active: true) }
+    ledger.categories = [Category(id: 3, name: "Between accounts", type: "Transfer", active: true)]
+    let route = EntryRoute(category: 3, from: 1, to: 2)
+    XCTAssertTrue(route.canReverse(in: ledger))
+    ledger.accounts[1].active = false
+    XCTAssertFalse(route.canReverse(in: ledger))
+    ledger.accounts[1].active = true
+    ledger.categories[0].name = "Card payment"
+    XCTAssertFalse(route.canReverse(in: ledger))
+    ledger.categories[0].type = "Loan"
+    ledger.categories[0].name = "Principal"
+    XCTAssertFalse(route.canReverse(in: ledger))
+  }
+
+  func testPartialRefreshDoesNotShowSuccess() throws {
+    let body = #"{"synced":{"1":{},"2":{}},"refresh_results":{"1":"ok","2":"FAILED"}}"#
+    let response = try JSONDecoder().decode(SyncResponse.self, from: Data(body.utf8))
+    XCTAssertEqual(response.issues(items: []).count, 1)
+  }
+
   @MainActor func testTransferDialLocksDirectionAndKeepsCents() {
     let original = DecimalPad(cents: 1234)
     var horizontal = DialDrag()

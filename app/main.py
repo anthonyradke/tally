@@ -19,6 +19,8 @@ from .api_logos import cards as cards_router, router as logos_router
 from .api_names import cleanup, router as names_router
 from .api_planning import router as planning_router
 from .api_wallet import router as wallet_router
+from .api_goals import router as goals_router
+from .api_insights import router as insights_router
 from .api_rules import router as rules_router
 from .api_setup import router as setup_router
 from .api_deleted import purge, router as deleted_router
@@ -105,7 +107,7 @@ async def _login(request: Request, call_next):
 
 for r in (api_router, ops_router, admin_router, recurring_router, files_router, deleted_router, bank_router,
           setup_router, logos_router, bank_hook, cards_router, names_router, rules_router, assistant_router,
-          planning_router, wallet_router, connector_router, connector_fix, connector_updates):
+          planning_router, wallet_router, goals_router, insights_router, connector_router, connector_fix, connector_updates):
     app.include_router(r)
 
 

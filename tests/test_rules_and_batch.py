@@ -187,16 +187,19 @@ def test_manual_onboarding(client, monkeypatch):
 
 
 @pytest.mark.parametrize("manual", [True, False])
-def test_onboarding_glass(client, fake, manual):
+@pytest.mark.parametrize("finish", ["Liquid Glass", "Foil", "Liquid Gold"])
+def test_onboarding_glass(client, fake, manual, finish):
     if manual:
-        result = post(client, "/api/setup", manual=True, finish="Liquid Glass")
+        result = post(client, "/api/setup", manual=True, finish=finish)
     else:
         assert client.post("/api/bank/sandbox/connect").is_success
         accounts = client.get("/api/setup").json()["items"][0]["accounts"]
-        result = post(client, "/api/setup", accounts=[{"id": accounts[0]["id"], "finish": "Liquid Glass"},
+        result = post(client, "/api/setup", accounts=[{"id": accounts[0]["id"], "finish": finish},
                                                       {"id": accounts[1]["id"], "finish": "Cobalt"}])
     faces = client.get("/api/cards").json()
-    assert [faces[str(a["id"])]["glass"] for a in result["accounts"]] == ([True] if manual else [True, False])
+    cards = [faces[str(a["id"])] for a in result["accounts"]]
+    assert [c["finish"] for c in cards] == ([finish] if manual else [finish, "Brushed"])
+    assert [c["glass"] for c in cards] == [c["finish"] == "Liquid Glass" for c in cards]
 
 
 def test_reopen_archived_path_resumes_feed(client, fake, tmp_path, monkeypatch):

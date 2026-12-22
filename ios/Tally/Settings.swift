@@ -294,12 +294,17 @@ struct SettingsView: View {
     return problems
   }
   private var status: Color {
-    store.offline || !bankProblems.isEmpty ? .orange : store.banks.items.isEmpty ? .muted : .gain
+    if store.offline || store.reviewError != nil || store.syncLabel == "Failed" || !bankProblems.isEmpty {
+      return .orange
+    }
+    return store.banks.items.isEmpty ? .muted : .gain
   }
   private var syncText: String {
     if store.syncing { return "Syncing…" }
     if store.offline { return "Offline" }
     if !bankProblems.isEmpty { return "Needs attention" }
+    if store.reviewError != nil { return "Check status" }
+    if store.ledger.bank_enabled == false { return "Not configured" }
     if let text = store.syncLabel { return text == "Synced" ? "Sync complete" : text }
     let format = ISO8601DateFormatter()
     guard let oldest = store.banks.items.compactMap({ $0.synced_at }).compactMap({ format.date(from: $0) }).min()
@@ -319,7 +324,8 @@ struct SettingsView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 15) {
-        grid
+        connections
+        appearance
         if !bankProblems.isEmpty {
           NavigationLink {
             BanksView()
@@ -334,16 +340,7 @@ struct SettingsView: View {
             }.frame(maxWidth: .infinity, alignment: .leading).surface()
           }.buttonStyle(Press())
         }
-        VStack(alignment: .leading, spacing: 12) {
-          outboxLink
-          Divider()
-          NavigationLink { AccountSettings() } label: { settingsLink("Accounts", "wallet.bifold.fill") }
-          Divider()
-          NavigationLink { RecentlyDeleted() } label: { settingsLink("Recently Deleted", "trash") }
-          LegacyRecoveryLink()
-        }.font(.subheadline.weight(.semibold)).surface()
-        appearance
-        security
+        maintenance
         HStack {
           Text("Tally \(Client.version) (\(Client.build))")
           Spacer()
@@ -378,98 +375,77 @@ struct SettingsView: View {
       loaded = true
     }
   }
-  func settingsLink(_ title: String, _ symbol: String) -> some View {
-    HStack {
-      Label(title, systemImage: symbol)
-      Spacer()
-      Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Color.muted)
-    }.frame(minHeight: 44).contentShape(Rectangle())
-  }
-  var outboxLink: some View {
-    NavigationLink { Outbox() } label: {
-      VStack(alignment: .leading, spacing: 4) {
-        settingsLink("Waiting to Send", "icloud.and.arrow.up")
-        let errors = store.waiting.filter { $0.error != nil }.count
-        if !store.queueReadable {
-          Text("Waiting entries unavailable").foregroundStyle(.orange)
-        } else if !store.waiting.isEmpty {
-          Text(errors > 0 ? "\(errors) need attention · \(store.waiting.count) waiting" : "\(store.waiting.count) saved on this phone")
-            .font(.subheadline.bold()).foregroundStyle(.orange)
+  private func settingsLink(
+    _ title: String, _ symbol: String, _ detail: String = "", color: Color = .muted,
+    icon: Color = TallyTheme.current.tint
+  ) -> some View {
+    let layout = size.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(spacing: 8))
+    return HStack(spacing: 10) {
+      Image(systemName: symbol).foregroundStyle(icon).frame(width: 24).accessibilityHidden(true)
+      layout {
+        Text(title).foregroundStyle(.primary)
+        if !size.isAccessibilitySize { Spacer(minLength: 0) }
+        if !detail.isEmpty {
+          Text(detail).font(.footnote.weight(.medium)).foregroundStyle(color)
+            .monospacedDigit().multilineTextAlignment(size.isAccessibilitySize ? .leading : .trailing)
         }
-      }.multilineTextAlignment(.leading)
-    }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Color.muted)
+        .accessibilityHidden(true)
+    }.frame(minHeight: 44).contentShape(Rectangle()).multilineTextAlignment(.leading)
   }
-  var grid: some View {
-    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: size.isAccessibilitySize ? 1 : 2), spacing: 10) {
-      ZStack(alignment: .topTrailing) {
-        NavigationLink {
-          BanksView()
-        } label: {
-          tile(
-            "Connected Banks", "building.columns.fill", .gain,
-            syncText, dot: status)
+  private var outboxDetail: String {
+    guard store.queueReadable else { return "Waiting entries unavailable" }
+    let count = store.waiting.count
+    let errors = store.waiting.filter { $0.error != nil }.count
+    if errors > 0 { return "\(errors) need attention · \(count) waiting" }
+    if count == 0 { return "None waiting" }
+    return store.flushing ? "Sending \(count)…" : "\(count) on this phone"
+  }
+  private var connections: some View {
+    let ruleCount = rules.map { "\($0) active" } ?? (loaded ? "Unavailable" : "Checking…")
+    return VStack(spacing: 2) {
+      NavigationLink { Connection() } label: {
+        settingsLink("Server & Token", "server.rack", store.offline ? "Offline" : "Connected",
+                     color: store.offline ? .orange : .gain)
+      }
+      Divider()
+      HStack(spacing: 6) {
+        NavigationLink { BanksView() } label: {
+          settingsLink("Connected Banks", "building.columns.fill", syncText, color: status, icon: status)
         }
         Button {
           Task { await store.refreshWithStatus() }
         } label: {
-          Image(systemName: "arrow.clockwise").font(.subheadline.bold()).foregroundStyle(Color.gain)
+          Image(systemName: "arrow.clockwise").font(.subheadline.bold())
             .symbolEffect(.rotate, isActive: store.syncing && !reduce).frame(width: 44, height: 44)
-        }.accessibilityLabel("Sync Now").disabled(store.syncing).padding(4)
+            .background(Color.elevated, in: Circle())
+        }.accessibilityLabel("Sync Now").disabled(store.syncing)
       }
-      NavigationLink {
-        CheckIn()
-      } label: {
-        tile("Bank Check-In", "square.stack.3d.up.fill", .ocean, reviewText)
+      NavigationLink { CheckIn() } label: {
+        settingsLink("Bank Check-In", "square.stack.3d.up.fill", reviewText,
+                     color: store.reviewError == nil ? .ocean : .orange, icon: .ocean)
+          .padding(.horizontal, 8)
           .modifier(AgentRimModifier(active: store.reviewCount > 0, subtle: true))
+          .padding(.horizontal, -8)
       }
-      NavigationLink {
-        RulesStudio()
-      } label: {
-        tile(
-          "Rules & Memory", "point.3.connected.trianglepath.dotted", Color.accents[2],
-          rules.map { "\($0) active" } ?? (loaded ? "Unavailable" : "Checking…"))
+      NavigationLink { Outbox() } label: {
+        settingsLink("Waiting to Send", "icloud.and.arrow.up", outboxDetail,
+                     color: store.queueReadable && store.waiting.isEmpty ? .muted : .orange)
       }
-      NavigationLink {
-        Cleanup()
-      } label: {
-        tile(
-          "Cleanup", "wand.and.stars", Color.accents[3],
-          cleanup.map { "\($0) \($0 == 1 ? "suggestion" : "suggestions")" } ?? (loaded ? "Unavailable" : "Checking…"))
-      }
-    }.buttonStyle(Press())
-  }
-  func tile(_ title: String, _ symbol: String, _ color: Color, _ detail: String, dot: Color? = nil)
-    -> some View
-  {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Image(systemName: symbol).font(.system(size: 19, weight: .semibold))
-          .foregroundStyle(color).frame(width: 34, height: 34)
-          .background(color.opacity(0.13), in: Circle())
-        Spacer()
-        if dot == nil {
-          Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(Color.muted)
-        }
-      }
-      Text(title).font(.headline).foregroundStyle(.primary).multilineTextAlignment(.leading)
-      HStack(spacing: 6) {
-        if let dot { Circle().fill(dot).frame(width: 7, height: 7).shadow(color: dot, radius: 4) }
-        Text(detail).font(.subheadline.weight(.medium)).foregroundStyle(color)
-          .multilineTextAlignment(.leading).contentTransition(.numericText())
-      }
-    }.padding(.horizontal, 16).padding(.vertical, 13).background {
-      RoundedRectangle(cornerRadius: 28).fill(
-        LinearGradient(
-          colors: [color.opacity(0.12), Color.surface],
-          startPoint: .topLeading, endPoint: .bottomTrailing)
-      )
-      .background(Color.surface, in: RoundedRectangle(cornerRadius: 28)).brushed(0.18)
-    }.overlay(RoundedRectangle(cornerRadius: 28).strokeBorder(color.opacity(0.17))).contentShape(
-      RoundedRectangle(cornerRadius: 28))
+      Divider()
+      NavigationLink { RulesStudio() } label: {
+        settingsLink("Rules & Memory", "point.3.connected.trianglepath.dotted", ruleCount,
+                     icon: Color.accents[2])
+      }.accessibilityLabel("Rules & Memory").accessibilityValue(ruleCount)
+    }.font(.subheadline.weight(.semibold)).buttonStyle(Press()).surface(14)
   }
   var appearance: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Appearance").font(.title3.bold())
+      ThemeLandscape(look: look, tint: TallyTheme.at(accent).tint)
       CelestialThemeToggle(look: $look)
       ThemePicker(accent: $accent)
       Divider()
@@ -481,8 +457,18 @@ struct SettingsView: View {
         .font(.subheadline.weight(.semibold))
     }.surface(17)
   }
-  var security: some View {
-    VStack(alignment: .leading, spacing: 16) {
+  private var maintenance: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Maintenance").font(.title3.bold())
+      NavigationLink { AccountSettings() } label: { settingsLink("Accounts", "wallet.bifold.fill") }
+      NavigationLink { Cleanup() } label: {
+        settingsLink("Cleanup", "wand.and.stars",
+                     cleanup.map { "\($0) \($0 == 1 ? "suggestion" : "suggestions")" }
+                       ?? (loaded ? "Unavailable" : "Checking…"), icon: Color.accents[3])
+      }
+      NavigationLink { RecentlyDeleted() } label: { settingsLink("Recently Deleted", "trash") }
+      LegacyRecoveryLink()
+      Divider()
       Toggle(
         isOn: Binding(
           get: { store.lock.enabled },
@@ -498,27 +484,19 @@ struct SettingsView: View {
           })
       ) { Label("Face ID", systemImage: "checkmark.shield.fill") }
       .disabled(!store.lock.enabled && !PrivacyLock.available)
-      NavigationLink {
-        Connection()
-      } label: {
-        HStack {
-          Label("Server & Token", systemImage: "server.rack")
-          Spacer()
-          Text(store.offline ? "Offline" : "Connected").font(.caption.bold())
-            .foregroundStyle(store.offline ? Color.orange : .gain).padding(7).background(
-              Color.elevated, in: Capsule())
-        }
-      }
+      .frame(minHeight: 44)
       Button {
         preview = true
       } label: {
         Label("Preview Onboarding", systemImage: "play.circle.fill")
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
       }
       Menu {
         Button("Transactions, including scheduled") { exporting = "log" }
         Button("Monthly totals through today") { exporting = "months" }
       } label: {
         Label(exporting == nil ? "Export CSV" : "Preparing CSV…", systemImage: "square.and.arrow.up")
+          .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
       }.disabled(exporting != nil || csv != nil)
       Text("Transactions include scheduled entries. Monthly totals exclude future activity. Both exports use server data and exclude entries waiting to send.")
         .font(.footnote).foregroundStyle(Color.muted)
@@ -858,6 +836,57 @@ struct AccountSettings: View {
     }
   }
 }
+private struct AccountReference: View {
+  let id: Int
+  let color: String?
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @State private var copies = 0
+  @State private var copied = false
+
+  private var accent: Color {
+    guard let color, let rgb = Int(color, radix: 16) else { return TallyTheme.current.tint }
+    return Color(rgb: rgb).mix(with: .primary, by: 0.38)
+  }
+
+  var body: some View {
+    HStack {
+      Text("Tally account ID")
+      Spacer()
+      Text(String(id)).font(.body.monospacedDigit()).foregroundStyle(Color.muted)
+      Button {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": String(id)]], options: [.localOnly: true])
+        copies += 1
+        copied = true
+        UIAccessibility.post(notification: .announcement, argument: "Tally account ID copied")
+      } label: {
+        ZStack {
+          Image(systemName: "doc.on.doc").foregroundStyle(Color.muted)
+            .frame(width: 32, height: 32)
+            .mask { Rectangle().scaleEffect(x: copied ? 0 : 1, y: 1, anchor: .trailing) }
+          Image(systemName: "checkmark.circle.fill").foregroundStyle(accent)
+            .frame(width: 32, height: 32)
+            .mask { Rectangle().scaleEffect(x: copied ? 1 : 0, y: 1, anchor: .leading) }
+          if !reduce {
+            Capsule().fill(accent.gradient).frame(width: 2, height: 20)
+              .shadow(color: accent, radius: 3)
+              .offset(x: copied ? 16 : -16)
+              .frame(width: 28, height: 32).clipped()
+          }
+        }.font(.title2.weight(.medium))
+          .animation(reduce ? nil : .easeInOut(duration: 0.32), value: copied)
+          .frame(width: 44, height: 44).contentShape(Rectangle())
+      }.buttonStyle(.borderless).accessibilityLabel("Copy Tally account ID")
+        .accessibilityValue(copied ? "Copied" : String(id))
+        .sensoryFeedback(.success, trigger: copies)
+        .task(id: copies) {
+          guard copied else { return }
+          do { try await Task.sleep(for: .seconds(1.3)) } catch { return }
+          copied = false
+        }
+    }
+  }
+}
+
 struct AccountEdit: View {
   @Environment(Store.self) var store
   @Environment(\.dismiss) var dismiss
@@ -866,6 +895,9 @@ struct AccountEdit: View {
   var body: some View {
     Form {
       TextField("Name", text: $account.name)
+      if account.id > 0 {
+        AccountReference(id: account.id, color: account.color)
+      }
       if account.id == 0 {
         Picker("Type", selection: $account.kind) {
           ForEach(["cash", "card", "investment", "loan"], id: \.self) { Text($0.capitalized) }

@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from . import bank, logos, service, untrusted_text
 from .api import Con
+from .api_cards import FINISH_NAMES
 
 router = APIRouter(prefix="/api/logo")
 CACHE = {"Cache-Control": "private, max-age=604800"}
@@ -237,6 +238,8 @@ def card_faces(con: Con):
     for (aid,) in con.execute("SELECT id FROM accounts"):
         x = linked.get(aid, {"mask": None, "subtype": None, "institution": None})
         color = x.get("color")
-        out[str(aid)] = {**x, "art": settings.get(f"card_art:{aid}") or None, "glass": settings.get(f"card_glass:{aid}") == "1",
+        finish = FINISH_NAMES.get(settings.get(f"card_glass:{aid}"), "Brushed")
+        out[str(aid)] = {**x, "art": settings.get(f"card_art:{aid}") or None, "glass": finish == "Liquid Glass",
+                         "finish": finish,
                          "color": "#" + color.lstrip("#").upper() if color and re.fullmatch(r"#?[0-9a-fA-F]{6}", color) else None}
     return out

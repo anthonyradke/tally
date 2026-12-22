@@ -1,8 +1,4 @@
-import ImageIO
-import PDFKit
-import PhotosUI
 import SwiftUI
-import UniformTypeIdentifiers
 
 private struct LedgerAmount: View {
   let amount: Int
@@ -27,11 +23,92 @@ private func routeLabel(_ from: Int?, _ to: Int?, in ledger: Ledger) -> String {
   [ledger.account(from)?.name, ledger.account(to)?.name].compactMap { $0 }.joined(separator: " → ")
 }
 
+// Keep the tapped row in its section until the logo lands. An edit can change
+// the date, sort position or even whether this entry matches the search.
+@MainActor @Observable final class MerchantVisit: Identifiable {
+  var entry: Entry
+  var source: CGRect
+  var header = CGRect.zero
+  var moving = true
+  let rows: [Entry]
+  let pending: [BankRow]
+
+  init(_ entry: Entry, source: CGRect, rows: [Entry], pending: [BankRow]) {
+    self.entry = entry
+    self.source = source
+    self.rows = rows
+    self.pending = pending
+  }
+}
+
+private struct MerchantDetail: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  let visit: MerchantVisit
+  @State private var expanded = false
+  @State private var closing = false
+
+  var body: some View {
+    GeometryReader { proxy in
+      let bounds = proxy.frame(in: .global)
+      let target = expanded && !visit.header.isEmpty ? visit.header : visit.source
+      NavigationStack {
+        Detail(entry: visit.entry, visit: visit)
+          .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+              Button("Close", systemImage: "xmark", action: close)
+            }
+          }
+      }
+      .opacity(expanded ? 1 : 0)
+      .allowsHitTesting(expanded && !visit.moving)
+      .accessibilityAction(.escape) { close() }
+      Logo(name: visit.entry.what, category: store.ledger.category(visit.entry.category_id), size: 72)
+        .opacity(visit.moving ? 1 : 0)
+        .scaleEffect(target.width / 72)
+        .position(x: target.midX - bounds.minX, y: target.midY - bounds.minY)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+    .presentationBackground(.clear)
+    .onChange(of: visit.header) { _, rect in
+      guard !expanded, !closing, !rect.isEmpty else { return }
+      withAnimation(reduce ? nil : .spring(duration: 0.43, bounce: 0.12)) {
+        expanded = true
+      } completion: {
+        if !closing { visit.moving = false }
+      }
+    }
+    .task {
+      // A deleted entry has no header to measure.
+      try? await Task.sleep(for: .milliseconds(450))
+      guard !Task.isCancelled, !expanded, !closing else { return }
+      visit.moving = false
+      expanded = true
+    }
+  }
+
+  private func close() {
+    guard !closing else { return }
+    closing = true
+    visit.moving = !visit.header.isEmpty && visit.header.maxY > 0
+    withAnimation(reduce ? nil : .smooth(duration: 0.32)) {
+      expanded = false
+    } completion: {
+      var transaction = Transaction()
+      transaction.disablesAnimations = true
+      withTransaction(transaction) { dismiss() }
+    }
+  }
+}
+
 struct EntryRow: View {
   @Environment(Store.self) var store
   var entry: Entry
   var account: Account?
   var showDate = true
+  var hideLogo = false
+  var measureLogo: ((CGRect) -> Void)?
   var body: some View {
     let category = store.ledger.category(entry.category_id)
     let route = routeLabel(entry.from_id, entry.to_id, in: store.ledger)
@@ -42,6 +119,8 @@ struct EntryRow: View {
       .filter { !$0.isEmpty }.joined(separator: " · ")
     HStack(spacing: 12) {
       Logo(name: entry.what, category: category)
+        .opacity(hideLogo ? 0 : 1)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { measureLogo?($0) }
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 5) {
           Text(title).font(.body.weight(.medium)).lineLimit(1)
@@ -70,8 +149,11 @@ struct EntryLink: View {
   var selected = false
   var flights: Flights?
   var showDate = true
+  var visit: MerchantVisit?
+  var inspect: ((CGRect) -> Void)?
   @State private var deletingSplit = false
   @State private var bounds = CGRect.zero
+  @State private var logo = CGRect.zero
   func remove() {
     if entry.split_group != nil {
       deletingSplit = true
@@ -89,13 +171,19 @@ struct EntryLink: View {
   }
   var body: some View {
     Button {
-      if selecting { select?() } else { store.panel = .detail(entry) }
+      if selecting { select?() }
+      else if let inspect, !logo.isEmpty { inspect(logo) }
+      else { store.panel = .detail(entry) }
     } label: {
       HStack {
         if selecting {
           Image(systemName: selected ? "checkmark.circle.fill" : "circle").foregroundStyle(.tint)
         }
-        EntryRow(entry: entry, account: account, showDate: showDate)
+        EntryRow(entry: entry, account: account, showDate: showDate, hideLogo: visit != nil) { rect in
+          guard inspect != nil else { return }
+          logo = rect
+          if !rect.isEmpty { visit?.source = rect }
+        }
       }
     }.buttonStyle(.plain)
       .accessibilityIdentifier("ledger-entry-\(entry.id)")
@@ -173,6 +261,7 @@ struct Pending: View {
 // The bank's full descriptions and fuzzy matches are available only on the server.
 // Keep the advertised shortcuts identical for cached entries and pending holds.
 struct ActivitySearch {
+  private(set) var terms: [String] = []
   private var minimum = 0
   private var maximum = Int.max
   private var range: ClosedRange<String>?
@@ -183,10 +272,14 @@ struct ActivitySearch {
     "jul july", "aug august", "sep sept september", "oct october", "nov november", "dec december",
   ]
   init(_ query: String, today: Date) {
-    let tokens = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+    let original = query.split(whereSeparator: \.isWhitespace).map(String.init)
+    let tokens = original.map { $0.lowercased() }
     let calendar = Date.gregorian
     var index = 0
     while index < tokens.count {
+      let start = index
+      // The chip and matcher consume the same range, including "last week" and "Jun 2026".
+      defer { terms.append(original[start..<index].joined(separator: " ")) }
       let word = tokens[index]
       index += 1
       let next = index < tokens.count ? tokens[index] : ""
@@ -279,6 +372,58 @@ struct ActivitySearch {
   }
 }
 
+private struct ErasableFilter: View {
+  let label: String
+  let height: CGFloat
+  let clear: () -> Void
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @GestureState private var distance: CGFloat = 0
+  @State private var width: CGFloat = 144
+  private var threshold: CGFloat { max(32, width * 0.48) }
+
+  var body: some View {
+    let armed = abs(distance) >= threshold
+    HStack(spacing: 0) {
+      Text(label).lineLimit(1).padding(.leading, 12).frame(maxWidth: .infinity, alignment: .leading)
+      Button(action: clear) {
+        Image(systemName: "xmark.circle.fill").frame(width: height, height: height).contentShape(Rectangle())
+      }.buttonStyle(.plain)
+    }
+    .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
+    .background(.tint.opacity(0.12), in: Capsule())
+    .mask(alignment: distance >= 0 ? .trailing : .leading) {
+      Rectangle().frame(width: reduce ? width : max(0, width - abs(distance)))
+    }
+    .overlay {
+      if distance != 0 && !reduce {
+        Image(systemName: "eraser.fill").foregroundStyle(.tint)
+          .rotationEffect(.degrees(armed ? -18 : 8))
+          .position(x: distance > 0 ? min(width, distance) : max(0, width + distance), y: height / 2)
+          .allowsHitTesting(false)
+      }
+    }
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    .contentShape(Capsule())
+    .simultaneousGesture(DragGesture(minimumDistance: 10)
+      .updating($distance) { value, distance, _ in
+        if abs(value.translation.width) > abs(value.translation.height) {
+          distance = value.translation.width
+        }
+      }
+      .onEnded { value in
+        if abs(value.translation.width) >= threshold && abs(value.translation.width) > abs(value.translation.height) {
+          clear()
+        }
+      })
+    .sensoryFeedback(.selection, trigger: armed) { _, crossed in crossed }
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Remove filter, \(label)")
+    .accessibilityAddTraits(.isButton)
+    .accessibilityAction { clear() }
+    .transition(reduce ? .identity : .opacity.combined(with: .scale(scale: 0.86)))
+  }
+}
+
 struct Activity: View {
   @Environment(Store.self) var store
   @State private var filter = 0
@@ -296,7 +441,9 @@ struct Activity: View {
   @State private var loading = false
   @State private var retry = 0
   @State private var flights = Flights()
+  @State private var visit: MerchantVisit?
   @Environment(\.accessibilityReduceMotion) var reduce
+  @Environment(\.dynamicTypeSize) private var typeSize
   private let filters = ["All", "Spending", "Income", "Transfers"]
   private let orders = ["Newest", "Oldest", "Largest amount"]
   private var today: String { store.offline || store.revision == 0 ? Date.now.key : store.ledger.today }
@@ -340,10 +487,10 @@ struct Activity: View {
 
   var body: some View {
     let search = ActivitySearch(query, today: today.day)
-    let all = page?.items ?? local(search)
-    let pending = pendingRows(search)
+    let all = visit?.rows ?? page?.items ?? local(search)
+    let pending = visit?.pending ?? pendingRows(search)
     VStack(spacing: 0) {
-      controls
+      controls(search.terms)
       List {
         if page == nil || failure != nil { status.cleanRow() }
         if let issue = store.reviewError, failure == nil {
@@ -389,7 +536,11 @@ struct Activity: View {
     }
     .overlay { MetricTrailOverlay(flights: flights) }
     .page("Activity")
+    .toolbar { ToolbarItem(placement: .topBarTrailing) { ReceiptGalleryLink() } }
     .sheet(isPresented: $showingFilter) { filterSheet.privacyCover() }
+    .fullScreenCover(item: $visit) { visit in
+      MerchantDetail(visit: visit).feedback().privacyCover()
+    }
     .task(id: requestKey) {
       if loadedKey != key {
         result = nil
@@ -517,9 +668,17 @@ struct Activity: View {
           store.notice("Choose up to 20 transactions.")
         }
       }, selecting: !selection.isEmpty, selected: selection.contains(e.id), flights: flights,
-      showDate: dated)
+      showDate: dated, visit: visit?.entry.id == e.id ? visit : nil,
+      inspect: reduce ? nil : { frame in
+        let search = ActivitySearch(query, today: today.day)
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+          visit = MerchantVisit(e, source: frame, rows: page?.items ?? local(search), pending: pendingRows(search))
+        }
+      })
   }
-  private var controls: some View {
+  private func controls(_ terms: [String]) -> some View {
     VStack(spacing: 6) {
       if searching {
         HStack {
@@ -554,21 +713,38 @@ struct Activity: View {
           }.buttonStyle(.plain).glassEffect(.regular.interactive()).accessibilityLabel("Search")
         }
       }
-      if order != 0 || !accounts.isEmpty {
-        HStack {
-          let names = store.ledger.accounts.filter { accounts.contains($0.id) }.map(\.name)
-          Button(([orders[order]] + names).joined(separator: " · ")) { showingFilter = true }
-            .lineLimit(1).foregroundStyle(Color.muted)
-          Spacer()
-          Button("Reset") { order = 0; accounts = [] }
-        }.font(.footnote).padding(.horizontal, 6)
-      }
+      chips(terms)
     }.padding(.horizontal, 12).padding(.vertical, 6).background(Color.canvas)
       .animation(reduce ? nil : .snappy, value: searching)
+  }
+  @ViewBuilder private func chips(_ terms: [String]) -> some View {
+    let count = terms.count + accounts.count + (filter == 0 ? 0 : 1) + (order == 0 ? 0 : 1)
+    if count > 0 {
+      let columns = typeSize.isAccessibilitySize ? 1 : 2
+      let height: CGFloat = typeSize.isAccessibilitySize ? 64 : 44
+      ScrollView {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns), spacing: 4) {
+          ForEach(Array(terms.enumerated()), id: \.offset) { index, term in
+            ErasableFilter(label: term, height: height) {
+              var kept = terms
+              kept.remove(at: index)
+              query = kept.joined(separator: " ")
+            }
+          }
+          if filter != 0 { ErasableFilter(label: filters[filter], height: height) { filter = 0 } }
+          ForEach(accounts.sorted(), id: \.self) { id in
+            ErasableFilter(label: store.ledger.account(id)?.name ?? "Account", height: height) { accounts.remove(id) }
+          }
+          if order != 0 { ErasableFilter(label: orders[order], height: height) { order = 0 } }
+        }
+      }.scrollBounceBehavior(.basedOnSize).frame(height: count > columns ? 2 * height + 4 : height)
+        .animation(reduce ? nil : .snappy, value: count)
+    }
   }
   var filterSheet: some View {
     NavigationStack {
       Form {
+        Button("Reset Filters") { order = 0; accounts = []; filter = 0; query = "" }
         Picker("Order", selection: $order) {
           Text("Newest").tag(0)
           Text("Oldest").tag(1)
@@ -731,6 +907,7 @@ struct Detail: View {
   @Environment(Store.self) var store
   @Environment(\.dismiss) var dismiss
   var entry: Entry
+  var visit: MerchantVisit?
   @State private var current: Entry?
   @State private var generation = 0
   @State private var unavailable = false
@@ -761,6 +938,9 @@ struct Detail: View {
             }
           }
           Logo(name: e.what, category: category, size: 72)
+            .opacity(visit?.moving == true ? 0 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { visit?.header = $0 }
+            .onChange(of: e, initial: true) { _, latest in visit?.entry = latest }
           Text(e.what.isEmpty ? category?.name ?? "Transaction" : e.what).font(.title2.bold())
           LedgerAmount(amount: e.amount, flow: category?.flow, size: 46)
           facts(e, category)
@@ -882,365 +1062,5 @@ struct Detail: View {
         }
       }
     }
-  }
-}
-
-private struct ReceiptPreview: UIViewRepresentable {
-  let document: PDFDocument
-  func makeUIView(context: Context) -> PDFView {
-    let view = PDFView()
-    view.document = document
-    view.autoScales = true
-    return view
-  }
-  func updateUIView(_ view: PDFView, context: Context) {
-    if view.document !== document {
-      view.document = document
-      view.autoScales = true
-    }
-  }
-}
-
-private struct Receipt: View {
-  @Environment(Store.self) private var store
-  @Environment(\.dismiss) private var dismiss
-  let entry: Entry
-  let saved: (Entry) -> Void
-  @State private var document: PDFDocument?
-  @State private var failure: String?
-  @State private var retry = 0
-  @State private var photo: PhotosPickerItem?
-  @State private var importing = false
-  @State private var removing = false
-  @State private var busy = false
-
-  var body: some View {
-    NavigationStack {
-      VStack {
-        if let document {
-          ReceiptPreview(document: document)
-        } else if let failure {
-          ContentUnavailableView {
-            Label("Receipt unavailable", systemImage: "doc.badge.ellipsis")
-          } description: {
-            Text(failure)
-          } actions: {
-            Button("Retry") { retry += 1 }
-          }
-        } else if entry.receipt != nil {
-          ProgressView("Loading receipt…").frame(maxHeight: .infinity)
-        } else {
-          ContentUnavailableView("Add a receipt", systemImage: "doc.badge.plus",
-            description: Text("Choose a photo or a PDF up to 12 MB."))
-        }
-        if busy { ProgressView("Updating receipt…") }
-        else {
-          if entry.receipt != nil {
-            Text("Choose a new photo or file to replace this receipt.").font(.footnote)
-              .foregroundStyle(Color.muted)
-          }
-          HStack {
-            PhotosPicker(selection: $photo, matching: .images) {
-              Label("Photos", systemImage: "photo")
-            }
-            Button("Files", systemImage: "folder") { importing = true }
-          }.buttonStyle(.bordered).controlSize(.large)
-          if entry.receipt != nil {
-            Button("Remove Receipt", role: .destructive) { removing = true }
-              .padding(.vertical, 8)
-          }
-        }
-      }.padding(.bottom).navigationTitle("Receipt").navigationBarTitleDisplayMode(.inline)
-        .toolbar { if !busy { Close() } }
-        .confirmationDialog("Remove this receipt?", isPresented: $removing, titleVisibility: .visible) {
-          Button("Remove Receipt", role: .destructive) { change { nil } }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.image, .pdf]) { result in
-          change {
-            let url = try result.get()
-            return try await Task.detached(priority: .userInitiated) {
-              let access = url.startAccessingSecurityScopedResource()
-              defer { if access { url.stopAccessingSecurityScopedResource() } }
-              let handle = try FileHandle(forReadingFrom: url)
-              defer { try? handle.close() }
-              guard let data = try handle.read(upToCount: 12 * 1024 * 1024 + 1) else {
-                throw Failure("This file is empty.")
-              }
-              return data
-            }.value
-          }
-        }
-        .onChange(of: photo) { _, item in
-          guard let item else { return }
-          change {
-            guard let data = try await item.loadTransferable(type: Data.self) else {
-              throw Failure("Couldn’t open that photo.")
-            }
-            return data
-          }
-        }
-        .task(id: retry) { await preview() }
-    }.interactiveDismissDisabled(busy)
-  }
-
-  private func preview() async {
-    guard let file = entry.receipt else { return }
-    failure = nil
-    do {
-      let data = try await store.client.send(store.client.request("receipts/" + file))
-      if let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 {
-        document = pdf
-      } else if let image = UIImage(data: data), let page = PDFPage(image: image) {
-        let pdf = PDFDocument()
-        pdf.insert(page, at: 0)
-        document = pdf
-      } else { throw Failure("This image or PDF can’t be displayed.") }
-    } catch { failure = error.localizedDescription }
-  }
-
-  private func change(_ load: @escaping @MainActor () async throws -> Data?) {
-    guard !busy else { return }
-    busy = true
-    Task {
-      defer { busy = false; photo = nil }
-      do {
-        let data = try await load()
-        let path = "transactions/\(entry.id)"
-        var current = try await store.client.get(path, Entry.self)
-        guard current.receipt == entry.receipt else {
-          saved(current)
-          dismiss()
-          throw Failure("The receipt changed. Review it before replacing it.")
-        }
-        if let data {
-          guard data.count <= 12 * 1024 * 1024 else { throw Failure("Choose a file up to 12 MB.") }
-          current.receipt = try await upload(data, to: path + "/receipt")
-        } else {
-          try await store.client.write(path + "/receipt", "DELETE")
-          current.receipt = nil
-        }
-        saved(current)
-        dismiss()
-        await store.refresh()
-      } catch { store.notice(error.localizedDescription) }
-    }
-  }
-
-  private func upload(_ data: Data, to path: String) async throws -> String {
-    let file: Data
-    let type: String
-    let name: String
-    if data.starts(with: "%PDF-".utf8) {
-      guard let pdf = PDFDocument(data: data), !pdf.isLocked, pdf.pageCount > 0 else {
-        throw Failure("Choose a readable, unlocked PDF.")
-      }
-      file = data
-      type = "application/pdf"
-      name = "receipt.pdf"
-    } else {
-      file = try await Task.detached(priority: .userInitiated) {
-        let options: [CFString: Any] = [
-          kCGImageSourceCreateThumbnailFromImageAlways: true,
-          kCGImageSourceCreateThumbnailWithTransform: true,
-          kCGImageSourceThumbnailMaxPixelSize: 3000,
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
-          let jpeg = UIImage(cgImage: image).jpegData(compressionQuality: 0.88)
-        else { throw Failure("Choose a readable photo or PDF.") }
-        return jpeg
-      }.value
-      type = "image/jpeg"
-      name = "receipt.jpg"
-    }
-    let boundary = UUID().uuidString
-    var request = try store.client.request(path, "POST")
-    request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-    var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(name)\"\r\nContent-Type: \(type)\r\n\r\n".utf8)
-    body.append(file)
-    body.append(Data("\r\n--\(boundary)--\r\n".utf8))
-    request.httpBody = body
-    struct Attachment: Decodable { let receipt: String }
-    return try await store.client.decode(request, Attachment.self).receipt
-  }
-}
-
-struct SplitMergeView: View {
-  let entry: Entry
-  var initial: Int?
-  var completed: (([Entry]) -> Void)?
-  @State private var initialized = false
-  @State private var saving = false
-  @Environment(Store.self) var store
-  @Environment(\.dismiss) var dismiss
-  @Environment(\.accessibilityReduceMotion) var reduce
-  @State private var selected: [Int] = []
-  @State private var transfer = 0
-  @State private var adding = false
-  @Namespace private var cluster
-  var people: [Account] {
-    store.ledger.accounts.filter {
-      $0.active && $0.kind == "cash" && $0.id != entry.from_id
-        && $0.name.localizedCaseInsensitiveContains("owes me")
-    }
-  }
-  static func shares(_ cents: Int, count: Int) -> [Int] {
-    guard count > 0 else { return [] }
-    return (0..<count).map { cents / count + ($0 < cents % count ? 1 : 0) }
-  }
-  func name(_ id: Int) -> String {
-    store.ledger.account(id)?.name.replacingOccurrences(
-      of: "(owes me)", with: "", options: .caseInsensitive
-    ).trimmed ?? "You"
-  }
-  func toggle(_ id: Int) {
-    if selected.contains(id) { selected.removeAll { $0 == id } } else { selected.append(id) }
-  }
-  func chip(_ id: Int) -> some View {
-    let joined = selected.contains(id)
-    let person = name(id)
-    let pigment = Pigment(hue: Double(id % 360) * 137.508)
-    return Button {
-      toggle(id)
-    } label: {
-      HStack(spacing: 6) {
-        Text(String(person.prefix(1)).uppercased())
-          .font(.system(.subheadline, design: .rounded, weight: .heavy))
-          .foregroundStyle(pigment.ink).frame(width: 32, height: 32)
-          .background(pigment.color.gradient, in: Circle())
-          .overlay(Circle().strokeBorder(.white.opacity(0.45)))
-          .shadow(color: pigment.color.opacity(joined ? 0.42 : 0), radius: 5)
-          .accessibilityHidden(true)
-        Text(person).lineLimit(1).font(.subheadline.bold())
-      }.padding(.leading, 6).padding(.trailing, 12).frame(minHeight: 44)
-        .background(joined ? pigment.color.opacity(0.19) : Color.elevated, in: Capsule())
-        .matchedGeometryEffect(id: id, in: cluster)
-    }.buttonStyle(.plain).draggable(String(id))
-      .accessibilityAddTraits(selected.contains(id) ? .isSelected : [])
-  }
-  var body: some View {
-    let shares = Self.shares(entry.amount, count: selected.count + 1)
-    let transfers = store.ledger.categories.filter { $0.active && $0.type == "Transfer" }
-    ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
-        Text(entry.what.isEmpty ? "Split purchase" : entry.what).font(.headline)
-        Amount(value: entry.amount)
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 0) {
-            Text("You").bold().frame(height: 44).padding(.horizontal)
-            ForEach(selected, id: \.self) { id in chip(id) }
-          }.background(Color.ocean.opacity(0.17), in: Capsule())
-        }.frame(minHeight: 52).contentShape(Rectangle())
-          .dropDestination(for: String.self) { items, _ in
-            guard let raw = items.first, let id = Int(raw), people.contains(where: { $0.id == id })
-            else { return false }
-            if !selected.contains(id) { toggle(id) }
-            return true
-          }
-        Text("Tap or drag people into the group.").font(.footnote).foregroundStyle(Color.muted)
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack {
-            ForEach(people.filter { !selected.contains($0.id) }) { person in chip(person.id) }
-            Button("Add person", systemImage: "plus") { adding = true }.buttonStyle(.bordered)
-          }
-        }
-        VStack(spacing: 14) {
-          ForEach(Array(([0] + selected).enumerated()), id: \.element) { index, id in
-            HStack {
-              Text(name(id))
-              Spacer()
-              Amount(value: shares[index], size: 19)
-            }.transition(reduce ? .identity : .scale(scale: 0.85, anchor: .leading).combined(with: .opacity))
-          }
-        }.surface()
-        Picker("Transfer category", selection: $transfer) {
-          Text("Choose a transfer category").tag(0)
-          ForEach(transfers) { Text($0.name).tag($0.id) }
-        }
-        Text("Your share stays in spending. Everyone else’s share moves to their owes-me account.")
-          .font(.footnote).foregroundStyle(Color.muted)
-        if shares.last == 0 {
-          Text("Allow at least one cent per person.").font(.footnote).foregroundStyle(.red)
-        }
-        if transfers.isEmpty {
-          Text("Add a transfer category in Settings to save this split.").font(.footnote)
-        }
-        ActionButton(
-          title: "Save Split", disabled: selected.isEmpty || transfer == 0 || shares.last == 0
-        ) {
-          saving = true
-          defer { saving = false }
-          var body: [String: Any] = [
-            "people": selected, "expected_cents": entry.amount, "category_id": transfer,
-          ]
-          if let revision = entry.revision { body["expected_revision"] = revision }
-          let data = try await store.client.write("transactions/\(entry.id)/split", "POST", body)
-          let rows = try JSONDecoder().decode([Entry].self, from: data)
-          guard rows.contains(where: { $0.id == entry.id && $0.split_group != nil }) else {
-            throw Failure("Couldn’t confirm the split. Refresh this purchase.")
-          }
-          completed?(rows)
-          for row in rows { store.put(row) }
-          dismiss()
-          await store.refresh()
-        }
-      }.padding().animation(reduce ? nil : .spring(duration: 0.41, bounce: 0.21), value: selected)
-        .sensoryFeedback(.selection, trigger: selected)
-    }.screen().navigationTitle("Split").toolbar { if !saving { Close() } }
-      .disabled(saving).interactiveDismissDisabled(saving)
-      .onAppear {
-        guard !initialized else { return }
-        initialized = true
-        if let initial, people.contains(where: { $0.id == initial }) { selected = [initial] }
-        let previous = store.posted.first { e in
-          e.split_group != nil && people.contains { $0.id == e.to_id }
-            && transfers.contains { $0.id == e.category_id }
-        }
-        transfer = previous?.category_id ?? transfers.first { $0.name.localizedCaseInsensitiveContains("between accounts") }?.id ?? (transfers.count == 1 ? transfers[0].id : 0)
-      }
-      .sheet(isPresented: $adding) {
-        NavigationStack {
-          AddSplitPerson { id in
-            if !selected.contains(id) { selected.append(id) }
-          }
-        }.feedback().privacyCover()
-      }
-  }
-}
-
-private struct AddSplitPerson: View {
-  @Environment(Store.self) private var store
-  @Environment(\.dismiss) private var dismiss
-  let created: (Int) -> Void
-  @State private var name = ""
-  @State private var saving = false
-  @FocusState private var focused: Bool
-  var body: some View {
-    let accountName = name.trimmed + " (owes me)"
-    Form {
-      Section {
-        TextField("Person’s name", text: $name).focused($focused)
-          .textContentType(.name).textInputAutocapitalization(.words)
-      } footer: {
-        Text("Tally will create a cash account called \(name.trimmed.isEmpty ? "Name (owes me)" : accountName) with a zero starting balance.")
-      }
-      ActionButton(title: "Add Person", symbol: "person.badge.plus", disabled: name.trimmed.isEmpty) {
-        guard accountName.unicodeScalars.count <= 200 else { throw Failure("Choose a shorter name.") }
-        guard !name.localizedCaseInsensitiveContains("owes me") else { throw Failure("Enter just the person’s name.") }
-        saving = true
-        defer { saving = false }
-        struct Created: Decodable { let id: Int }
-        let response = try await store.client.write("accounts", "POST", [
-          "name": accountName, "kind": "cash", "start_balance": 0, "active": true,
-        ])
-        let id = try JSONDecoder().decode(Created.self, from: response).id
-        await store.refresh()
-        if store.ledger.account(id) != nil { created(id) }
-        else { store.notice("Person saved. Refresh to see the new account.") }
-        dismiss()
-      }
-    }.navigationTitle("Add Person").navigationBarTitleDisplayMode(.inline)
-      .toolbar { if !saving { Close() } }.interactiveDismissDisabled(saving)
-      .disabled(saving).onAppear { focused = true }
   }
 }

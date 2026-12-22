@@ -3,6 +3,8 @@ import SwiftUI
 struct Ask: View {
   @Environment(Store.self) var store
   @Environment(\.scenePhase) private var scenePhase
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Namespace private var recorder
   @State private var voice = VoiceInput()
   @State private var entries: [Entry]
   @State private var draft: String
@@ -86,7 +88,8 @@ struct Ask: View {
       .onChange(of: draft) { voice.clearIssue() }
       .onChange(of: scenePhase) { _, phase in
         // Permission prompts also make the scene inactive.
-        if phase == .background || (phase == .inactive && voice.listening) { voice.cancel() }
+        if phase == .background { voice.cancel() }
+        if phase == .inactive && voice.listening { voice.interrupted() }
       }
       .onChange(of: inspect != nil) { _, showing in
         if showing { voice.cancel() }
@@ -161,15 +164,17 @@ struct Ask: View {
               }.frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 44)
             } else {
               if let work = m.work, !work.tools.isEmpty {
-                WorkLog(tools: work.tools, seconds: work.duration_ms / 1000)
+                WorkLog(tools: work.tools, durationMS: work.duration_ms)
               }
-              answer(m.text, m.error, m.proposals)
+              answer(m.text, m.error, m.proposals, messageID: m.id)
             }
           }
           if let job {
             WorkLog(
-              tools: (job.events ?? []).filter { $0.kind == "tool" || $0.kind == "thinking" },
-              seconds: (job.elapsed_ms ?? 0) / 1000, running: job.status == "running")
+              tools: (job.events ?? []).filter { $0.kind == "tool" || $0.kind == "thinking" }
+                .sorted { ($0.start_ms ?? 0) < ($1.start_ms ?? 0) },
+              running: running,
+              interrupted: job.status == "running" && refreshError != nil)
             answer(job.text, job.error, job.proposals)
           }
           Color.clear.frame(height: 1).id("end")
@@ -201,7 +206,7 @@ struct Ask: View {
   nonisolated private static func nearEnd(_ geometry: ScrollGeometry) -> Bool {
     geometry.contentSize.height - geometry.visibleRect.maxY <= 80
   }
-  @ViewBuilder func answer(_ text: String, _ error: String?, _ proposals: [Proposal]) -> some View {
+  @ViewBuilder func answer(_ text: String, _ error: String?, _ proposals: [Proposal], messageID: Int? = nil) -> some View {
     if !text.isEmpty {
       Text(
         (try? AttributedString(
@@ -212,7 +217,9 @@ struct Ask: View {
     if let error { Text(error).foregroundStyle(.red) }
     if let cid {
       ForEach(proposals) { card in
-        ProposalView(card: card, flights: flights, disabled: busy || job != nil || refreshError != nil) {
+        let attached = messages.last { $0.role == "user" && $0.id < (messageID ?? Int.max) }?.cited ?? []
+        ProposalView(card: card, attached: attached, flights: flights,
+                     disabled: busy || job != nil || refreshError != nil) {
           try await submit(card, in: cid)
         }
       }
@@ -252,26 +259,24 @@ struct Ask: View {
           }
         }.disabled(pending || voice.active)
       }
-      if voice.active {
-        VoiceControls(voice: voice)
-      } else if ready || !draft.isEmpty || job != nil {
+      if ready || !draft.isEmpty || job != nil || voice.active {
         if let issue = voice.issue {
           Text(issue).font(.footnote).foregroundStyle(Color.muted)
         }
-        input
+        GlassEffectContainer(spacing: 5) {
+          VStack(spacing: 8) {
+            if voice.active {
+              VoiceControls(voice: voice, recorder: recorder)
+                .transition(reduce ? .identity : .opacity.combined(with: .offset(y: 8)))
+            }
+            input
+          }
+        }.animation(reduce ? nil : .snappy(duration: 0.36), value: voice.active)
       }
     }.padding(.leading, 18).padding(.trailing, 9).padding(.vertical, 8)
-      .padding(.bottom, voice.active ? 28 : 0)
-      .overlay {
-        if voice.active {
-          VoiceWaveform(voice: voice).frame(height: 35)
-            .frame(maxHeight: .infinity, alignment: .bottom)
-            .clipShape(RoundedRectangle(cornerRadius: 28))
-        }
-      }
       .background(Color.surface, in: RoundedRectangle(cornerRadius: 28))
       .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
-      .modifier(AgentRimModifier(active: running || pending)).padding(14)
+      .modifier(AgentRimModifier(active: scenePhase == .active && (running || pending))).padding(14)
   }
   func retryLine(_ text: String, action: @escaping () -> Void) -> some View {
     HStack {
@@ -291,21 +296,28 @@ struct Ask: View {
           store.attempt { try await store.client.write("assistant/jobs/\(job.id)/stop") }
         }.buttonStyle(.glassProminent).tint(.red).labelStyle(.iconOnly)
       } else if pending {
-        ProgressView().frame(width: 44, height: 44).accessibilityLabel("Sending question")
+        AskWaitingWave().frame(width: 44, height: 44)
+          .accessibilityElement().accessibilityLabel("Sending question")
       } else {
-        Button {
-          focused = false
-          voice.start { [draft = $draft] words in
-            let prefix = draft.wrappedValue
-            let space = prefix.last.map { $0.isWhitespace ? "" : " " } ?? ""
-            draft.wrappedValue = prefix + space + words
+        if voice.active {
+          Image(systemName: "lock.fill").foregroundStyle(Color.muted)
+            .frame(width: 44, height: 44).accessibilityLabel("On-device dictation")
+        } else {
+          Button {
+            voice.start { [draft = $draft] words in
+              let prefix = draft.wrappedValue
+              let space = prefix.last.map { $0.isWhitespace ? "" : " " } ?? ""
+              draft.wrappedValue = prefix + space + words
+            }
+          } label: {
+            Image(systemName: "mic.fill").font(.title3).frame(width: 44, height: 44)
           }
-        } label: {
-          Image(systemName: "mic.fill").font(.title3).frame(width: 44, height: 44)
+          .glassEffect(.regular.interactive(), in: .circle)
+          .glassEffectID("recorder", in: recorder)
+          .accessibilityLabel("Dictate question")
+          .accessibilityHint("Adds speech to your draft on this iPhone. Review before sending.")
+          .disabled(!ready || busy || job != nil || refreshError != nil)
         }
-        .accessibilityLabel("Dictate question")
-        .accessibilityHint("Adds speech to your draft on this iPhone. Review before sending.")
-        .disabled(!ready || busy || job != nil || refreshError != nil)
         Button("Send", systemImage: "arrow.up", action: send)
           .labelStyle(.iconOnly).font(.headline).buttonStyle(.glassProminent).disabled(!canSend)
       }
@@ -515,45 +527,10 @@ struct Ask: View {
     return result.count
   }
 }
-struct WorkLog: View {
-  let tools: [Step]
-  let seconds: Int
-  var running = false
-  @Environment(\.accessibilityReduceMotion) var reduced
-  var body: some View {
-    DisclosureGroup {
-      ForEach(Array(tools.enumerated()), id: \.offset) { _, t in
-        HStack {
-          Label(t.label ?? "Thinking", systemImage: t.symbol)
-          Spacer()
-          Text((t.status ?? "").capitalized)
-        }.font(.footnote).foregroundStyle(t.status == "error" ? Color.red : .primary)
-          .accessibilityElement(children: .combine)
-      }
-    } label: {
-      let n = tools.filter { !$0.isThinking }.count
-      let duration = n == 0 ? "Thought for \(seconds)s" : "\(n) \(n == 1 ? "tool" : "tools") · \(seconds)s"
-      Text(running ? tools.last?.label ?? "Working…" : duration).font(.subheadline.weight(.medium))
-      if tools.contains(where: { $0.status == "error" || $0.status == "stopped" }) {
-        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
-          .accessibilityLabel("Some steps didn’t finish")
-      }
-    }.padding(12).overlay {
-      if running {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduced)) { time in
-          let angle = Angle.degrees(
-            time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2) * 180)
-          RoundedRectangle(cornerRadius: 17).strokeBorder(
-            AngularGradient(
-              colors: [.ocean, .purple, .clear, .clear, .ocean], center: .center, angle: angle),
-            lineWidth: 1.5)
-        }.allowsHitTesting(false)
-      }
-    }
-  }
-}
 struct ProposalView: View {
   let card: Proposal
+  let attached: [Citation]
+  @Environment(\.accessibilityReduceMotion) private var reduce
   let flights: Flights
   let disabled: Bool
   let submit: @MainActor () async throws -> Int
@@ -567,31 +544,27 @@ struct ProposalView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       if applied {
-        let count = card.count ?? rows.count
-        let skipped = card.skipped ?? 0
-        let result = skipped > 0 ? "Applied \(count) of \(card.proposed) · \(skipped) skipped" : "Applied \(count)"
-        Label(result, systemImage: skipped > 0 ? "exclamationmark.circle" : "checkmark.circle.fill")
-          .font(.subheadline.bold()).foregroundStyle(skipped > 0 ? Color.orange : .gain)
-      } else if card.state == "undone" {
-        Label("Undone", systemImage: "arrow.uturn.backward").font(.subheadline.bold())
-      }
-      Text(card.title).font(.headline)
-      if !card.summary.isEmpty { Text(card.summary).font(.subheadline) }
-      if card.kind == "answer", rows.count > 1, let target = rows.first {
-        Text("Name and category for \(rows.count - 1) past \(rows.count == 2 ? "entry" : "entries") · \(target.what) · \(target.category ?? "Unknown category")")
-          .font(.footnote).foregroundStyle(Color.muted)
-      } else if let detail = card.detail, !detail.isEmpty, (card.skipped ?? 0) == 0 {
-        Text(detail).font(.footnote).foregroundStyle(Color.muted)
-      }
-      ForEach(0..<(expanded ? rows.count : min(3, rows.count)), id: \.self) { index in
-        Divider()
-        row(rows[index], at: index)
-      }
-      if rows.count > 3 {
-        Button(expanded ? "Show fewer" : "View all \(rows.count) entries",
-               systemImage: expanded ? "chevron.up" : "chevron.down") {
-          expanded.toggle()
-        }.font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+        receiptHeader
+        if expanded {
+          receiptDetails
+            .transition(reduce ? .identity : .opacity.combined(with: .offset(y: -8)))
+        }
+      } else {
+        if card.state == "undone" {
+          Label("Undone", systemImage: "arrow.uturn.backward").font(.subheadline.bold())
+        }
+        Text(card.title).font(.headline)
+        details
+        ForEach(0..<(expanded ? rows.count : min(3, rows.count)), id: \.self) { index in
+          Divider()
+          row(rows[index], at: index)
+        }
+        if rows.count > 3 {
+          Button(expanded ? "Show fewer" : "View all \(rows.count) entries",
+                 systemImage: expanded ? "chevron.up" : "chevron.down") {
+            withAnimation(reduce ? nil : .snappy) { expanded.toggle() }
+          }.font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+        }
       }
       if !applied && !complete {
         Text("This preview is incomplete. Ask for a new one before applying.")
@@ -609,13 +582,80 @@ struct ProposalView: View {
         } action: { frame = $0 }
       }
     }.surface()
+      .onChange(of: card.state) { _, _ in expanded = false }
+      .animation(reduce ? nil : .snappy, value: card.state)
   }
-  func row(_ entry: Citation, at index: Int) -> some View {
+
+  private var receiptHeader: some View {
+    let skipped = card.skipped ?? card.skipped_ids?.count ?? 0
+    let changed = card.count.map { "\($0) changed" } ?? "Applied"
+    let result = skipped > 0 ? "\(changed) · \(skipped) skipped" : changed
+    let tint: Color = skipped > 0 ? .orange : .gain
+    return Button {
+      withAnimation(reduce ? nil : .snappy) { expanded.toggle() }
+    } label: {
+      HStack(spacing: 12) {
+        Image(systemName: skipped > 0 ? "exclamationmark.circle" : "checkmark.seal.fill")
+          .font(.title3).foregroundStyle(tint).frame(width: 40, height: 40)
+          .glassEffect(.regular.tint(tint.opacity(0.12)), in: .circle)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(result).font(.subheadline.bold()).foregroundStyle(tint).monospacedDigit()
+          Text(card.title).font(.footnote).lineLimit(expanded ? nil : 2)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(Color.muted)
+          .rotationEffect(.degrees(expanded ? 180 : 0))
+      }.frame(minHeight: 44).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+      .accessibilityHint("Show or hide receipt details")
+  }
+
+  @ViewBuilder private var details: some View {
+    if !card.summary.isEmpty { Text(card.summary).font(.subheadline) }
+    if card.kind == "answer", rows.count > 1, let target = rows.first {
+      Text("Name and category for \(rows.count - 1) past \(rows.count == 2 ? "entry" : "entries") · \(target.what) · \(target.category ?? "Unknown category")")
+        .font(.footnote).foregroundStyle(Color.muted)
+    } else if let detail = card.detail, !detail.isEmpty, (card.skipped ?? 0) == 0 {
+      Text(detail).font(.footnote).foregroundStyle(Color.muted)
+    }
+  }
+
+  private var receiptDetails: some View {
+    let receipt = card.receipt
+    let untouched = card.untouched(in: attached)
+    return VStack(alignment: .leading, spacing: 10) {
+      details
+      group("Changed", "checkmark.circle", .gain, receipt.changed)
+      group("Skipped", "minus.circle", .orange, receipt.skipped)
+      if !untouched.isEmpty {
+        Label("Untouched by this change · \(untouched.count)", systemImage: "paperclip")
+          .font(.subheadline.bold()).foregroundStyle(Color.muted)
+        ForEach(untouched.indices, id: \.self) { i in
+          Divider()
+          row(untouched[i], at: nil)
+        }
+      }
+      if !complete || !receipt.unverified.isEmpty {
+        Text("Individual results weren’t confirmed. Showing the available preview.")
+          .font(.footnote).foregroundStyle(Color.muted)
+        group("Preview", "doc.text", .muted, receipt.unverified)
+      }
+    }
+  }
+
+  @ViewBuilder private func group(_ name: String, _ symbol: String, _ tint: Color, _ indices: [Int]) -> some View {
+    if !indices.isEmpty {
+      Label("\(name) · \(indices.count)", systemImage: symbol).font(.subheadline.bold()).foregroundStyle(tint)
+      ForEach(indices, id: \.self) { index in
+        Divider()
+        row(rows[index], at: index)
+      }
+    }
+  }
+
+  func row(_ entry: Citation, at index: Int?) -> some View {
     let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
     return VStack(alignment: .leading, spacing: 4) {
-      if card.isSkipped(index, entry) {
-        Label("Skipped", systemImage: "minus.circle").foregroundStyle(.orange)
-      } else if card.kind == "answer" && rows.count > 1 {
+      if let index, card.kind == "answer" && rows.count > 1 {
         Text(index == 0 ? "Bank entry" : "Past entry").foregroundStyle(Color.muted)
       }
       layout {

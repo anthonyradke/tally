@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from .api import Con
+from .entries import check_revision, wire_row
 
 router = APIRouter(prefix="/api")
 RECEIPTS = Path(os.environ.get("TALLY_RECEIPTS", "data/receipts"))
@@ -95,16 +96,33 @@ def sweep(con, grace: int = GRACE, every: int = 3600) -> int:
     return n
 
 
+@router.get("/receipts")
+def gallery(con: Con, response: Response):
+    """Include older entries outside the phone's cache without sending amounts, notes or image data."""
+    response.headers["Cache-Control"] = "private, no-store"
+    return [dict(row) for row in con.execute(
+        "SELECT id, date, what, receipt FROM transactions WHERE receipt IS NOT NULL ORDER BY date DESC, id DESC"
+    ) if row["receipt"] and SAFE.fullmatch(row["receipt"])]
+
+
+def _locked_entry(con, txn_id: int, expected_revision: Optional[str]):
+    # Serialize with delete and check the snapshot the user confirmed, including the old attachment.
+    con.execute("BEGIN IMMEDIATE")
+    row = con.execute("SELECT * FROM transactions WHERE id=?", (txn_id,)).fetchone()
+    if expected_revision is not None:
+        if not row:
+            raise HTTPException(404, {"errors": ["This transaction no longer exists."]})
+        check_revision({"expected_revision": expected_revision}, wire_row(row))
+    return row
+
+
 @router.post("/transactions/{txn_id}/receipt")
-def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...)):
+def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...), expected_revision: Optional[str] = None):
     ext = EXT.get(file.content_type or "")
     if not ext:
         raise HTTPException(422, {"errors": ["Use a JPEG, PNG, WebP, HEIC or PDF."]})
     data = file.file.read(MAX_BYTES + 1)  # no more than the cap into memory
-    # Serialize replacement with transaction delete. An in-flight upload must never
-    # unlink the receipt that a concurrent delete just put in Recently Deleted.
-    con.execute("BEGIN IMMEDIATE")
-    row = con.execute("SELECT receipt FROM transactions WHERE id=?", (txn_id,)).fetchone()
+    row = _locked_entry(con, txn_id, expected_revision)
     if not row:
         raise HTTPException(404)
     if len(data) > MAX_BYTES:
@@ -127,9 +145,8 @@ def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...)):
 
 
 @router.delete("/transactions/{txn_id}/receipt", status_code=204)
-def delete_receipt(txn_id: int, con: Con):
-    con.execute("BEGIN IMMEDIATE")
-    row = con.execute("SELECT receipt FROM transactions WHERE id=?", (txn_id,)).fetchone()
+def delete_receipt(txn_id: int, con: Con, expected_revision: Optional[str] = None):
+    row = _locked_entry(con, txn_id, expected_revision)
     if row and row["receipt"]:
         con.execute("UPDATE transactions SET receipt=NULL WHERE id=?", (txn_id,))
         con.commit()

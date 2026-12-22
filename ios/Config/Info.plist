@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
+<key>NSSupportsLiveActivities</key><true/>
+<key>NSCameraUsageDescription</key><string>Scan a receipt to attach to a transaction you choose.</string>
 <key>NSFaceIDUsageDescription</key><string>Unlock Tally to see your finances.</string>
 <key>NSMotionUsageDescription</key><string>Use the tilt of your phone to move reflections on wallet cards.</string>
 <key>NSMicrophoneUsageDescription</key><string>Use the microphone to dictate a question in Ask. Audio stays on this iPhone.</string>

@@ -14,6 +14,7 @@ def test_token_and_owner_required(client, monkeypatch):
     assert client.get("/api/bootstrap").status_code == 401
     assert client.get("/api/bootstrap", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/export/log.csv").status_code == 401
+    assert client.get("/api/receipts").status_code == 401
     assert client.get("/api/receipts/x.jpg").status_code == 401
     assert client.get("/api/bootstrap", headers={"Authorization": "Bearer s3cret"}).status_code == 403
     assert client.get("/api/bootstrap", headers={**GOOD, "Tailscale-User-Login": "someone@else"}).status_code == 403
