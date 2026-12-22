@@ -74,6 +74,7 @@ struct Notice: Identifiable {
   var flushing = false
   var lock: PrivacyLock
   var authenticating = false
+  var unlockFailed = false
   var hiddenLogos: Set<String> = []
   var revision = 0
   var switchServer: ((Server) -> Void)?
@@ -99,12 +100,15 @@ struct Notice: Identifiable {
   }
   func unlock() async {
     guard lock.locked, !authenticating else { return }
+    unlockFailed = false
     authenticating = true
     defer { authenticating = false }
     if (try? await LAContext().evaluatePolicy(
       .deviceOwnerAuthentication, localizedReason: "Unlock Tally")) == true
     {
       lock.unlock()
+    } else {
+      unlockFailed = true
     }
   }
   func notice(_ title: String, undo: (@MainActor () -> Void)? = nil) {

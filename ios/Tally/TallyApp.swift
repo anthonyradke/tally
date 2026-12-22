@@ -21,15 +21,16 @@ struct Root: View {
     @Bindable var s = store
     Group {
       if store.lock.locked {
-        ContentUnavailableView {
-          Label("Tally is locked", systemImage: "lock.fill")
-        } actions: {
-          Button("Unlock") {
-            Task {
-              await store.unlock()
-              await store.refresh()
-            }
-          }.buttonStyle(.glassProminent)
+        Color.canvas.ignoresSafeArea().overlay {
+          if store.unlockFailed {
+            Button("Unlock Tally") {
+              Task {
+                await store.unlock()
+                await store.flush()
+                await store.refresh()
+              }
+            }.buttonStyle(.glassProminent)
+          }
         }
       } else if store.client.server.address.isEmpty {
         Onboarding()
@@ -37,7 +38,7 @@ struct Root: View {
         if store.offline {
           Onboarding()
         } else {
-          ProgressView("Opening Tally")
+          Color.canvas.ignoresSafeArea().overlay { ProgressView() }
         }
       } else if store.showSetup {
         Onboarding(initialStep: 2)
@@ -97,7 +98,7 @@ struct Root: View {
           store.lock.resume(at: .now)
           if store.lock.locked {
             store.panel = nil
-            await store.unlock()
+            if !store.unlockFailed { await store.unlock() }
           }
           if !store.lock.locked {
             await store.flush()
@@ -110,14 +111,10 @@ struct Root: View {
 }
 private struct PrivacyCover: ViewModifier {
   @Environment(\.scenePhase) var phase
-  @Environment(\.accessibilityReduceTransparency) var opaque
   func body(content: Content) -> some View {
     content.overlay {
       if phase != .active {
-        ZStack {
-          if opaque { Color.canvas } else { Rectangle().fill(.ultraThickMaterial) }
-          Image(systemName: "lock.fill").font(.largeTitle)
-        }.ignoresSafeArea().allowsHitTesting(false)
+        Color.canvas.ignoresSafeArea().transition(.identity)
       }
     }
   }

@@ -154,6 +154,12 @@ struct Client: Sendable {
     let (data, response) = try await Self.session.data(for: r)
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard (200...299).contains(code) else {
+      if code == 401 {
+        throw Failure(
+          server.token.isEmpty
+            ? "This server requires a token. Enter it in Server & Token."
+            : "The server rejected the saved token. Check Server & Token.", code)
+      }
       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
       let detail = obj?["detail"]
       let errors = ((detail as? [String: Any])?["errors"] ?? obj?["errors"]) as? [String]

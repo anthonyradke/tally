@@ -273,7 +273,7 @@ struct Connection: View {
       Section("Connection") {
         TextField("Server URL", text: $url).keyboardType(.URL).textInputAutocapitalization(.never)
           .autocorrectionDisabled()
-        SecureField(retain ? "Saved token" : "Bearer token (optional)", text: $token).onChange(
+        SecureField(retain ? "Saved token" : "Server token", text: $token).onChange(
           of: token
         ) { _, _ in
           retain = false
