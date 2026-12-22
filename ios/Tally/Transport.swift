@@ -36,15 +36,18 @@ struct Server: Codable, Equatable {
     var query = key
     query[kSecReturnData as String] = true
     var item: CFTypeRef?
-    if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+    let result = SecItemCopyMatching(query as CFDictionary, &item)
+    if result == errSecSuccess,
       let data = item as? Data, let server = try? JSONDecoder().decode(Self.self, from: data)
     {
       return server
     }
     let configured = Server(
       Bundle.main.object(forInfoDictionaryKey: "TallyServer") as? String ?? "")
-    if !configured.address.isEmpty { try? configured.save() }
-    return configured
+    guard result == errSecItemNotFound else { return Server() }
+    let upgraded = LegacyStorage.upgrade(configured)
+    if !upgraded.address.isEmpty { try? upgraded.save() }
+    return upgraded
   }
   private static var key: [String: Any] {
     [
@@ -65,6 +68,7 @@ struct Server: Codable, Equatable {
     else {
       throw Failure("Couldn’t save this connection in Keychain.")
     }
+    UserDefaults.standard.set(true, forKey: "connectionUpgraded")
   }
 }
 

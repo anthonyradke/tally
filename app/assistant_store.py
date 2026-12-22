@@ -9,7 +9,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import HTTPException
 
-from . import names
+from . import assistant_tools, bank, names, provenance, service
+from .entries import _parse, _remove, _write
 
 KEEP_DELETED = timedelta(days=1)
 _applying = threading.Lock()  # two quick taps on Apply would otherwise both run, and the second's `before` be wrong
@@ -54,7 +55,15 @@ def propose(con, cid: str, mid: int, proposals: list[dict]) -> None:
 
 
 def _card(r) -> dict:
-    return {**json.loads(r["body"]), "id": r["id"], "state": r["state"]}
+    card = {**json.loads(r["body"]), "id": r["id"], "state": r["state"]}
+    if r["state"] == "applied" and r["before"] and card.get("kind") == "accept":
+        outcome = json.loads(r["before"])
+        count = outcome.get("count", len(outcome["actions"]))
+        skipped = outcome.get("skipped_ids", [])
+        card.update(proposed_count=card["count"], count=count, skipped=card["count"] - count, skipped_ids=skipped)
+        if card["skipped"]:
+            card.update(title=f"Added {count} of {card['proposed_count']}", detail=f"{card['skipped']} skipped")
+    return card
 
 
 def messages(con, cid: str) -> list[dict]:
@@ -115,53 +124,76 @@ def _proposal(con, cid: str, pid: str):
 
 
 def _mark(con, pid: str, state: str, before) -> None:
-    con.execute("UPDATE assistant_proposals SET state=?, before=?, updated_at=? WHERE id=?",
-                (state, json.dumps(before) if before is not None else None, now(), pid))
-    con.commit()
+    written = con.execute("UPDATE assistant_proposals SET state=?, before=?, updated_at=? "
+                          "WHERE id=? AND (state='applied')=?",
+                          (state, json.dumps(before) if before is not None else None, now(), pid, state == "undone"))
+    if not written.rowcount:
+        raise names._changed("This card changed. Refresh the conversation.")
 
 
 def apply(con, cid: str, pid: str) -> dict:
     """Makes the change a card proposed, through the route's own code, which checks it again against the ledger
     as it is now. Returns the card and `before`."""
-    from .api import create_txn
-    with _applying:
+    with _applying, bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
         row = _proposal(con, cid, pid)
         if row["state"] == "applied":
             raise HTTPException(409, {"errors": ["That's already done."]})
         body = json.loads(row["body"])
         if body.get("kind") == "names":
-            r = names.apply(con, body.get("ids"), body.get("what"), body.get("category_id"))
+            ids = body["ids"]
+            versions = names.snapshots(con, ids)
+            if not versions:
+                raise HTTPException(404, {"errors": ["Those entries are gone."]})
+            if (body.get("plan_hash") != names.digest(versions)
+                    or (body.get("merchant_id") and set(assistant_tools._same(
+                        con, service.load(con), body["merchant_id"])) != set(ids))):
+                raise names._changed("The entries changed. Ask for a fresh preview.")
+            r = names.apply(con, ids, body.get("what"), body.get("category_id"), commit=False)
             before, count = r["before"], r["count"]
         elif body.get("kind") in ("answer", "accept"):
             from .assistant_checkin import apply as answer
-            before, count = answer(con, body)
+            con.commit()  # Check-In attaches the feed before taking its write lock
+            before, count = answer(con, body, pid)
         elif body.get("kind") == "add":
             entry = {k: body.get("entry", {}).get(k) for k in ("date", "what", "category_id", "from_id", "to_id",
                                                                 "amount", "note")}
-            t = create_txn({**entry, "client_id": f"ask-{pid}"}, con)
-            before, count = {"id": t["id"]}, 1
+            t, meta = _parse(entry)
+            st = service.load(con)
+            if (t.category_id not in st.cat or t.from_id in st.hidden or t.to_id in st.hidden
+                    or not con.execute("SELECT 1 FROM categories WHERE id=? AND active=1", (t.category_id,)).fetchone()
+                    or [assistant_tools._entry(st, t)] != body.get("entries")):
+                raise names._changed("The accounts or category changed. Ask for a fresh preview.")
+            tid = _write(st, t, meta)
+            provenance.mark(con, [tid], provenance.OWNER)
+            before, count = {"id": tid, "applied": names.snapshots(con, [tid])[tid]["version"]}, 1
         else:
             raise HTTPException(422, {"errors": ["Tally can't apply that."]})
-        _mark(con, pid, "applied", before)
+        if body["kind"] not in ("answer", "accept"):
+            _mark(con, pid, "applied", before)
         return {"ok": True, "count": count, "before": before, "proposal": _card(_proposal(con, cid, pid))}
 
 
 def undo(con, cid: str, pid: str) -> dict:
-    """Puts back what Apply changed: names and categories as `before` had them, or the added entry deleted (it goes
-    to Recently deleted, like any delete)."""
-    from .entries import _remove
-    with _applying:
+    """Check the applied snapshot before reverting the card or deleting an added entry."""
+    with _applying, bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
         row = _proposal(con, cid, pid)
         if row["state"] != "applied" or not row["before"]:
             raise HTTPException(409, {"errors": ["There's nothing to undo."]})
         body, before = json.loads(row["body"]), json.loads(row["before"])
         if body.get("kind") == "names":
-            count = names.revert(con, before)["count"]
+            count = names.revert(con, before, commit=False, strict=True)["count"]
         elif body.get("kind") in ("answer", "accept"):
             from .assistant_checkin import undo as unanswer
-            count = unanswer(con, before)
+            con.commit()
+            count = unanswer(con, before, pid)
         else:
-            count = len(_remove(con, [int(before["id"])])) if con.execute(
-                "SELECT 1 FROM transactions WHERE id=?", (int(before["id"]),)).fetchone() else 0
-        _mark(con, pid, "undone", None)
+            tid = before["id"]
+            current = names.snapshots(con, [tid]).get(tid)
+            if not current or current["version"] != before.get("applied"):
+                raise names._changed("That entry changed since it was added. Review it before deleting.")
+            count = len(_remove(con, [tid], commit=False))
+        if body["kind"] not in ("answer", "accept"):
+            _mark(con, pid, "undone", None)
         return {"ok": True, "count": count, "proposal": _card(_proposal(con, cid, pid))}

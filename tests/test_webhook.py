@@ -182,7 +182,10 @@ def test_a_bank_added_after_setup_brings_its_accounts(client, fake, monkeypatch)
     f.sessions["link-1"] = ["public-mohela"]
     r = client.post("/api/bank/connect", json={"link_token": "link-1"})
     assert r.status_code == 201, r.text
-    assert [(m["name"], m["kind"]) for m in r.json()["made"]] == [("MOHELA Direct Loan", "loan")]
+    assert r.json()["made"] == []
+    [choice] = client.get("/api/bank").json()["ask"]
+    assert "loan" in choice["kinds"]
+    assert client.put(f"/api/bank/accounts/{choice['id']}", json={"create": True}).is_success
     b = client.get("/api/bootstrap").json()
     loan = next(a for a in b["accounts"] if a["name"] == "MOHELA Direct Loan")
     assert b["months"][-1]["balances"][str(loan["id"])] == 1200000  # held at the servicer's balance

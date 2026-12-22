@@ -94,6 +94,7 @@ private struct SetupCard: Identifiable {
   let institution: String
   var mask: String?
   var balance: Int?
+  var kind = "cash"
   var name: String
   var tracked: Bool
   var finish: Finish
@@ -110,6 +111,14 @@ struct Onboarding: View {
   @State private var canLink = false
   @State private var cards: [SetupCard] = []
   @State private var manual = false
+  @State private var selecting = false
+  @State private var search = ""
+  @State private var reserved: [String] = []
+  @State private var loading = true
+  @State private var loadFailure: String?
+  @State private var finishing = false
+  @State private var confirmManual = false
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var cash = SetupCard(
     id: 0, institution: "Manual", name: "Cash", tracked: true, finish: .titanium)
   @State private var index = 0
@@ -157,7 +166,18 @@ struct Onboarding: View {
           colors: [Color.ocean.opacity(0.12), .clear], center: .topTrailing,
           startRadius: 0, endRadius: 520)
       }.ignoresSafeArea()
-    }.sensoryFeedback(.selection, trigger: step)
+    }.disabled(link.busy || finishing)
+      .sensoryFeedback(.selection, trigger: step)
+      .sheet(isPresented: $selecting) { accountList }
+      .confirmationDialog("Leave all linked accounts untracked?", isPresented: $confirmManual) {
+        Button("Use only a manual account") {
+          manual = true
+          go(3)
+        }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("No bank history will be imported. You can link accounts later in Connected Banks.")
+      }
       .sheet(isPresented: $connect) {
         NavigationStack { Connection(welcome: true).toolbar { Close() } }.feedback().privacyCover()
       }
@@ -223,50 +243,113 @@ struct Onboarding: View {
         horizontal: false, vertical: true)
     }
   }
+  private var tracked: Int { cards.filter(\.tracked).count }
+
+  private var chooseAccounts: some View {
+    Button {
+      search = ""
+      selecting = true
+    } label: {
+      HStack {
+        Image(systemName: "creditcard")
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Choose accounts").font(.headline)
+          Text("\(tracked) of \(cards.count) tracked").font(.subheadline)
+            .foregroundStyle(Color.muted)
+        }
+        Spacer()
+        Image(systemName: "chevron.right")
+      }.surface(14)
+    }.buttonStyle(Press())
+  }
+
+  private func accountTitle(_ i: Int) -> String {
+    let card = cards[i]
+    return [card.institution, card.kind.capitalized, card.mask.map { "•• " + $0 }, "#\(i + 1)"]
+      .compactMap { $0 }.joined(separator: " · ")
+  }
+
+  private var accountList: some View {
+    NavigationStack {
+      List {
+        Section {
+          HStack {
+            Button("Track all") { for i in cards.indices { cards[i].tracked = true } }
+            Spacer()
+            Button("Track none") { for i in cards.indices { cards[i].tracked = false } }
+          }.buttonStyle(.borderless).frame(minHeight: 44)
+        } footer: {
+          Text("All and none apply to all \(cards.count) accounts. Tap a name to edit it.")
+        }
+        ForEach(cards.indices.filter { i in
+          search.trimmed.isEmpty ||
+            (cards[i].name + " " + accountTitle(i)).localizedCaseInsensitiveContains(search.trimmed)
+        }, id: \.self) { i in
+          HStack {
+            Button {
+              index = i
+              manual = false
+              selecting = false
+              go(3)
+            } label: {
+              VStack(alignment: .leading, spacing: 5) {
+                Text(cards[i].name).font(.headline)
+                Text(accountTitle(i)).font(.caption).foregroundStyle(Color.muted)
+                if let amount = cards[i].balance { Text(money(amount)).font(.subheadline.monospacedDigit()) }
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }.buttonStyle(.plain).accessibilityHint("Edit name and finish")
+            Toggle("Track " + cards[i].name + " " + accountTitle(i), isOn: $cards[i].tracked)
+              .labelsHidden()
+          }
+        }
+      }
+      .navigationTitle("\(tracked) of \(cards.count) tracked")
+      .navigationBarTitleDisplayMode(.inline)
+      .searchable(text: $search, prompt: "Name, bank, type or last four")
+      .toolbar { Button("Done") { selecting = false } }
+    }
+  }
+
   var banks: some View {
     VStack(alignment: .leading, spacing: 18) {
       heading(
         "Connect your banks",
-        cards.isEmpty
-          ? "Link through Plaid or start with a manual account."
-          : "These accounts are already connected. Choose which ones to track next.")
-      ForEach(cards) { card in
-        StudioCard(
-          name: card.name, bank: card.institution, mask: card.mask, balance: card.balance,
-          finish: card.finish)
-          .allowsHitTesting(false)
+        "Link through Plaid, then choose which accounts to track and how much history to import. You can also start with a manual account.")
+      if let loadFailure {
+        Text(loadFailure).font(.subheadline)
+        Button("Retry") { Task { await reload() } }
+      } else if loading || link.busy {
+        ProgressView(link.busy ? "Finishing connection" : "Checking accounts")
+      } else if let first = cards.first {
+        StudioCard(name: first.name, bank: first.institution, mask: first.mask,
+                   balance: first.balance, finish: first.finish).allowsHitTesting(false)
+        chooseAccounts
       }
-      if canLink && !preview {
+      if canLink && !preview && loadFailure == nil && !loading {
         ActionButton(title: "Link a Bank", symbol: "building.columns", disabled: link.busy) {
           try await link.begin(nil, store: store, reload: reload)
         }
       }
     }
   }
+
   @ViewBuilder var engrave: some View {
     heading("Finish your cards", "Name each account and choose its finish.")
     if manual {
       studio($cash)
     } else if cards.indices.contains(index) {
-      ScrollView(.horizontal) {
-        HStack {
-          ForEach(cards.indices, id: \.self) { i in
-            Button {
-              index = i
-            } label: {
-              Label(
-                cards[i].mask.map { "•• " + $0 } ?? cards[i].name,
-                systemImage: cards[i].tracked ? "checkmark.circle.fill" : "circle"
-              )
-              .font(.subheadline.bold()).padding(.horizontal, 14).padding(.vertical, 10)
-              .background(i == index ? Color.ocean.opacity(0.18) : Color.surface, in: Capsule())
-            }.foregroundStyle(i == index ? Color.ocean : .muted)
-          }
-        }
-      }.scrollIndicators(.hidden)
+      chooseAccounts
+      Text(accountTitle(index)).font(.subheadline).foregroundStyle(Color.muted)
       studio($cards[index])
       Text("Import history").font(.headline)
-      Segments(["This month", "3 months", "1 year", "All available"], $history)
+      Picker("Import history", selection: $history) {
+        Text("This month").tag(0)
+        Text("3 months").tag(1)
+        Text("1 year").tag(2)
+        Text("All available").tag(3)
+      }.pickerStyle(.menu)
+      Text("The opening balance includes posted transactions still in Check-In. Adding those entries adjusts the opening balance automatically.")
+        .font(.footnote).foregroundStyle(Color.muted)
     }
   }
   private func studio(_ binding: Binding<SetupCard>) -> some View {
@@ -304,19 +387,30 @@ struct Onboarding: View {
       }.sensoryFeedback(.selection, trigger: card.finish)
     }
   }
+  private var categoryError: String? {
+    guard !custom.trimmed.isEmpty else { return nil }
+    if reserved.contains(where: { $0.caseInsensitiveCompare(custom.trimmed) == .orderedSame }) {
+      return "This name is reserved for moving money between accounts."
+    }
+    if categories.contains(where: { $0.name.caseInsensitiveCompare(custom.trimmed) == .orderedSame }) {
+      return "That category is already in the list."
+    }
+    return nil
+  }
+
   @ViewBuilder var chips: some View {
     heading("Pick your categories", "Tap to include or remove a category before your first import.")
-    LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 9) {
+    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 260 : 145))], spacing: 9) {
       ForEach($categories) { $category in
         Button {
           category.active.toggle()
         } label: {
           HStack(spacing: 7) {
             IconBloom(category: category, size: 28, trigger: category.active ? 1 : 0)
-            Text(category.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-              .minimumScaleFactor(0.7)
+            Text(category.name).font(.subheadline.weight(.semibold))
             Spacer(minLength: 1)
-          }.padding(7).background(
+            if category.active { Image(systemName: "checkmark").font(.caption.bold()) }
+          }.padding(7).frame(minHeight: 44).background(
             category.pigment.color.opacity(category.active ? 0.17 : 0.02), in: Capsule()
           )
           .overlay(
@@ -336,21 +430,19 @@ struct Onboarding: View {
         Button("Money in") { income = true }
       }.font(.subheadline)
       Button("Add category", systemImage: "plus.circle.fill") {
-        guard
-          !categories.contains(where: {
-            $0.name.caseInsensitiveCompare(custom.trimmed) == .orderedSame
-          })
-        else {
-          store.notice("That category already exists.")
-          return
-        }
+        guard categoryError == nil else { return }
         categories.append(
           Category(
             id: categories.count + 1, name: custom.trimmed,
             type: income ? "Money in" : "Spending", active: true))
         custom = ""
-      }.font(.title2).labelStyle(.iconOnly).disabled(custom.trimmed.isEmpty)
+      }.font(.title2).labelStyle(.iconOnly).disabled(custom.trimmed.isEmpty || categoryError != nil)
     }.surface(12, radius: 19)
+    if let categoryError {
+      Label(categoryError, systemImage: "exclamationmark.circle").font(.footnote)
+    } else if !custom.trimmed.isEmpty {
+      Text("Tap + to include this category.").font(.footnote)
+    }
   }
   var complete: some View {
     VStack(spacing: 24) {
@@ -360,7 +452,7 @@ struct Onboarding: View {
         preview
           ? "Your current ledger is unchanged."
           : "\(imported) \(imported == 1 ? "entry" : "entries") imported")
-      Text("\(waiting) \(waiting == 1 ? "group" : "groups") waiting in Check-In").foregroundStyle(
+      Text("\(waiting) \(waiting == 1 ? "entry" : "entries") waiting in Check-In").foregroundStyle(
         Color.muted)
     }.frame(maxWidth: .infinity)
   }
@@ -369,10 +461,14 @@ struct Onboarding: View {
       if step == 4 {
         LiftConfirmButton(
           title: preview ? "Preview Finish" : "Finish Setup", symbol: "checkmark",
-          finished: { go(5) }
+          finished: { finishing = false; go(5) }
         ) {
-          try await finish()
-        }.disabled(!categories.contains(where: \.active))
+          finishing = true
+          do { try await finish() } catch {
+            finishing = false
+            throw error
+          }
+        }.disabled(!categories.contains(where: \.active) || !custom.trimmed.isEmpty)
       } else {
         if step == 5 && waiting > 0 {
           Button("Clean Up in Check-In") { open(true) }.buttonStyle(.glass).controlSize(.large)
@@ -397,11 +493,11 @@ struct Onboarding: View {
             Image(systemName: "arrow.right")
           }.font(.headline).frame(maxWidth: .infinity, minHeight: 54)
             .foregroundStyle(Color.adaptive(0xffffff, 0x081226)).background(.tint, in: Capsule())
-        }.buttonStyle(Press()).disabled(step == 3 && !manual && !cards.contains(where: \.tracked))
-        if step == 2 && !cards.isEmpty {
+        }.buttonStyle(Press())
+        .disabled((step == 2 && (loading || loadFailure != nil)) || (step == 3 && !manual && tracked == 0))
+        if step == 2 && !cards.isEmpty && !loading && loadFailure == nil {
           Button("Skip — Manual Tracking") {
-            manual = true
-            go(3)
+            confirmManual = true
           }.font(.subheadline.bold())
         }
       }
@@ -411,18 +507,31 @@ struct Onboarding: View {
     withAnimation(reduce ? nil : .spring(duration: 0.34, bounce: 0.12)) { step = next }
   }
   func open(_ check: Bool) {
-    if preview { dismiss() } else { store.showSetup = false }
-    if check {
-      if preview { store.panel = nil }
-      Task {
-        try? await Task.sleep(for: .milliseconds(preview ? 600 : 100))
+    if preview { dismiss(); return }
+    finishing = true
+    Task {
+      await store.refresh()
+      finishing = false
+      if store.showSetup {
+        store.notice("Setup was saved. Reconnect to load your ledger.")
+      } else if check {
         store.panel = .check
       }
     }
   }
+
   func reload() async {
+    loading = true
+    loadFailure = nil
+    defer { loading = false }
     do {
       let setup = try await store.client.get("setup", Banks.self)
+      if !preview && setup.needed == false {
+        await store.refresh()
+        if store.showSetup { loadFailure = "Setup is complete. Reload your ledger." }
+        return
+      }
+      reserved = setup.reserved_names ?? []
       canLink = setup.linking != false
       var result: [SetupCard] = []
       for item in setup.items {
@@ -432,17 +541,19 @@ struct Onboarding: View {
             old
               ?? SetupCard(
                 id: a.id, institution: item.brand ?? item.institution ?? "Bank",
-                mask: a.mask, balance: a.current, name: a.suggested ?? a.name,
+                mask: a.mask, balance: a.current, kind: a.kind ?? "cash", name: a.suggested ?? a.name,
                 tracked: a.include == true,
                 finish: Finish.brushed[result.count % Finish.brushed.count]))
         }
       }
       cards = result
-    } catch { store.notice(error.localizedDescription) }
+    } catch { loadFailure = error.localizedDescription }
   }
+
   func finish() async throws {
     if !preview {
-      struct Finished: Decodable { let added: Int }
+      struct Finished: Decodable { let added, waiting: Int }
+      struct Status: Decodable { let needed: Bool; let receipt: Finished? }
       let picks: [[String: Any]] =
         manual
         ? []
@@ -456,11 +567,24 @@ struct Onboarding: View {
         "accounts": picks, "history": ["month", "3months", "year", "all"][history],
         "categories": types, "manual": manual, "name": cash.name, "finish": cash.finish.rawValue,
       ]
-      let result = try await store.client.decode(
-        store.client.request("setup", "POST", body: body), Finished.self)
+      let result: Finished
+      do {
+        result = try await store.client.decode(
+          store.client.request("setup", "POST", body: body), Finished.self)
+      } catch {
+        guard let status = try? await store.client.get("setup", Status.self), !status.needed else {
+          throw error
+        }
+        guard let receipt = status.receipt else {
+          await store.refresh()
+          throw Failure("Setup is already complete. Reopen your ledger.")
+        }
+        result = receipt
+      }
       imported = result.added
-      await store.refresh()
+      waiting = result.waiting
+    } else {
+      waiting = store.inbox.count
     }
-    waiting = store.deck.count
   }
 }

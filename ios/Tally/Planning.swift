@@ -1,0 +1,902 @@
+﻿import SwiftUI
+
+// Optional collections in Ledger keep older offline snapshots decodable.
+struct PlanBudget: Codable {
+  let category_id, amount: Int
+  let month: String
+}
+
+struct PlanSchedule: Codable {
+  let id, category_id, amount, horizon_days, active: Int
+  let from_account_id, to_account_id, anchor_day: Int?
+  let label, what, freq, next_date: String
+}
+
+private struct Plan: Decodable, Sendable {
+  struct Cash: Decodable, Identifiable {
+    let id, waiting: Int
+    let name: String
+    let institution, synced_at, balance_at, issue: String?
+    let available: Int?
+  }
+  struct Limit: Decodable, Identifiable {
+    let id, spent: Int
+    let name: String
+    let standard, override, amount: Int?
+  }
+  struct Deposit: Decodable {
+    let date, name: String
+    let account: Int
+  }
+  struct Payment: Decodable, Identifiable {
+    let id, account, amount: Int
+    let destination: Int?
+    let date, name: String
+  }
+  struct Bill: Decodable, Identifiable {
+    let id, source, name, date, freq: String
+    let issue, rule: String?
+    let account, destination, previous: Int?
+    let amount, remaining: Int
+    let edited, included: Bool
+    let confirmed, paid, skip, cleared: Bool?
+    let links, candidates: [Int]
+    var status: String {
+      if skip == true { return "Skipped" }
+      if cleared == true { return "Bank posted" }
+      if !links.isEmpty { return remaining == 0 ? "Matched" : "Part paid" }
+      if paid == true { return "Marked paid" }
+      if issue != nil { return "Check match" }
+      if confirmed == true { return "Confirmed" }
+      return source
+    }
+  }
+
+  let today, start, end, month, version: String
+  let payday: String?
+  let days, reserve, deductions, monthDays: Int
+  let left, available, budget: Int?
+  let pool, taken: [Int]
+  let warnings: [String]
+  let bills: [Bill]
+  let payments: [Payment]
+  let categories: [Limit]
+  let cash: [Cash]
+  let suggestions: [Deposit]
+
+  var interval: String {
+    guard let payday, days > 0 else { return "Choose payday and cash accounts" }
+    return today.day.label("MMM d") + " – " + payday.day.adding(.day, -1).label("MMM d")
+      + " · \(days) " + (days == 1 ? "day" : "days")
+  }
+  var upcoming: [Bill] { bills.filter { $0.remaining > 0 } }
+  @MainActor func concerns(_ store: Store) -> [String] {
+    var result = warnings
+    if !store.waiting.isEmpty { result.insert("Waiting entries could change this estimate.", at: 0) }
+    if let issue = store.syncIssues.first { result.insert(issue, at: 0) }
+    if store.offline { result.insert("Offline. Refresh before using these figures.", at: 0) }
+    return result
+  }
+}
+
+@MainActor @Observable private final class PlanModel {
+  var plan: Plan?
+  var error: String?
+  var saving = false
+  private var request = 0
+
+  func refresh(_ store: Store) async {
+    guard !saving else { return }
+    request += 1
+    let current = request
+    do {
+      let result = try await store.client.get("planning", Plan.self)
+      guard request == current, !Task.isCancelled else { return }
+      plan = result
+      error = nil
+    } catch {
+      guard request == current, !Task.isCancelled else { return }
+      self.error = error.localizedDescription
+    }
+  }
+  func change(_ store: Store, _ plan: Plan, _ fields: [String: Any]) async throws {
+    guard !saving else { throw Failure("A planning update is already in progress.") }
+    saving = true
+    request += 1
+    defer { saving = false }
+    var body = fields
+    body["version"] = plan.version
+    let data = try await store.client.write("planning", "POST", body)
+    self.plan = try JSONDecoder().decode(Plan.self, from: data)
+    error = nil
+  }
+}
+
+private enum PlanTab: String, Identifiable {
+  case bills = "Bills", cash = "Before payday", budgets = "Budgets"
+  var id: String { rawValue }
+}
+
+struct PlanningPreview: View {
+  @Environment(Store.self) private var store
+  @State private var model = PlanModel()
+  @State private var tab: PlanTab?
+  @State private var detail: Plan.Bill?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Button { tab = .bills } label: {
+        HStack {
+          Text("Upcoming bills").font(.headline)
+          Spacer()
+          Image(systemName: "calendar").foregroundStyle(Color.ocean)
+          Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
+        }.contentShape(Rectangle())
+      }.buttonStyle(.plain).accessibilityIdentifier("planningBills")
+      if let error = model.error {
+        Text(error).font(.footnote).foregroundStyle(Color.muted)
+        Button("Retry") { Task { await model.refresh(store) } }
+      } else if let plan = model.plan {
+        if plan.upcoming.isEmpty {
+          Text("No bills due in the next year.").font(.subheadline).foregroundStyle(Color.muted)
+        }
+        ForEach(plan.upcoming.prefix(3)) { bill in
+          Button { detail = bill } label: { PlanRow(bill: bill, today: plan.today) }.buttonStyle(Press())
+        }
+        Divider()
+        Button { tab = .cash } label: {
+          VStack(alignment: .leading, spacing: 5) {
+            HStack {
+              Text("Before payday").font(.headline)
+              Spacer()
+              Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
+            }
+            Text(plan.interval).font(.subheadline).foregroundStyle(Color.muted)
+            if let warning = plan.concerns(store).first, plan.days > 0 {
+              PlanWarning(text: warning)
+            }
+            if let left = plan.left, !store.offline {
+              HStack(alignment: .firstTextBaseline) {
+                Amount(value: left, size: 27)
+                Spacer()
+                if left >= 0 { Text(money(left / max(1, plan.days)) + " / day").font(.subheadline) }
+              }
+            } else if plan.days > 0 {
+              Text("Check cash inputs").foregroundStyle(Color.ocean)
+            }
+          }.contentShape(Rectangle())
+        }.buttonStyle(Press()).accessibilityIdentifier("planningCash")
+        Button { tab = .budgets } label: {
+          HStack {
+            Text("Category budgets")
+            Spacer()
+            if let budget = plan.budget {
+              Text(money(budget) + " left").monospacedDigit().foregroundStyle(Color.muted)
+            } else { Text("Set limits") }
+          }.font(.subheadline.weight(.medium)).frame(minHeight: 32).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("planningBudgets")
+      } else { ProgressView().frame(maxWidth: .infinity) }
+    }.surface(16)
+      .task(id: store.revision) { await model.refresh(store) }
+      .sheet(item: $detail) { bill in
+        NavigationStack {
+          BillDetail(model: model, id: bill.id).toolbar { Close() }
+        }.privacyCover()
+      }
+      .sheet(item: $tab) { choice in
+        NavigationStack {
+          Group {
+            if let plan = model.plan {
+              switch choice {
+              case .bills: BillAgenda(model: model, plan: plan)
+              case .cash: CashPlan(model: model, plan: plan)
+              case .budgets: BudgetPlan(model: model, plan: plan)
+              }
+            } else { ProgressView() }
+          }.navigationTitle(choice.rawValue).navigationBarTitleDisplayMode(.inline)
+            .toolbar { Close() }
+            .safeAreaInset(edge: .top) {
+              if let error = model.error {
+                Button("Refresh failed · Retry\n" + error) { Task { await model.refresh(store) } }
+                  .font(.footnote).padding(8).frame(maxWidth: .infinity).background(.regularMaterial)
+              }
+            }
+            .refreshable { await model.refresh(store) }
+        }.privacyCover()
+      }
+  }
+}
+
+private struct PlanWarning: View {
+  let text: String
+  var body: some View {
+    Label(text, systemImage: "exclamationmark.triangle")
+      .font(.footnote.weight(.medium)).foregroundStyle(Color.adaptive(0x934410, 0xFFB477))
+      .fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+private struct PlanRow: View {
+  @Environment(Store.self) private var store
+  let bill: Plan.Bill
+  let today: String
+  var body: some View {
+    HStack(spacing: 10) {
+      Logo(name: bill.name, category: nil, size: 34)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(bill.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+        Text(bill.date.day.label("MMM d") + " · " + (store.ledger.account(bill.account)?.name ?? "Check account"))
+          .font(.caption).foregroundStyle(Color.muted).lineLimit(2)
+      }
+      Spacer(minLength: 2)
+      VStack(alignment: .trailing, spacing: 3) {
+        Amount(value: bill.remaining == 0 ? bill.amount : bill.remaining, size: 16)
+          .strikethrough(bill.skip == true)
+        Text(bill.date < today && bill.remaining > 0 ? "Past due · " + bill.status : bill.status)
+          .font(.caption).foregroundStyle(bill.issue != nil || (bill.date < today && bill.remaining > 0)
+            ? Color.adaptive(0x934410, 0xFFB477) : Color.muted)
+      }
+    }.frame(minHeight: 44).contentShape(Rectangle()).accessibilityElement(children: .combine)
+  }
+}
+
+private struct BillAgenda: View {
+  @Environment(Store.self) private var store
+  let model: PlanModel
+  let plan: Plan
+  @State private var account = 0
+  @State private var view = 0
+  @State private var selection: String
+  @State private var position: String?
+  @State private var adding = false
+
+  init(model: PlanModel, plan: Plan) {
+    self.model = model
+    self.plan = plan
+    _selection = State(initialValue: plan.upcoming.first?.date ?? plan.today)
+  }
+  private var filtered: [Plan.Bill] { plan.bills.filter { account == 0 || $0.account == account } }
+  var body: some View {
+    let byDay = Dictionary(grouping: filtered, by: \.date)
+    VStack(spacing: 8) {
+      HStack {
+        Segments(["Agenda", "Calendar"], $view)
+        Menu {
+          Picker("Paying account", selection: $account) {
+            Text("All accounts").tag(0)
+            ForEach(store.ledger.accounts.filter { $0.kind == "cash" || $0.kind == "card" }) {
+              Text($0.name).tag($0.id)
+            }
+          }
+        } label: {
+          Label(store.ledger.account(account)?.name ?? "All", systemImage: "line.3.horizontal.decrease")
+            .font(.subheadline).lineLimit(1).frame(maxWidth: 115, minHeight: 44)
+        }
+      }.padding(.horizontal)
+      HStack {
+        DatePicker("Start", selection: Binding(get: { selection.day }, set: { choose($0.key) }),
+                   in: plan.start.day...plan.end.day, displayedComponents: .date)
+          .labelsHidden().accessibilityLabel("Selected date")
+        Spacer()
+        Button("Today") { choose(plan.today) }
+      }.padding(.horizontal)
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 10) {
+          if view == 1 {
+            BillCalendar(selection: selection, start: plan.start, end: plan.end, days: byDay) {
+              choose($0)
+            }.surface(12).id("calendar")
+          }
+          if view == 1 && byDay[selection] == nil {
+            Text("No bills on " + selection.day.label("MMM d")).foregroundStyle(Color.muted)
+          }
+          let dates = byDay.keys.sorted().filter { $0 >= selection }
+          if dates.isEmpty {
+            ContentUnavailableView("No upcoming bills", systemImage: "calendar",
+              description: Text("Choose an earlier date or add a bill to your plan."))
+          }
+          ForEach(dates, id: \.self) { key in
+            VStack(alignment: .leading, spacing: 10) {
+              Text(key.day.label("EEE, MMM d, yyyy")).font(.footnote.weight(.semibold)).foregroundStyle(Color.muted)
+              ForEach(byDay[key] ?? []) { bill in
+                NavigationLink {
+                  BillDetail(model: model, id: bill.id)
+                } label: {
+                  PlanRow(bill: bill, today: plan.today)
+                }.buttonStyle(Press())
+              }
+            }.surface(14)
+          }
+        }.scrollTargetLayout().padding(16)
+      }.scrollPosition(id: $position, anchor: .top)
+        .onChange(of: view) { _, mode in
+          if mode == 1 { position = "calendar" }
+          else { position = filtered.first { $0.date >= (visible ?? selection) }?.date }
+        }
+        .onChange(of: account) { _, _ in choose(selection) }
+        .onChange(of: position) { _, key in
+          if view == 0, let key, key != "calendar", key >= selection { visible = key }
+        }
+    }.screen()
+      .toolbar {
+        ToolbarItem(placement: .primaryAction) {
+          Button("Add bill", systemImage: "plus") { adding = true }
+        }
+      }
+      .sheet(isPresented: $adding) {
+        BillEditor(model: model, plan: plan, bill: nil, initial: max(plan.today, selection))
+      }
+  }
+  @State private var visible: String?
+  private func choose(_ date: String) {
+    selection = date
+    visible = date
+    position = view == 1 ? "calendar" : filtered.first { $0.date >= date }?.date
+  }
+}
+
+private struct BillCalendar: View {
+  let selection, start, end: String
+  let days: [String: [Plan.Bill]]
+  let select: (String) -> Void
+
+  var body: some View {
+    let first = (String(selection.prefix(7)) + "-01").day
+    let offset = Date.gregorian.component(.weekday, from: first) - 1
+    let n = Date.gregorian.range(of: .day, in: .month, for: first)?.count ?? 31
+    VStack {
+      HStack {
+        Button("Previous month", systemImage: "chevron.left") {
+          select(max(start, first.adding(.month, -1).key))
+        }.disabled(first.key <= start)
+        Spacer()
+        Text(first.label("MMMM yyyy")).font(.headline)
+        Spacer()
+        Button("Next month", systemImage: "chevron.right") {
+          select(first.adding(.month, 1).key)
+        }.disabled(first.adding(.month, 1).key > end)
+      }.labelStyle(.iconOnly).buttonStyle(.borderless)
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 1), count: 7), spacing: 4) {
+        ForEach(0..<7, id: \.self) { i in
+          Text(first.adding(.day, i - offset).label("EEEEE")).font(.caption).foregroundStyle(Color.muted)
+        }
+        ForEach(0..<(offset + n), id: \.self) { i in
+          if i < offset { Color.clear } else {
+            let date = first.adding(.day, i - offset).key
+            let rows = days[date] ?? []
+            Button { select(date) } label: {
+              VStack(spacing: 2) {
+                Text(String(i - offset + 1)).font(.subheadline.weight(.medium))
+                HStack(spacing: -2) {
+                  ForEach(rows.prefix(2)) { bill in
+                    Logo(name: bill.name, category: nil, size: 14)
+                  }
+                  if rows.count > 2 { Text("+\(rows.count - 2)").font(.system(size: 10)) }
+                }.frame(height: 15)
+              }.frame(maxWidth: .infinity, minHeight: 44)
+                .background(selection == date ? Color.ocean.opacity(0.16) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 12))
+            }.buttonStyle(.plain).disabled(date < start || date > end)
+              .accessibilityLabel(date.day.label("MMMM d") + ", \(rows.count) bills")
+              .accessibilityAddTraits(selection == date ? .isSelected : [])
+          }
+        }
+      }
+    }
+  }
+}
+
+private struct BillDetail: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let model: PlanModel
+  let id: String
+  @State private var edit = false
+  @State private var remove = false
+  @State private var message: String?
+
+  var body: some View {
+    Group {
+      if let plan = model.plan, let bill = plan.bills.first(where: { $0.id == id }) {
+        List {
+          Section {
+            PlanRow(bill: bill, today: plan.today)
+            LabeledContent("Source", value: bill.source + " · " + bill.freq.capitalized)
+            if let to = store.ledger.account(bill.destination) {
+              LabeledContent("To", value: to.name)
+            }
+            if let previous = bill.previous {
+              PlanWarning(text: "Changed from " + money(previous) + " to " + money(bill.amount))
+            }
+            if let issue = bill.issue { PlanWarning(text: issue) }
+            if !bill.links.isEmpty {
+              LabeledContent("Bill amount", value: money(bill.amount))
+              ForEach(plan.payments.filter { bill.links.contains($0.id) }) { payment in
+                LabeledContent(payment.name + " · " + payment.date.day.label("MMM d"),
+                               value: money(payment.amount))
+              }
+              LabeledContent("Remaining", value: money(bill.remaining))
+            }
+          } footer: {
+            Text("Changes apply only to this plan. They leave your ledger, bank, Wallet and recurring schedules unchanged.")
+          }
+          if bill.cleared != true {
+            Section("This occurrence") {
+              if bill.remaining > 0 {
+                Button(bill.source == "Expected" && bill.confirmed != true
+                       ? "Confirm or adjust" : "Change date or amount") { edit = true }
+              }
+              NavigationLink("Match from Activity") {
+                PaymentPicker(model: model, plan: plan, bill: bill)
+              }
+              if !bill.candidates.isEmpty || !bill.links.isEmpty || (bill.rule != nil && bill.issue != nil) {
+                Button("Keep separate from Activity") { run("distinct", plan) }
+              }
+              if bill.remaining > 0 {
+                Button("Already deducted from available cash") { run("paid", plan) }
+                Button("Skip this bill") { run("skip", plan) }
+              }
+              if bill.edited { Button("Reset this occurrence") { run("reset", plan) } }
+            }
+          }
+          if bill.rule != nil {
+            Section {
+              Button(bill.freq == "once" ? "Remove bill" : "Remove series", role: .destructive) {
+                remove = true
+              }
+            }
+          }
+          if let message { PlanWarning(text: message) }
+        }.disabled(model.saving)
+          .sheet(isPresented: $edit) {
+            BillEditor(model: model, plan: plan, bill: bill, initial: bill.date)
+          }
+          .confirmationDialog("Remove this bill and all its dates from the plan?", isPresented: $remove,
+                              titleVisibility: .visible) {
+            Button("Remove from plan", role: .destructive) { run("remove", plan) }
+          }
+      } else {
+        ContentUnavailableView("Bill no longer in plan", systemImage: "calendar")
+      }
+    }.navigationTitle("Bill details").navigationBarTitleDisplayMode(.inline)
+  }
+
+  private func run(_ action: String, _ plan: Plan) {
+    Task {
+      do {
+        try await model.change(store, plan, ["action": action, "id": id])
+        dismiss()
+      } catch { message = error.localizedDescription }
+    }
+  }
+}
+
+private struct PaymentPicker: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let model: PlanModel
+  let plan: Plan
+  let bill: Plan.Bill
+  @State private var selected: Set<Int> = []
+  @State private var search = ""
+  @State private var message: String?
+
+  var body: some View {
+    let matches = plan.payments.reversed().filter { p in
+      p.account == bill.account && p.destination == bill.destination
+        && (!plan.taken.contains(p.id) || bill.links.contains(p.id))
+        && abs(Date.gregorian.dateComponents([.day], from: bill.date.day, to: p.date.day).day ?? 32) <= 31
+    }
+    let total = matches.filter { selected.contains($0.id) }.reduce(0) { $0 + $1.amount }
+    List {
+      Section {
+        LabeledContent("Bill", value: money(bill.amount))
+        LabeledContent("Selected", value: money(total))
+        if total != bill.amount && !selected.isEmpty {
+          PlanWarning(text: total < bill.amount
+            ? "Part paid. The remaining amount stays in your plan."
+            : "This is more than the bill. Linking it will settle the full amount.")
+        }
+        if let message { PlanWarning(text: message) }
+      } footer: {
+        Text("Select one payment or several parts from the paying account within 31 days of the bill. Each payment can cover one bill.")
+      }
+      ForEach(matches.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) }) { p in
+        Button {
+          if !selected.insert(p.id).inserted { selected.remove(p.id) }
+        } label: {
+          HStack {
+            Image(systemName: selected.contains(p.id) ? "checkmark.circle.fill" : "circle")
+              .foregroundStyle(Color.ocean)
+            VStack(alignment: .leading) {
+              Text(p.name)
+              Text(p.date.day.label("MMM d") + (bill.candidates.contains(p.id) ? " · Possible match" : ""))
+                .font(.caption).foregroundStyle(Color.muted)
+            }
+            Spacer()
+            Amount(value: p.amount, size: 16)
+          }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+      }
+      if matches.isEmpty { Text("No eligible payments in Activity.").foregroundStyle(Color.muted) }
+    }.navigationTitle("Match payment").searchable(text: $search)
+      .onAppear { selected = Set(bill.links) }
+      .toolbar {
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Link") {
+            Task {
+              do {
+                try await model.change(store, plan, ["action": "link", "id": bill.id, "ids": Array(selected)])
+                dismiss()
+              } catch { message = error.localizedDescription }
+            }
+          }.disabled(selected.isEmpty || model.saving)
+        }
+      }
+  }
+}
+
+private func decimalText(_ cents: Int) -> String {
+  NSDecimalNumber(decimal: Decimal(cents) / 100).stringValue
+}
+
+private struct BillEditor: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let model: PlanModel
+  let plan: Plan
+  let bill: Plan.Bill?
+  @State private var name = ""
+  @State private var account = 0
+  @State private var frequency = "once"
+  @State private var amount: String
+  @State private var due: Date
+  @State private var message: String?
+
+  init(model: PlanModel, plan: Plan, bill: Plan.Bill?, initial: String) {
+    self.model = model
+    self.plan = plan
+    self.bill = bill
+    _due = State(initialValue: initial.day)
+    _amount = State(initialValue: bill.map { decimalText($0.amount) } ?? "")
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          if bill == nil {
+            TextField("Bill name", text: $name)
+            Picker("Pay from", selection: $account) {
+              Text("Choose").tag(0)
+              ForEach(store.ledger.accounts.filter { $0.active && ["cash", "card"].contains($0.kind) }) { a in
+                Text(a.name).tag(a.id)
+              }
+            }
+            Picker("Repeat", selection: $frequency) {
+              ForEach(["once", "weekly", "biweekly", "monthly", "quarterly", "yearly"], id: \.self) {
+                Text($0.capitalized).tag($0)
+              }
+            }
+          } else { Text(bill?.name ?? "").font(.headline) }
+          TextField("Amount in dollars", text: $amount).keyboardType(.decimalPad)
+          DatePicker("Due", selection: $due, in: plan.start.day...plan.end.day, displayedComponents: .date)
+        } footer: {
+          Text(bill == nil ? "Adds a reminder to your plan. No expenses will be created."
+               : "Confirms this date and amount in your plan only. Other dates stay unchanged.")
+        }
+        if let message { PlanWarning(text: message) }
+      }.navigationTitle(bill == nil ? "Add bill" : "Confirm bill").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          Close()
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Save") { save() }.disabled(model.saving || (parseCents(amount) ?? 0) <= 0
+              || (bill == nil && (name.trimmed.isEmpty || account == 0)))
+          }
+        }
+    }
+  }
+
+  private func save() {
+    guard let cents = parseCents(amount) else { return }
+    Task {
+      do {
+        try await model.change(store, plan, [
+          "action": bill == nil ? "add" : "adjust", "id": bill?.id ?? "",
+          "amount": decimalText(cents), "name": name, "account": account, "freq": frequency, "date": due.key,
+        ])
+        dismiss()
+      } catch { message = error.localizedDescription }
+    }
+  }
+}
+
+private struct CashPlan: View {
+  @Environment(Store.self) private var store
+  let model: PlanModel
+  let plan: Plan
+  @State private var edit = false
+  var body: some View {
+    List {
+      Section {
+        Button(plan.days == 0 ? "Set up before payday" : "Change payday, cash or reserve") { edit = true }
+        if plan.days > 0 {
+          ForEach(plan.concerns(store), id: \.self) { PlanWarning(text: $0) }
+          if let left = plan.left, model.error == nil, !store.offline {
+            PlanPace(title: left < 0 ? "Estimated shortfall" : "Estimated cash left",
+                     range: plan.interval, amount: left, days: plan.days)
+          } else {
+            Text("Estimate unavailable. Check the accounts and bills below.").foregroundStyle(Color.muted)
+          }
+        }
+      } footer: {
+        Text("Uses bank available cash through the day before your confirmed payday. Expected deposits and credit limits are excluded. Pending holds are never subtracted separately.")
+      }
+      if plan.days > 0 {
+        Section("Available cash") {
+          ForEach(plan.cash.filter { plan.pool.contains($0.id) }) { a in
+            VStack(alignment: .leading, spacing: 4) {
+              LabeledContent(a.name, value: a.available.map { money($0) } ?? "Unavailable")
+              Text(a.institution ?? "Bank").font(.footnote)
+              Text("Balance · " + stamp(a.balance_at) + "\nSync · " + stamp(a.synced_at))
+                .font(.caption).foregroundStyle(Color.muted)
+            }
+          }
+          LabeledContent("Available", value: plan.available.map { money($0) } ?? "Unavailable")
+          LabeledContent("Minimum reserve", value: money(-plan.reserve))
+        }
+        Section {
+          ForEach(plan.bills.filter(\.included)) { bill in
+            NavigationLink {
+              BillDetail(model: model, id: bill.id)
+            } label: {
+              PlanRow(bill: bill, today: plan.today)
+            }
+          }
+          LabeledContent("Deductions", value: money(-plan.deductions))
+        } header: {
+          Text("Bills included")
+        } footer: {
+          Text("Includes expected charges and card payments from selected cash accounts. Card purchases and transfers within the pool stay out.")
+        }
+        let others = plan.bills.filter { !$0.included && $0.date < (plan.payday ?? "") }
+        if !others.isEmpty {
+          Section("Other bills and payments") {
+            ForEach(others) { bill in
+              NavigationLink {
+                BillDetail(model: model, id: bill.id)
+              } label: {
+                PlanRow(bill: bill, today: plan.today)
+              }
+            }
+          }
+        }
+      }
+      Section {
+        NavigationLink {
+          BudgetPlan(model: model, plan: model.plan ?? plan)
+        } label: {
+          if let budget = plan.budget {
+            PlanPace(title: "Category budgets left", range: plan.month.day.label("MMMM yyyy"),
+                     amount: budget, days: plan.monthDays)
+          } else { Text("Set category budgets") }
+        }
+      } footer: {
+        Text("Monthly budgets track net spending across all accounts. They are separate from your cash estimate.")
+      }
+    }.sheet(isPresented: $edit) { ForecastEditor(model: model, plan: plan) }
+  }
+
+  private func stamp(_ value: String?) -> String {
+    guard let value, let date = try? Date(value, strategy: .iso8601) else { return "Unknown" }
+    return date.formatted(date: .abbreviated, time: .shortened)
+  }
+}
+
+private struct PlanPace: View {
+  let title, range: String
+  let amount, days: Int
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(title).font(.headline)
+      Text(range).font(.subheadline).foregroundStyle(Color.muted)
+      Amount(value: amount, size: 34)
+      if amount >= 0 && days > 0 {
+        Text(money(amount / days) + " per day").font(.subheadline.weight(.semibold))
+          .foregroundStyle(Color.ocean)
+      }
+    }.padding(.vertical, 5)
+  }
+}
+
+private struct ForecastEditor: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let model: PlanModel
+  let plan: Plan
+  @State private var payday: Date
+  @State private var pool: Set<Int>
+  @State private var reserve: String
+  @State private var message: String?
+
+  init(model: PlanModel, plan: Plan) {
+    self.model = model
+    self.plan = plan
+    let next = plan.days > 0 ? plan.payday : plan.suggestions.first?.date
+    _payday = State(initialValue: next?.day ?? plan.today.day.adding(.day, 1))
+    _pool = State(initialValue: Set(plan.pool).intersection(plan.cash.map(\.id)))
+    _reserve = State(initialValue: decimalText(plan.reserve))
+  }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          DatePicker("Next payday", selection: $payday,
+                     in: plan.today.day.adding(.day, 1)...plan.end.day, displayedComponents: .date)
+          LabeledContent("Reserve") {
+            TextField("Dollars", text: $reserve).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+          }
+        } footer: {
+          Text("Confirm the date you expect to be paid. You can change it whenever it moves.")
+        }
+        if !plan.suggestions.isEmpty {
+          Section("Scheduled deposits") {
+            ForEach(plan.suggestions.indices, id: \.self) { i in
+              let s = plan.suggestions[i]
+              Button {
+                payday = s.date.day
+              } label: {
+                LabeledContent(s.name + " · " + (store.ledger.account(s.account)?.name ?? "Unknown"),
+                               value: s.date.day.label("MMM d"))
+              }
+            }
+          }
+        }
+        Section("Cash accounts") {
+          ForEach(plan.cash) { account in
+            Toggle(isOn: Binding(get: { pool.contains(account.id) }, set: { selected in
+              if selected { pool.insert(account.id) } else { pool.remove(account.id) }
+            })) {
+              VStack(alignment: .leading, spacing: 3) {
+                Text(account.name)
+                if let issue = account.issue { PlanWarning(text: issue) }
+                else if let value = account.available { Text(money(value)).font(.footnote) }
+              }
+            }
+          }
+          if plan.cash.isEmpty { Text("Connect a cash account in Wallet to get started.") }
+        }
+        if let message { PlanWarning(text: message) }
+      }.navigationTitle("Cash estimate").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          Close()
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Confirm") { save() }
+              .disabled(model.saving || pool.isEmpty || (parseCents(reserve) ?? -1) < 0)
+          }
+        }
+    }
+  }
+  private func save() {
+    guard let cents = parseCents(reserve) else { return }
+    Task {
+      do {
+        try await model.change(store, plan, ["action": "forecast", "reserve": decimalText(cents),
+                                             "pool": Array(pool), "payday": payday.key])
+        dismiss()
+      } catch { message = error.localizedDescription }
+    }
+  }
+}
+
+private struct BudgetPlan: View {
+  @Environment(Store.self) private var store
+  let model: PlanModel
+  let plan: Plan
+  @State private var selected: Plan.Limit?
+  var body: some View {
+    List {
+      Section {
+        if let budget = plan.budget {
+          PlanPace(title: budget < 0 ? "Over budget" : "Left in budgeted categories",
+                   range: plan.month.day.label("MMMM yyyy") + " · \(plan.monthDays) days left",
+                   amount: budget, days: plan.monthDays)
+        } else { Text("Select a category to set its first monthly limit.") }
+      } footer: {
+        Text("Net spending includes refunds through today. Only active categories with a limit count toward this daily pace.")
+      }
+      Section("Spending categories") {
+        ForEach(plan.categories) { limit in
+          Button { selected = limit } label: {
+            VStack(alignment: .leading, spacing: 6) {
+              HStack {
+                Text(limit.name).font(.headline)
+                Spacer()
+                if let amount = limit.amount {
+                  Amount(value: amount - limit.spent, size: 17)
+                    .foregroundStyle(limit.spent > amount ? Color.red : Color.primary)
+                } else { Text("Set limit").foregroundStyle(Color.ocean) }
+              }
+              if let amount = limit.amount {
+                ProgressView(value: min(1, max(0, Double(limit.spent) / Double(max(1, amount)))))
+                  .tint(limit.spent > amount ? Color.red : Color.ocean)
+              }
+              Text(caption(limit)).font(.footnote).foregroundStyle(Color.muted)
+            }.padding(.vertical, 4).contentShape(Rectangle())
+          }.buttonStyle(.plain)
+        }
+        if plan.categories.isEmpty { Text("Add a spending category to set a budget.") }
+      }
+    }.navigationTitle("Budgets")
+      .sheet(item: $selected) { limit in
+        LimitEditor(model: model, month: plan.month, limit: limit)
+      }
+  }
+  private func caption(_ limit: Plan.Limit) -> String {
+    var value = money(limit.spent) + " spent"
+    if let amount = limit.amount { value += " of " + money(amount) }
+    if limit.override != nil { value += " · This month only" }
+    return value
+  }
+}
+
+private struct LimitEditor: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let model: PlanModel
+  let month: String
+  let limit: Plan.Limit
+  @State private var current = false
+  @State private var amount = ""
+  @State private var saving = false
+  @State private var message: String?
+  private var existing: Int? { current ? limit.override : limit.standard }
+
+  var body: some View {
+    NavigationStack {
+      Form {
+        Section {
+          Picker("Applies to", selection: $current) {
+            Text("Monthly default").tag(false)
+            Text(month.day.label("MMMM") + " only").tag(true)
+          }
+          TextField("Limit in dollars", text: $amount).keyboardType(.decimalPad)
+          LabeledContent("Default", value: limit.standard.map { money($0) } ?? "None")
+          LabeledContent(month.day.label("MMMM"), value: limit.override.map { money($0) } ?? "Uses default")
+        } footer: {
+          Text("A monthly override takes priority over the default. A limit of zero still tracks spending.")
+        }
+        if existing != nil {
+          Button(current ? "Clear override" : "Clear default", role: .destructive) { save(nil) }
+        }
+        if let message { PlanWarning(text: message) }
+      }.navigationTitle(limit.name).navigationBarTitleDisplayMode(.inline)
+        .onAppear { current = limit.override != nil }
+        .onChange(of: current, initial: true) { _, _ in amount = existing.map(decimalText) ?? "" }
+        .disabled(saving)
+        .toolbar {
+          Close()
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Save") {
+              if let value = parseCents(amount) { save(value) }
+            }.disabled(saving || (parseCents(amount) ?? -1) < 0)
+          }
+        }
+    }
+  }
+  private func save(_ value: Int?) {
+    saving = true
+    Task {
+      defer { saving = false }
+      do {
+        var body: [String: Any] = ["amount": NSNull()]
+        if let value { body["amount"] = decimalText(value) }
+        if current { body["month"] = month }
+        try await store.client.write("budgets/\(limit.id)", "PUT", body)
+        await model.refresh(store)
+        await store.refresh()
+        dismiss()
+      } catch { message = error.localizedDescription }
+    }
+  }
+}

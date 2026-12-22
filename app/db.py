@@ -91,6 +91,37 @@ def set_setting(con, key: str, value: str) -> None:
     con.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, value))
 
 
+def public_settings(con) -> dict[str, str]:
+    return dict(con.execute("SELECT key,value FROM settings WHERE key NOT GLOB 'internal:*' "
+                            "AND key NOT GLOB 'bank_open:*' AND key NOT GLOB 'bank_offset:*' "
+                            "AND key NOT GLOB 'bank_undone:*'"))
+
+
+def reserve_ids(con, table: str, *, allocate=False) -> int:
+    """Remember the high-water mark before a delete or allocation. Existing accounts/categories
+    lack AUTOINCREMENT. Include ids referenced by old Recently Deleted snapshots on first use."""
+    if table not in ("accounts", "categories"):
+        raise ValueError("Not a ledger identity table")
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
+    key = f"internal:last:{table}"
+    saved = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    if saved:
+        last = int(saved[0])
+    else:
+        fields = ("from_id", "to_id") if table == "accounts" else ("category_id",)
+        last = max(con.execute("SELECT MAX(json_extract(row, ?)) FROM deleted",
+                               (f"$.{field}",)).fetchone()[0] or 0 for field in fields)
+    current = con.execute(f"SELECT MAX(id) FROM {table}").fetchone()[0] or 0
+    result = max(last, current) + int(allocate)
+    set_setting(con, key, str(result))
+    return result
+
+
+def next_id(con, table: str) -> int:
+    return reserve_ids(con, table, allocate=True)
+
+
 def load_accounts(con, active_only=True) -> list[Account]:
     q = "SELECT * FROM accounts" + (" WHERE active=1" if active_only else "") + " ORDER BY sort, id"
     return [Account(r["id"], r["name"], r["kind"], r["start_balance"], r["apy"],

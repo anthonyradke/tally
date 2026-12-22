@@ -31,13 +31,13 @@ def _undo(cx, aid):
 
 # ---------- M1: Undo restores into the same category or not at all ----------
 
-def test_undo_refuses_when_the_old_category_was_deleted_and_its_id_reused(cx, client, hand, world):
+def test_undo_refuses_when_the_old_category_was_deleted_and_replaced(cx, client, hand, world):
     extra = _hobbies(client, hand, ("m1", "m2", "m3"))
     out = _fix(cx, hand["m1"], category="Gas", same_for_all_from_merchant=True).json()
     assert out["count"] == 3
     assert client.delete(f"/api/categories/{extra}").status_code == 204
     new = client.post("/api/categories", json={"name": "Medical", "type": "Spending"}).json()["id"]
-    assert new == extra  # SQLite hands the deleted id to the next category
+    assert new > extra  # Deleted identities must never be assigned again.
     before = _entries(client)
     u = _undo(cx, out["action_id"])
     assert u.status_code == 409, u.text

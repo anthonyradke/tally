@@ -19,6 +19,7 @@ How a row becomes an entry, best first:
 """
 from __future__ import annotations
 import logging
+from contextlib import closing
 import os
 import re
 import sqlite3
@@ -30,7 +31,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from . import plaid, rules, untrusted_text
+from . import bank_offsets, names as naming, plaid, rules, untrusted_text
 from .bank_moves import PAIR_DAYS, SURE_PFC, app, by_plaid, maybe, obvious, pairs
 from .bank_nameless import nameless
 from .bank_names import _generic, _title, clean, keys, name_for  # noqa: F401 - bank.clean, bank.keys, ... for callers
@@ -228,6 +229,11 @@ def add_item(bcon, access_token: str, item_id: str) -> int:
 
 def _store_accounts(bcon, iid: int, accounts: list[dict]) -> None:
     for a in accounts:
+        owner = bcon.execute("SELECT item_id FROM accounts WHERE plaid_id=?", (a["account_id"],)).fetchone()
+        if owner and owner[0] != iid:
+            # Never overwrite another connection's balances. Any transaction referring
+            # to this foreign id will fail the per-item lookup and roll back the page.
+            continue
         b = a.get("balances") or {}
         bcon.execute(
             "INSERT INTO accounts(item_id, plaid_id, name, official_name, mask, type, subtype, current, available,"
@@ -252,12 +258,17 @@ def _row(t: dict) -> tuple:
 
 
 def _upsert(bcon, t: dict, accounts: dict[str, int]) -> None:
-    aid = accounts.get(t["account_id"])
+    aid = accounts.get(t.get("account_id"))
     if aid is None:
-        return
+        raise plaid.PlaidError("ACCOUNTS_UNAVAILABLE", "Couldn't load a new account. Try again shortly.")
     r = _row(t)
-    old = bcon.execute("SELECT status, how, amount, date, authorized_date, was_amount FROM txns WHERE plaid_id=?",
+    old = bcon.execute("SELECT * FROM txns WHERE plaid_id=?",
                        (t["transaction_id"],)).fetchone()
+    if old and old["account_id"] != aid:
+        raise plaid.PlaidError("ACCOUNT_CONFLICT", "A bank row changed accounts. Check this connection.")
+    if old and old["how"] == "reversal":
+        _reinstate(bcon, old, old["id"])
+        old = bcon.execute("SELECT * FROM txns WHERE id=?", (old["id"],)).fetchone()
     bcon.execute(
         "INSERT INTO txns(plaid_id, date, authorized_date, raw, merchant, entity, counterparty, amount, pending,"
         " pending_id, pfc, pfc_detail, logo, website, pfc_conf, account_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
@@ -276,11 +287,62 @@ def _upsert(bcon, t: dict, accounts: dict[str, int]) -> None:
     pend = t.get("pending_transaction_id")
     if pend and pend != t["transaction_id"] and not t.get("pending"):
         # The posted copy of a charge seen while pending: keep what was decided about it.
-        old = bcon.execute("SELECT status, txn_id, how, decided_at FROM txns WHERE plaid_id=?", (pend,)).fetchone()
+        old = bcon.execute("SELECT status, txn_id, how, decided_at FROM txns WHERE plaid_id=? AND account_id=? AND pending=1", (pend, aid)).fetchone()
         if old and old["status"] != "new" and not (old["how"] == "zero" and r[7]):
             bcon.execute("UPDATE txns SET status=?, txn_id=?, how=?, decided_at=? WHERE plaid_id=?",
                          (*old, t["transaction_id"]))
-        bcon.execute("DELETE FROM txns WHERE plaid_id=?", (pend,))
+        bcon.execute("DELETE FROM txns WHERE plaid_id=? AND account_id=? AND pending=1", (pend, aid))
+
+
+def _reinstate(bcon, old, bid):
+    """Move the original decision to a unique replacement, retaining the ledger entry."""
+    key = f"reversal:{old['id']}"
+    how = get_meta(bcon, key) or "matched"
+    bcon.execute("UPDATE txns SET status='linked', how=?, txn_id=?, decided_at=? WHERE id=?",
+                 (how, old["txn_id"], old["decided_at"], bid))
+    bcon.execute("DELETE FROM meta WHERE key=?", (key,))
+    if old["id"] != bid:
+        bcon.execute("DELETE FROM txns WHERE id=?", (old["id"],))
+
+
+def _removed(bcon, iid, plaid_id):
+    row = bcon.execute("SELECT t.* FROM txns t JOIN accounts a ON a.id=t.account_id "
+                       "WHERE t.plaid_id=? AND a.item_id=?", (plaid_id, iid)).fetchone()
+    if not row:
+        return 0
+    if row["pending"] or row["status"] == "new":
+        bcon.execute("DELETE FROM txns WHERE id=?", (row["id"],))
+    elif row["status"] == "linked":
+        bcon.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (f"reversal:{row['id']}", row["how"]))
+        bcon.execute("UPDATE txns SET status='ignored', how='reversal' WHERE id=?", (row["id"],))
+    return 1
+
+
+def _replacements(bcon, iid, incoming):
+    """Reissues can arrive on a later page or sync. Hold ambiguous candidates for review."""
+    if not incoming:
+        return
+    removed = bcon.execute("SELECT t.* FROM txns t JOIN accounts a ON a.id=t.account_id "
+                           "WHERE a.item_id=? AND t.how='reversal'", (iid,)).fetchall()
+    candidates = {}
+    for old in removed:
+        rows = bcon.execute("SELECT * FROM txns WHERE account_id=? AND pending=0 AND status='new' "
+                            "AND how IS NULL", (old["account_id"],))
+        for new in rows:
+            if new["plaid_id"] not in incoming:
+                continue
+            if abs((_day(old) - _day(new)).days) > WINDOW or (old["amount"] > 0) != (new["amount"] > 0):
+                continue
+            same = (bool(old["raw"]) and old["raw"] == new["raw"]) or bool(set(keys(old)) & set(keys(new)))
+            if old["amount"] == new["amount"] or same:
+                candidates.setdefault(new["id"], []).append((old, same and old["amount"] == new["amount"]))
+    totals = Counter(o["id"] for hits in candidates.values() for o, _ in hits)
+    for bid, hits in candidates.items():
+        old, exact = hits[0]
+        if exact and len(hits) == totals[old["id"]] == 1:
+            _reinstate(bcon, old, bid)
+        else:
+            bcon.execute("UPDATE txns SET how='possible_reissue' WHERE id=?", (bid,))
 
 
 def _connected(bcon, iid: int, token: str) -> bool:
@@ -302,7 +364,14 @@ def sync_item(bcon, iid: int) -> dict:
     with _lock_guard:
         lock = _sync_locks.setdefault(iid, threading.Lock())
     with lock:
-        return _sync_item(bcon, iid)
+        it = bcon.execute("SELECT id, access_token FROM items WHERE id=?", (iid,)).fetchone()
+        if not it:
+            return {}
+        try:
+            return _sync_item(bcon, iid)
+        except plaid.PlaidError as e:
+            _sync_error(bcon, it, e.code)
+            raise
 
 
 def _sync_item(bcon, iid: int) -> dict:
@@ -327,14 +396,15 @@ def _sync_item(bcon, iid: int) -> dict:
         except plaid.PlaidError as e:
             if e.code == "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION":
                 continue
-            _sync_error(bcon, it, e.code)
             raise
         break
     else:
         raise plaid.PlaidError("SYNC_RETRIES", "The bank kept changing during sync; try again shortly.")
+    account_error = None
     try:
         accounts = plaid.accounts(it["access_token"])
-    except plaid.PlaidError:
+    except plaid.PlaidError as e:
+        account_error = e
         accounts = None  # known accounts can still take transactions
     with settling, bcon:
         if not _connected(bcon, iid, it["access_token"]):
@@ -346,16 +416,12 @@ def _sync_item(bcon, iid: int) -> dict:
         for page in pages:
             for kind in ("added", "modified"):
                 for t in page.get(kind, []):
-                    if accounts is None and t["account_id"] not in accts:
-                        # Retry this page from the last committed cursor once we can map the new account.
-                        raise plaid.PlaidError("ACCOUNTS_UNAVAILABLE", "Couldn't load a new account. Try again shortly.")
                     _upsert(bcon, t, accts)
                     counts[kind] += 1
+        for page in pages:
             for t in page.get("removed", []):
-                # A removed row that was already paired keeps its entry; the entry is the user's. A pending hold
-                # goes whatever was decided: nothing stands for it, and it would count as pending forever.
-                counts["removed"] += bcon.execute("DELETE FROM txns WHERE plaid_id=? AND (status='new' OR pending=1)",
-                                                  (t["transaction_id"],)).rowcount
+                counts["removed"] += _removed(bcon, iid, t["transaction_id"])
+        _replacements(bcon, iid, {t["transaction_id"] for page in pages for t in page.get("added", [])})
         # A zero-dollar hold can post for a real amount. Only dismiss posted zeroes.
         bcon.execute("UPDATE txns SET status='ignored', how='zero', decided_at=? WHERE status='new' AND pending=0 AND amount=0",
                      (_now(),))
@@ -368,6 +434,13 @@ def _sync_item(bcon, iid: int) -> dict:
                      (_now(),))
         repaired = get_meta(bcon, f"repair:{iid}") is not None  # update mode was opened for it since
         # Preserve a newer item error sent by a webhook while the network request was in flight.
+        if account_error:
+            bcon.execute("UPDATE items SET cursor=? WHERE id=?", (cursor, iid))
+            from .bank_status import RELINK
+            if it["error"] not in RELINK or account_error.code in RELINK:
+                bcon.execute("UPDATE items SET error=? WHERE id=? AND error IS ?",
+                             (account_error.code, iid, it["error"]))
+            return {**counts, "error": account_error.code, "message": account_error.message}
         bcon.execute("UPDATE items SET cursor=?, synced_at=?, error=CASE WHEN error IS NOT ? OR "
                      f"(error IN ({','.join('?' * len(WARNINGS))}) AND NOT ?) THEN error END WHERE id=?",
                      (cursor, _now(), it["error"], *WARNINGS, repaired, iid))
@@ -484,8 +557,12 @@ def start_for(st, acct_id: int) -> str:
 
 def assign(bcon, st, aid: int, target: Optional[int]) -> None:
     """Make bank account `aid` the ledger account `target`, or none (`skip`: asked and answered, don't ask again)."""
-    since = start_for(st, target) if target is not None else None
-    bcon.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=? WHERE id=?",
+    before = bcon.execute("SELECT * FROM accounts WHERE id=?", (aid,)).fetchone()
+    if before["tally_account_id"] == target and (target is not None or before["skip"]):
+        return
+    since = before["since"] if before["tally_account_id"] or before["skip"] or before["since"] else (
+        start_for(st, target) if target is not None else None)
+    bcon.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=?, anchor=0 WHERE id=?",
                  (target, since, int(target is None), aid))
 
 
@@ -544,17 +621,16 @@ def forget(bcon, iid: int) -> None:
     their entries again."""
     bcon.execute("INSERT OR IGNORE INTO forgotten(account, day, amount, raw) SELECT a.tally_account_id, "
                  "COALESCE(t.authorized_date, t.date), t.amount, t.raw FROM txns t JOIN accounts a ON a.id=t.account_id "
-                 "WHERE a.item_id=? AND a.tally_account_id IS NOT NULL AND t.status='ignored' AND t.pending=0 AND t.amount!=0", (iid,))
+                 "WHERE a.item_id=? AND a.tally_account_id IS NOT NULL AND t.status='ignored' AND t.how IS NOT 'reversal' AND t.pending=0 AND t.amount!=0", (iid,))
 
 
 def ask(bcon) -> list[dict]:
-    """Everyday accounts (checking, savings, cards) nobody has said yet are or aren't one of the ledger's."""
+    """Eligible accounts still awaiting a tracking choice."""
     return [{"id": r["id"], "name": r["name"], "mask": r["mask"], "institution": untrusted_text.clean(r["institution"], 120),
              "kinds": list(kinds_for(r))}
             for r in bcon.execute(
                 "SELECT a.*, i.institution FROM accounts a JOIN items i ON i.id=a.item_id WHERE a.tally_account_id IS "
-                "NULL AND a.skip=0 AND (a.type='credit' OR (a.type='depository' AND a.subtype IN ('checking',"
-                "'savings'))) ORDER BY a.id")]
+                "NULL AND a.skip=0 AND a.type IN ('credit','depository','loan','investment') ORDER BY a.id")]
 
 
 # ---------- pairing with the ledger ----------
@@ -562,13 +638,30 @@ def ask(bcon) -> list[dict]:
 def _mapped(bcon, st) -> dict[int, int]:
     """bank account id -> ledger account id, for connected accounts whose ledger account takes transactions."""
     return {r["id"]: r["tally_account_id"] for r in bcon.execute(
-        "SELECT id, tally_account_id FROM accounts WHERE tally_account_id IS NOT NULL")
-        if r["tally_account_id"] in st.acct and st.acct[r["tally_account_id"]].kind in SYNCED_KINDS}
+        "SELECT * FROM accounts WHERE tally_account_id IS NOT NULL")
+        if r["tally_account_id"] in st.acct and st.acct[r["tally_account_id"]].kind in SYNCED_KINDS
+        and st.acct[r["tally_account_id"]].kind in kinds_for(r)}
 
 
 def _out(t: Txn, acct: int) -> bool:
     """Whether an entry takes money out of the account (as Plaid would sign it positive)."""
     return (t.from_id == acct) == (t.amount > 0)
+
+
+def same_side(t, acct, amount):
+    return bool(acct and amount and acct in (t.from_id, t.to_id) and _out(t, acct) == (amount > 0))
+
+
+def validate_edit(t):
+    """Called under the decision lock before an edit. Tips may change the amount."""
+    if not t.id or not os.path.exists(os.environ.get("TALLY_BANK_DB", "data/bank.db")):
+        return
+    from .inputs import bad
+    with closing(connect()) as b:
+        for r in b.execute("SELECT a.tally_account_id, t.amount FROM txns t JOIN accounts a ON a.id=t.account_id "
+                           "WHERE t.status='linked' AND t.txn_id=?", (t.id,)):
+            if not same_side(t, r[0], r[1]):
+                bad("Keep the bank account and direction on this entry or unlink it first.")
 
 
 def fits(t: Txn, acct: int, plaid_amount: int) -> bool:
@@ -585,9 +678,20 @@ def link(bcon, st) -> int:
     """Check every pairing against the ledger and pair new rows with entries already there. Returns how many rows
     were newly paired."""
     entries = {t.id: t for t in st.txns}
+    # The first share retains the original purchase's link. Siblings are never extra purchases.
+    for group in st.con.execute("SELECT MIN(id), SUM(amount), GROUP_CONCAT(id) FROM transactions "
+                                "WHERE length(split_group)=32 "
+                                "GROUP BY split_group, from_account_id HAVING COUNT(*)>1 AND SUM(to_account_id IS NULL)=1"):
+        if group[0] in entries:
+            entries[group[0]] = replace(entries[group[0]], amount=group[1])
+            for tid in map(int, group[2].split(",")):
+                if tid != group[0]:
+                    entries.pop(tid, None)
     mapped = _mapped(bcon, st)
     # An entry put back (Undo of a delete) takes back the rows set aside when it went.
-    back = [r["id"] for r in bcon.execute("SELECT * FROM txns WHERE status='ignored' AND txn_id IS NOT NULL")
+    back = [r["id"] for r in bcon.execute(
+        "SELECT * FROM txns WHERE (status='ignored' AND how IS NOT 'reversal' OR status='new' AND how='deleted') "
+        "AND txn_id IS NOT NULL")
             if r["txn_id"] in entries and r["account_id"] in mapped
             and fits(entries[r["txn_id"]], mapped[r["account_id"]], r["amount"])]
     bcon.executemany("UPDATE txns SET status='linked' WHERE id=?", [(i,) for i in back])
@@ -600,13 +704,19 @@ def link(bcon, st) -> int:
                      [(_now(), r["id"]) for r in gone if r["txn_id"] in auto])
     # Any other entry deleted (or a fresh copy of the ledger without it): its rows wait in the inbox again, marked
     # `deleted` so nothing adds them by itself; a copy's own entries pair with them again just below.
-    bcon.executemany("UPDATE txns SET status='new', txn_id=NULL, how='deleted', decided_at=? WHERE id=?",
+    bcon.executemany("UPDATE txns SET status='new', how='deleted', decided_at=? WHERE id=?",
                      [(_now(), r["id"]) for r in gone if r["txn_id"] not in auto])
-    # One bank row per ledger account per entry: a transfer holds one row from each side, never two from one.
+    # A changed account or sign cannot keep a link. Leave the entry alone and require manual review.
+    broken = [r for r in bcon.execute("SELECT * FROM txns WHERE status='linked'")
+              if not same_side(entries[r["txn_id"]], mapped.get(r["account_id"]), r["amount"])]
+    bcon.executemany("UPDATE txns SET status='new', txn_id=NULL, how='review' WHERE id=?",
+                     [(r["id"],) for r in broken])
+    # Reserve a removed leg until a replacement is confirmed. Ordinary date/amount matching
+    # must not fill that slot from an unrelated charge already in the inbox.
     taken: set[tuple[int, int]] = {(mapped.get(r["account_id"]), r["txn_id"]) for r in bcon.execute(
-        "SELECT account_id, txn_id FROM txns WHERE status='linked'")}
+        "SELECT account_id, txn_id FROM txns WHERE status='linked' OR how='reversal'")}
     fresh = [r for r in bcon.execute("SELECT * FROM txns WHERE status='new' AND pending=0 ORDER BY date, id")
-             if r["account_id"] in mapped]
+             if r["account_id"] in mapped and r["how"] not in ("review", "possible_reissue")]
     # Entries by (account, size), oldest first: each row looks only at the few entries of its own size.
     index: dict[tuple[int, int], list[Txn]] = {}
     if fresh:
@@ -715,11 +825,14 @@ def _by_default(st, r) -> Optional[int]:
     return None
 
 
+MANUAL = ("deleted", "review", "possible_reissue")
+
+
 def auto_ok(g: "Guess", r) -> bool:
     """Whether a guess is safe to add without asking: filed the same way every time before, both sides of a move
     between your own accounts that the bank (or your history) says are a move, or a named merchant Plaid is sure of
     (by its category, or as you filed it last). Anything else waits for an answer."""
-    if g.category_id is None or g.unclear:
+    if g.category_id is None or g.unclear or ("how" in r.keys() and r["how"] in MANUAL):
         return False
     if g.source == "rule":
         return g.confidence == "sure"
@@ -783,7 +896,9 @@ def banks(bcon) -> dict[int, str]:
 def moves(bcon, st, mapped=None) -> dict:
     """Each waiting posted row -> the waiting row on the other side of the same move (bank_moves.pairs)."""
     mapped = mapped if mapped is not None else _mapped(bcon, st)
-    rows = bcon.execute("SELECT * FROM txns WHERE status='new' AND pending=0 ORDER BY date, id").fetchall()
+    rows = bcon.execute("SELECT t.* FROM txns t JOIN accounts a ON a.id=t.account_id "
+                        "WHERE status='new' AND pending=0 AND (a.since IS NULL OR COALESCE(t.authorized_date,t.date)"
+                        ">=a.since) ORDER BY date,t.id").fetchall()
     return pairs(rows, mapped, {a.id: a.kind for a in st.accounts}, banks(bcon))
 
 
@@ -827,7 +942,26 @@ def guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, ctx=None) 
     transfer a payment-app row could have been."""
     from . import bank_unclear
     g = _guess(bcon, st, r, seen, pfc, mapped, paired, ctx.banks if ctx is not None else None)
-    return g if g.source == "rule" else bank_unclear.mark(g, r, st, ctx)
+    if g.source != "rule":
+        g = bank_unclear.mark(g, r, st, ctx)
+    if g.category_id in st.cat and not g.pair_id and st.cat[g.category_id].type in MOVES:
+        # Keep descriptive hints such as "Credit Card Payment", but never a learned
+        # account. A bank leg or the owner's explicit selection must confirm that.
+        if g.source == "history" and g.from_id and g.to_id:
+            if r["amount"] > 0:
+                g.to_id = None
+            else:
+                g.from_id = None
+            g.confidence = "guess"
+            g.unclear = {"kind": "move", "reason": "Only one side of this payment is available.",
+                         "question": "Which other account was involved?"}
+        if st.cat[g.category_id].type == "Transfer" and not g.unclear:
+            g.unclear = {"kind": "move", "reason": "No matching bank row confirms the other account.",
+                         "question": "Which other account was involved?"}
+    if "how" in r.keys() and r["how"] in MANUAL:
+        g.unclear = {"kind": "review", "reason": "This row needs manual review.",
+                     "question": "Is this a replacement?" if r["how"] == "possible_reissue" else "How should this be filed?"}
+    return g
 
 
 def _guess(bcon, st, r, seen=None, pfc=None, mapped=None, paired=None, inst=None) -> Guess:
@@ -933,8 +1067,12 @@ def inbox(bcon, st) -> list[dict]:
     mapped = _mapped(bcon, st)
     ctx = bank_unclear.context(bcon, st, mapped)
     names = {r["id"]: r for r in bcon.execute("SELECT id, name, mask, tally_account_id, since FROM accounts")}
+    opened = bank_offsets.openings(st.con)
+    prior = naming.snapshots(st.con, ctx.entries) if seen else {}
+    rules_version = naming.digest(rules.snapshot(st.con))
+    from .inputs import far
     rows = bcon.execute("SELECT * FROM txns WHERE status='new' ORDER BY pending, date DESC, id DESC").fetchall()
-    posted = [r for r in rows if not r["pending"]]
+    posted = [r for r in rows if not r["pending"] and not _before(r, names[r["account_id"]]["since"])]
     kinds = {a.id: a.kind for a in st.accounts}
     paired = pairs(posted, mapped, kinds, ctx.banks)
     ctx.maybe = maybe(posted, mapped, kinds)
@@ -945,11 +1083,27 @@ def inbox(bcon, st) -> list[dict]:
         item = {"id": r["id"], "date": r["date"], "authorized_date": r["authorized_date"], "raw": r["raw"],
                 "merchant": r["merchant"], "logo": r["logo"], "amount": r["amount"], "pending": bool(r["pending"]),
                 "account_id": mapped[r["account_id"]], "bank_account": names[r["account_id"]]["name"],
-                "guess": None, "same": None}
+                "mask": names[r["account_id"]]["mask"], "institution": untrusted_text.clean(ctx.banks.get(r["account_id"]), 120),
+                "opening": bank_offsets.key(mapped[r["account_id"]], r) in opened,
+                "guess": None, "same": None, "eligible": False}
         if not r["pending"]:
             g = guess(bcon, st, r, seen, pfc, mapped, paired, ctx)
             item["guess"] = g.__dict__
             item["same"] = bank_unclear.same(ctx, r, g)
+            pair = paired.get(r["id"]) if g.pair_id else None
+            when = min(_day(r), _day(pair)) if pair else _day(r)
+            t = Txn(None, when, g.what, g.category_id, g.from_id, g.to_id, g.amount)
+            item["eligible"] = bool(g.what and not g.unclear and g.category_id in st.cat
+                                    and g.category_id not in st.inactive_categories
+                                    and not any(a in st.hidden for a in (t.from_id, t.to_id))
+                                    and st.start <= when <= far(st.today)
+                                    and not (pair and pair["how"] in MANUAL)
+                                    and not (st.cat[g.category_id].type == "Money in" and r["amount"] > 0)
+                                    and not validate(t, st.cat[g.category_id].type, st.acct)
+                                    and fits(t, item["account_id"], r["amount"]))
+        past = [prior.get(tid) for tid in (item["same"] or {}).get("ids", [])]
+        other = paired.get(r["id"])
+        item["version"] = naming.digest([item, dict(r), dict(other) if other else None, past, rules_version])
         out.append(item)
     return out
 
@@ -982,6 +1136,8 @@ def groups(bcon, st):
         batch["total_cents"] += abs(item["amount"])
         batch["ids"].append(item["id"])
         batch["rows"].append(item)
+        if g["unclear"] and not batch["question"]:
+            batch["question"] = g["unclear"].get("question")
         if batch["account_id"] != item["account_id"]:
             batch["account_id"] = None
         if batch["suggested_category_id"] != g["category_id"]:
@@ -1017,6 +1173,9 @@ def follow(bcon, con, st) -> int:
         if bcon.execute("SELECT COUNT(*) FROM txns WHERE txn_id=? AND status='linked'", (t.id,)).fetchone()[0] > 1:
             continue
         sign = 1 if t.amount == r["was_amount"] else -1 if t.amount == -r["was_amount"] else 0
+        if (t.from_id and t.to_id) or r["amount"] * r["was_amount"] <= 0 or con.execute(
+                "SELECT 1 FROM transactions WHERE id=? AND split_group IS NOT NULL", (t.id,)).fetchone():
+            continue
         if not sign or t.date.isoformat() != r["was_day"]:
             continue  # edited since: yours now
         day = _day(r)
@@ -1031,6 +1190,16 @@ def follow(bcon, con, st) -> int:
 def reconciliation(bcon, st) -> dict[int, dict]:
     """Per bank account, in cents. Totals use Plaid signs and the same cutoff as Check-In."""
     result = {}
+    opened = bank_offsets.openings(st.con)
+    counts, amounts = Counter(), Counter()
+    if opened:
+        for r in bcon.execute("SELECT t.*,a.tally_account_id FROM txns t JOIN accounts a ON a.id=t.account_id "
+                              "WHERE status='new' AND pending=0 AND (a.since IS NULL OR COALESCE(t.authorized_date,t.date)>=a.since)"):
+            mark = bank_offsets.key(r["tally_account_id"], r)
+            if mark in opened:
+                counts[r["account_id"]] += 1
+                amounts[r["account_id"]] += opened[mark]
+    reversed_counts = dict(bcon.execute("SELECT account_id,COUNT(*) FROM txns WHERE how='reversal' GROUP BY account_id"))
     for a in bcon.execute("""
         SELECT a.id, a.tally_account_id, a.current, a.balance_at,
                SUM(CASE WHEN t.pending=1 THEN t.amount ELSE 0 END) pending_total,
@@ -1042,24 +1211,30 @@ def reconciliation(bcon, st) -> dict[int, dict]:
     """):
         acct = st.acct.get(a["tally_account_id"])
         if acct:
-            result[a["id"]] = {"bank_current": a["current"], "balance_at": a["balance_at"],
+            balance = st.current.balances.get(acct.id, acct.start_balance)
+            delta = (a["unreviewed_total"] - amounts[a["id"]]) * (1 if acct.kind == "card" else -1)
+            result[a["id"]] = {"opening_count": counts[a["id"]], "reversals": reversed_counts.get(a["id"], 0),
+                               "projected_balance": balance + delta if acct.kind in SYNCED_KINDS else balance,
+                               "bank_current": a["current"], "balance_at": a["balance_at"],
                                "ledger_balance": st.current.balances.get(acct.id, acct.start_balance),
                                **{k: a[k] if acct.kind in SYNCED_KINDS else 0
                                   for k in ("pending_total", "unreviewed_count", "unreviewed_total")}}
     return result
 
 
-def anchor(bcon, con, st, account_ids: set[int] | None = None) -> int:
+def anchor(bcon, con, st, account_ids: set[int] | None = None, *, initialize=False) -> int:
     """Initialize or explicitly reconcile selected accounts. Never called by routine settlement."""
     row = next((r for r in st.rows if r.month == st.today.replace(day=1)), st.rows[-1] if st.rows else None)
     if row is None:
         return 0
     n = 0
-    for a in bcon.execute("SELECT tally_account_id, current FROM accounts WHERE anchor=1 AND current IS NOT NULL "
+    for a in bcon.execute("SELECT id, tally_account_id, current FROM accounts WHERE anchor=1 AND current IS NOT NULL "
                           "AND tally_account_id IS NOT NULL"):
         acct = st.acct.get(a["tally_account_id"])
         if account_ids is not None and a["tally_account_id"] not in account_ids:
             continue
+        if initialize and acct and acct.kind in SYNCED_KINDS:
+            bank_offsets.capture(bcon, con, acct.id, a["id"], st.today)
         if not acct or acct.id not in row.balances or a["current"] == row.balances[acct.id]:
             continue
         # A balance typed at a month end (investments, loans) is what the month carries from then on: the starting
@@ -1071,7 +1246,8 @@ def anchor(bcon, con, st, account_ids: set[int] | None = None) -> int:
         if start != acct.start_balance:
             con.execute("UPDATE accounts SET start_balance=? WHERE id=?", (start, acct.id))
             n += 1
-    con.commit()
+    if not initialize:
+        con.commit()
     return n
 
 
@@ -1113,7 +1289,9 @@ def audit(bcon, st, bank_account_id: int) -> dict:
     if acct is None:
         return {"error": "Pick the Tally account this bank account is first."}
     rows = bcon.execute("SELECT * FROM txns WHERE account_id=? ORDER BY date", (a["id"],)).fetchall()
-    posted = [r for r in rows if not r["pending"]]
+    reversals = [{"id": r["id"], "date": r["date"], "amount": r["amount"], "raw": r["raw"], "txn_id": r["txn_id"]}
+                 for r in rows if r["how"] == "reversal"]
+    posted = [r for r in rows if not r["pending"] and r["how"] != "reversal"]
     first = max(st.start, min((date.fromisoformat(r["date"]) for r in posted), default=st.today))
     linked = {r["txn_id"] for r in posted if r["status"] == "linked"}
     extra = [t for t in st.txns if acct.id in (t.from_id, t.to_id) and first <= t.date <= st.today
@@ -1121,7 +1299,7 @@ def audit(bcon, st, bank_account_id: int) -> dict:
     missing = [r for r in posted if r["status"] == "new" and date.fromisoformat(r["date"]) >= st.start]
     pending = sum(r["amount"] for r in rows if r["pending"])
     tally = st.expected(acct)
-    return {"account_id": acct.id, "bank_account": a["name"], "first": first.isoformat(),
+    return {"reversals": reversals, "account_id": acct.id, "bank_account": a["name"], "first": first.isoformat(),
             "bank_balance": a["current"], "tally_balance": tally,
             "gap": (a["current"] - tally) if a["current"] is not None and tally is not None else None,
             "pending": pending, "balance_at": a["balance_at"],

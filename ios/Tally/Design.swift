@@ -23,9 +23,9 @@ extension Color {
         UIColor(Color(rgb: trait.userInterfaceStyle == .dark ? dark : light))
       })
   }
-  static let canvas = adaptive(0xF6F7F9, 0x0B0D10)
-  static let surface = adaptive(0xFFFFFF, 0x14181E)
-  static let elevated = adaptive(0xE9EDF2, 0x1C222A)
+  static var canvas: Color { TallyTheme.current.canvas }
+  static var surface: Color { TallyTheme.current.surface }
+  static var elevated: Color { TallyTheme.current.elevated }
   static let popover = adaptive(0xFFFFFF, 0x252C36)
   static let hairline = adaptive(0, 0xFFFFFF).opacity(0.08)
   static let muted = adaptive(0x596271, 0xA6AFBE)
@@ -136,9 +136,12 @@ struct Banner: ViewModifier {
 }
 struct Amount: View {
   var value: Int
+  @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   var size: CGFloat = 48
   var plus = false
   var body: some View {
+    let size = self.size * (textSize.isAccessibilitySize ? 1.25 : textSize >= .xxLarge ? 1.1 : 1)
     let s = money(value, plus: plus)
     var string = AttributedString(s)
     if size >= 30, let range = string.range(of: String(s.suffix(3)), options: .backwards) {
@@ -283,17 +286,28 @@ struct Logo: View {
   var category: Category?
   var account: Int?
   var size: CGFloat = 40
+  @ViewBuilder private var placeholder: some View {
+    if category == nil, account == nil, let initial = name.first {
+      let hue = name.lowercased().utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
+      let paint = Pigment(hue: Double(hue))
+      Text(String(initial).uppercased()).font(.system(size: size * 0.49, weight: .bold, design: .rounded))
+        .foregroundStyle(paint.ink).frame(width: size, height: size)
+        .background(paint.color.gradient).accessibilityHidden(true)
+    } else {
+      Badge(category: category, size: size)
+    }
+  }
   var body: some View {
     Group {
       if store.hiddenLogos.contains(name) {
-        Badge(category: category, size: size)
+        placeholder
       } else {
         let useSlug =
           account == nil && !name.isEmpty && !name.contains("/")
           && !["color", "show", ".", ".."].contains(name)
         let query = account.map { ["account": String($0)] } ?? (useSlug ? [:] : ["name": name])
         RemoteImage(path: useSlug ? "logo/" + name : "logo", query: query) {
-          Badge(category: category, size: size)
+          placeholder
         }
       }
     }.frame(width: size, height: size).background(.white).clipShape(Circle()).overlay(

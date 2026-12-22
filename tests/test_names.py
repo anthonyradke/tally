@@ -63,7 +63,8 @@ def test_apply_renames_and_moves_all_then_undo(client, world, fake, monkeypatch)
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["count"] == 2
-    assert sorted(out["before"], key=lambda x: x["id"]) == [
+    assert all(x["action_id"] == out["action_id"] for x in out["before"])
+    assert sorted([{k: x[k] for k in ("id", "what", "category_id")} for x in out["before"]], key=lambda x: x["id"]) == [
         {"id": i, "what": "Pebble Games", "category_id": world["food"]} for i in sorted(same)]
     assert {(_one(client, i)["what"], _one(client, i)["category_id"]) for i in same} == {("Pebble", world["gas"])}
     assert _one(client, ids[0])["what"] == "Pebble Games"  # the one being edited goes through its own save
@@ -124,7 +125,8 @@ def test_cleanup_suggests_and_fixes(client, world):
     assert (split["ids"], split["fix"]) == ([odd], {"category_id": world["food"]})
     assert split["detail"] == "1 in Gas; 3 in Groceries."
     # One tap applies a fix through /apply; the suggestion is gone after.
-    assert client.post("/api/names/apply", json={"ids": weak["ids"], **weak["fix"]}).status_code == 200
+    assert client.post("/api/names/apply", json={"ids": weak["ids"], **weak["fix"],
+                                                  "suggestion_id": weak["id"], "plan_hash": weak["plan_hash"]}).status_code == 200
     assert "weak" not in {s["kind"] for s in client.get("/api/names/cleanup").json()}
 
 

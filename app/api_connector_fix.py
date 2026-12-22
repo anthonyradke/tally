@@ -79,7 +79,8 @@ def _plan(con, b, eid: int, name: Optional[str], ref: Any, same_all: bool) -> di
     now = _full(con, ids)
     return {"st": st, "ids": ids, "now": now, "skipped": len(skipped), "cat": cat,
             "already": eid not in ids,  # the asked entry has that name and category already; the rest still change
-            "hash": log.fix_hash(eid, name, new_cat, now, log.last_touching(con, [*every, eid]))}
+            "hash": names.digest([log.fix_hash(eid, name, new_cat, now, log.last_touching(con, [*every, eid])),
+                                  names.snapshots(con, every)])}
 
 
 def _side(st, what: str, category_id: int) -> dict:
@@ -139,6 +140,7 @@ def undo_fix(con, a: dict) -> dict:
     """Undo of a fix (called by POST /api/connector/undo under the check-in's lock): a strict names.revert (all or
     nothing, each old category still the same category), only when every entry it changed is still exactly as the
     fix left it. Commits."""
+    con.execute("BEGIN IMMEDIATE")
     s = a["state"]
     after = s["after"]
     now = {r["id"]: r for r in _full(con, [r["id"] for r in after])}

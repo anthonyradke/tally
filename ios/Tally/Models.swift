@@ -16,6 +16,7 @@ struct Category: Identifiable, Codable, Hashable {
   let id: Int
   var name, type: String
   var active: Bool
+  var budget: Int?
   var flow: Int { type == "Spending" ? 0 : type == "Money in" ? 1 : 2 }
 }
 
@@ -29,6 +30,7 @@ struct Entry: Identifiable, Codable, Hashable {
   var tags: [String] = []
   var split_group, receipt: String?
   var recurring_id: Int?
+  var revision: String?
 
   var body: [String: Any] {
     [
@@ -71,12 +73,16 @@ struct Month: Codable, Identifiable {
   func balance(_ id: Int) -> Int { balances[String(id)] ?? 0 }
 }
 struct Ledger: Codable {
+  var bank_enabled: Bool?
   var today = Date.now.key
   var start = Date.now.key
   var accounts: [Account] = []
   var categories: [Category] = []
   var months: [Month] = []
   var daily: [String: [String: Int]]?
+  var daily_refunds: [String: [String: Int]]?
+  var budgets: [PlanBudget]?
+  var recurring: [PlanSchedule]?
   var past: [Month] { months.filter { $0.month <= today } }
   var current: Month? { past.last }
   func category(_ id: Int?) -> Category? { categories.first { $0.id == id } }
@@ -136,6 +142,8 @@ struct BankRow: Decodable, Identifiable {
   var date, raw: String
   var account_id, category_id, from_id, to_id, txn_id: Int?
   var merchant, what, type: String?
+  var mask, institution, version: String?
+  var eligible, opening: Bool?
   var pending: Bool?
   var guess: Guess?
   var reviewable: Bool { pending != true && guess != nil }
@@ -148,6 +156,9 @@ struct BankAccount: Decodable, Identifiable {
   var mask, kind, suggested, institution: String?
   var tally_account_id, current, rows: Int?
   var include: Bool?
+  var kinds: [String]?
+  var since: String?
+  var projected_balance, opening_count, reversals: Int?
 }
 struct BankItem: Decodable, Identifiable {
   let id: Int
@@ -159,6 +170,7 @@ struct Banks: Decodable {
   var ask: [BankAccount]?
   var waiting: Int?
   var needed, linking: Bool?
+  var reserved_names: [String]?
 }
 
 func money(_ cents: Int, plus: Bool = false) -> String {

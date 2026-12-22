@@ -3,16 +3,18 @@ Amounts are integer cents on the wire except request bodies, which carry dollars
 Companion routers: api_ops (reconcile, month end), api_admin (settings CRUD), api_recurring, api_files (receipts).
 Every route takes `con: Con`, a connection that lives exactly as long as the request (db.session)."""
 from __future__ import annotations
+import json
 import os
 import sqlite3
 import uuid
+from collections import Counter
 from dataclasses import replace
 from datetime import date
 from typing import Annotated, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from . import bank, bulk as bulk_edit, db, notable, owes, provenance, recurring, recurring_detect, search, service
+from . import bank, bank_offsets, bulk as bulk_edit, db, editor, notable, owes, provenance, recurring, recurring_detect, search, service
 from .engine import validate
-from .entries import META_COLS, _client_id, _full, _in_range, _landed, _parse, _remove, _sent, _txn, _write
+from .entries import _client_id, _full, _in_range, _landed, _parse, _remove, _txn, _write, check_revision, wire_row
 from .inputs import bad, body, day, ids as id_list, money, opt_id, tag_set, whole
 
 router = APIRouter(prefix="/api")
@@ -42,10 +44,6 @@ def _row(r):
             "cash": r.cash, "invested": r.invested, "cards": r.cards, "loans": r.loans, "net_worth": r.net_worth}
 
 
-def _meta(con) -> dict[int, dict]:
-    return {r["id"]: dict(r) for r in con.execute(f"SELECT id,{','.join(META_COLS)} FROM transactions")}
-
-
 def _by_id(con, table: str) -> dict[int, dict]:
     return {r["id"]: dict(r) for r in con.execute(f"SELECT * FROM {table}")}
 
@@ -65,21 +63,28 @@ def _tags(con) -> list[dict]:
 @router.get("/bootstrap")
 def bootstrap(con: Con):
     """Materialize due rows only if the background worker has not caught up."""
+    from . import plaid
     if recurring.due(con, date.today()):
         recurring.generate(con, date.today())
     st = service.load(con)
     goal, progress = st.ef()
     acc_x, cat_x = _by_id(con, "accounts"), _by_id(con, "categories")
     rows = lambda sql: [dict(r) for r in con.execute(sql)]
-    settings = {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
-    return {"today": st.today.isoformat(), "start": st.start.isoformat(),
+    settings = db.public_settings(con)
+    refunds = {}
+    for t in st.txns:
+        if t.amount < 0 and st.start <= t.date <= st.today and st.cat[t.category_id].type in ("Spending", "Money in"):
+            totals = refunds.setdefault(t.date.isoformat(), {})
+            totals[t.category_id] = totals.get(t.category_id, 0) - t.amount
+    return {"today": st.today.isoformat(), "start": st.start.isoformat(), "bank_enabled": plaid.enabled(),
             "accounts": [_acct(a, acc_x.get(a.id, {})) for a in st.accounts],
             "categories": [_cat(c, cat_x.get(c.id, {})) for c in st.categories],
             "favorites": rows("SELECT * FROM favorites ORDER BY sort, id"),
             "budgets": rows("SELECT * FROM budgets"),
             "recurring": rows("SELECT * FROM recurring WHERE active=1 ORDER BY next_date"),
             "saved_views": rows("SELECT * FROM saved_views ORDER BY sort, id"),
-            "tags": _tags(con), "settings": settings, "daily": st.daily(), "months": [_row(r) for r in st.rows],
+            "tags": _tags(con), "settings": settings, "daily": st.daily(), "daily_refunds": refunds,
+            "months": [_row(r) for r in st.rows],
             "ef": {"goal": goal, "progress": progress},
             "roth": {"ytd": st.roth_ytd(), "limit": int(settings.get("roth_limit", 0)),
                      "category_id": st.category_for("roth_category", "Roth IRA")}}
@@ -113,8 +118,10 @@ def transactions(con: Con, q: str = "", category: Optional[int] = None, account:
                  amount_max: Optional[float] = None, tag: str = "", group: str = "",
                  sort: str = "date", dir: str = "desc", limit: int = 200, offset: int = 0,
                  what: Optional[str] = None, exact_first: int = 1, accounts: str = ""):
-    return listing(con, q, category, account, type, start, end, amount_min, amount_max, tag, group, sort, dir, limit,
-                   offset, what, exact_first, accounts=accounts)
+    with con:
+        con.execute("BEGIN")  # page and aggregate queries see the same rows
+        return listing(con, q, category, account, type, start, end, amount_min, amount_max, tag, group, sort, dir, limit,
+                       offset, what, exact_first, accounts=accounts)
 
 
 def listing(con, q: str = "", category: Optional[int] = None, account: Optional[int] = None, type: str = "",
@@ -130,85 +137,103 @@ def listing(con, q: str = "", category: Optional[int] = None, account: Optional[
     `notes=False` (the connector's search) leaves notes and tags out of the match entirely: words match only the
     name, category and account names (and the amount), and a `#tag` shortcut or `tag` filter is ignored.
     `accounts`: entries on any of these accounts (ids, comma separated), from or to; `account` is one."""
-    first, last = day(start, "Start") if start else None, day(end, "End") if end else None
-    categories = {c.id: c for c in db.load_categories(con, active_only=False)}
-    account_map = {a.id: a for a in db.load_accounts(con, active_only=False)}
-    meta = _meta(con)
-    items = db.load_txns(con)
+    s = search.parse(q, date.today()) if what is None else search.Query()
+    clauses, args = [], []
+
+    def add(clause, *values):
+        clauses.append(clause)
+        args.extend(values)
+
+    if category:
+        add("t.category_id=?", whole(category, "Category"))
+    if account:
+        add("(t.from_account_id=? OR t.to_account_id=?)", whole(account, "Account"), account)
+    if accounts.strip():
+        choices = [whole(x, "Account") for x in accounts.split(",") if x.strip()]
+        if not choices:
+            bad("accounts is a list of account ids.")
+        add("(t.from_account_id IN (SELECT value FROM json_each(?)) OR "
+            "t.to_account_id IN (SELECT value FROM json_each(?)))", json.dumps(choices), json.dumps(choices))
+    if types := [x.strip() for x in type.split(",") if x.strip()]:
+        add("c.type IN (SELECT value FROM json_each(?))", json.dumps(types))
+    if group:
+        add("t.split_group=?", group)
+    if start:
+        add("t.date>=?", day(start, "Start").isoformat())
+    if end:
+        add("t.date<=?", day(end, "End").isoformat())
+    if s.first:
+        add("t.date BETWEEN ? AND ?", s.first.isoformat(), s.last.isoformat())
+    if s.min is not None:
+        add("ABS(t.amount)>=?", s.min)
+    if s.max is not None:
+        add("ABS(t.amount)<=?", s.max)
+    if amount_min is not None:
+        add("ABS(t.amount)>=?", money(amount_min, "Minimum"))
+    if amount_max is not None:
+        add("ABS(t.amount)<=?", money(amount_max, "Maximum"))
+    if notes:
+        tags = set(s.tags)
+        if tag:
+            tags.add(tag.strip().lower().lstrip("#"))
+        if len(tags) > 500:
+            bad("Too many tags.")
+        for tg in tags:
+            add("instr(' ' || t.tags || ' ', ?)>0", f" {tg} ")
+
+    source = " FROM transactions t JOIN categories c ON c.id=t.category_id"
+    if clauses:
+        source += " WHERE " + " AND ".join(clauses)
+    direction = "ASC" if dir == "asc" else "DESC"
+    columns = ["t.date", "t.id"]
+    if sort == "amount":
+        columns.insert(0, "ABS(t.amount)")
+    order = " ORDER BY " + ", ".join(f"{col} {direction}" for col in columns)
+    offset, limit = [min(2**63 - 1, max(0, x)) for x in (offset, limit)]
+    query = "SELECT t.*, c.type, c.name AS category" + source + order
+    if not s.text and what is None:
+        # Ordinary Activity pages and shortcut searches only materialize the requested slice.
+        totals = con.execute("SELECT c.type,COUNT(*),SUM(t.amount)" + source + " GROUP BY c.type", args).fetchall()
+        items = con.execute(query + " LIMIT ? OFFSET ?", [*args, limit, offset])
+        return {"total": sum(x[1] for x in totals), "sum": sum(x[2] for x in totals),
+                "by_type": {x[0]: x[2] for x in totals}, "exact": 0, "items": [wire_row(r) for r in items]}
+
+    # Only candidates inside the active filters participate in fuzzy matching. Exact
+    # merchant names use Python lower() because SQLite's built-in lower is ASCII-only.
+    rows = con.execute(query, args)
+    exact = set()
     if what is not None:
         name = what.strip().lower()
-        items = [t for t in items if t.what.lower() == name]
-    s = search.parse(q, date.today()) if what is None else search.Query()
-    if s.min is not None:
-        items = [t for t in items if abs(t.amount) >= s.min]
-    if s.max is not None:
-        items = [t for t in items if abs(t.amount) <= s.max]
-    if s.first:
-        items = [t for t in items if s.first <= t.date <= s.last]
-    for tg in (s.tags if notes else ()):
-        items = [t for t in items if tg in (meta.get(t.id, {}).get("tags") or "").split()]
-    exact: set[int] = set()
-    if s.text:
-        # Every word has to match somewhere, not necessarily in the same field: "trader groceries" finds Trader
-        # Joe's in Groceries. Rows whose amount is the number typed come first.
-        # Besides its own words: what kind of entry it is, its accounts' banks and kinds, and (for the app's search,
-        # not the connector's) the bank's own text for the row it came from.
-        ws, kept = search.words(s.text), []
+        matches = [r for r in rows if r["what"].lower() == name]
+    else:
+        account_map = {a.id: a for a in db.load_accounts(con, active_only=False)}
         said = _bank_words() if notes else {}
+        words = search.words(s.text)
 
-        def names_of(t) -> list[str]:
-            m = meta.get(t.id, {})
-            out = [t.what, *((m.get("note") or "", m.get("tags") or "") if notes else ()), categories[t.category_id].name,
-                   search.kind_words(categories[t.category_id].type, t.amount), said.get(t.id or 0, "")]
-            for a in (t.from_id, t.to_id):
-                if a in account_map:
-                    acc = account_map[a]
-                    out += [acc.name, acc.bank or "", search.KIND_WORDS.get(acc.kind, "")]
+        def names_of(r):
+            out = [r["what"], r["category"], search.kind_words(r["type"], r["amount"])]
+            if notes:
+                out.extend([r["note"] or "", r["tags"] or "", said.get(r["id"], "")])
+            for aid in (r["from_account_id"], r["to_account_id"]):
+                if acc := account_map.get(aid):
+                    out.extend([acc.name, acc.bank or "", search.KIND_WORDS.get(acc.kind, "")])
             return out
-        rows = [(t, names_of(t)) for t in items]
-        guess = search.unmatched(ws, [(n, t.amount) for t, n in rows])
-        for t, names in rows:
-            if level := search.match(ws, names, t.amount, guess):
-                kept.append(t)
+
+        candidates = [(r, names_of(r)) for r in rows]
+        guess = search.unmatched(words, [(n, r["amount"]) for r, n in candidates])
+        matches = []
+        for r, names in candidates:
+            if level := search.match(words, names, r["amount"], guess):
+                matches.append(r)
                 if level == search.EXACT:
-                    exact.add(t.id)
-        items = kept
-    if category:
-        items = [t for t in items if t.category_id == category]
-    if account:
-        items = [t for t in items if account in (t.from_id, t.to_id)]
-    if accounts.strip():
-        try:
-            ids = {int(x) for x in accounts.split(",") if x.strip()}
-        except ValueError:
-            bad("accounts is a list of account ids.")
-        items = [t for t in items if t.from_id in ids or t.to_id in ids]
-    if types := {x.strip() for x in type.split(",") if x.strip()}:
-        items = [t for t in items if categories[t.category_id].type in types]
-    if first:
-        items = [t for t in items if t.date >= first]
-    if last:
-        items = [t for t in items if t.date <= last]
-    if amount_min is not None:
-        items = [t for t in items if abs(t.amount) >= money(amount_min, "Minimum")]
-    if amount_max is not None:
-        items = [t for t in items if abs(t.amount) <= money(amount_max, "Maximum")]
-    if tag and notes:
-        items = [t for t in items if tag.lower().lstrip("#") in (meta.get(t.id, {}).get("tags") or "").split()]
-    if group:
-        items = [t for t in items if meta.get(t.id, {}).get("split_group") == group]
-    key = (lambda t: (abs(t.amount), t.id or 0)) if sort == "amount" else (lambda t: (t.date, t.id or 0))
-    items.sort(key=key, reverse=(dir != "asc"))
-    if exact_first:
-        items.sort(key=lambda t: t.id not in exact)  # stable: each part keeps its order
-    by_type: dict[str, int] = {}
-    for t in items:
-        ty = categories[t.category_id].type
-        by_type[ty] = by_type.get(ty, 0) + t.amount
-    offset, limit = max(0, offset), max(0, limit)  # a negative one sliced from the end
-    return {"total": len(items), "sum": sum(t.amount for t in items), "by_type": by_type,
-            "exact": sum(t.id in exact for t in items),
-            "items": [_txn(t, meta.get(t.id)) for t in items[offset:offset + limit]]}
+                    exact.add(r["id"])
+        if exact_first:
+            matches.sort(key=lambda r: r["id"] not in exact)
+    by_type = {}
+    for r in matches:
+        by_type[r["type"]] = by_type.get(r["type"], 0) + r["amount"]
+    return {"total": len(matches), "sum": sum(by_type.values()), "by_type": by_type,
+            "exact": len(exact), "items": [wire_row(r) for r in matches[offset:offset + limit]]}
 
 
 def _bank_words() -> dict[int, str]:
@@ -234,10 +259,14 @@ def _bank_words() -> dict[int, str]:
 @router.post("/transactions", status_code=201)
 def create_txn(b: Body, con: Con):
     cid = _client_id(b)
+    con.execute("BEGIN IMMEDIATE")
     if cid and (done := _landed(con, cid)):
+        con.rollback()
         return done[0]
     st = service.load(con)
     t, meta = _parse(b)
+    if meta["split_group"]:
+        bad("Use the split action to create a split purchase.")
     try:
         tid = _write(st, t, {**meta, "client_id": cid})
         provenance.mark(con, [tid], provenance.OWNER)
@@ -246,8 +275,9 @@ def create_txn(b: Body, con: Con):
         if cid and (done := _landed(con, cid)):
             return done[0]
         raise
+    result = _full(con, [tid])[0]
     con.commit()
-    return _full(con, [tid])[0]
+    return result
 
 
 @router.post("/transactions/split", status_code=201)
@@ -255,7 +285,9 @@ def create_split(b: Body, con: Con):
     """Body: {"lines": [TxnInput, ...], "client_id"?: str}. All lines validate before any is written; they share one
     split_group. Line i stores client_id "<id>:<i>", so a retried split returns the rows already written."""
     cid = _client_id(b)
+    con.execute("BEGIN IMMEDIATE")
     if cid and (done := _landed(con, f"{cid}:%")):
+        con.rollback()
         return done
     st = service.load(con)
     if not isinstance(b.get("lines", []), list):
@@ -280,14 +312,19 @@ def create_split(b: Body, con: Con):
         if cid and (done := _landed(con, f"{cid}:%")):
             return done
         raise
-    con.commit()
     rows = {r["id"]: r for r in _full(con, ids)}
+    con.commit()
     return [rows[i] for i in ids]
 
 
 @router.post("/transactions/{txn_id}/split")
 def split_purchase(txn_id: int, b: Body, con: Con):
     """Keep the original id, metadata and bank link. Move only others' shares to receivables."""
+    with bank.settling:
+        return _split_purchase(txn_id, b, con)
+
+
+def _split_purchase(txn_id, b, con):
     people = id_list(b.get("people"), "people")
     category = whole(b.get("category_id"), "Transfer category")
     expected = whole(b.get("expected_cents"), "Original cents")
@@ -299,15 +336,17 @@ def split_purchase(txn_id: int, b: Body, con: Con):
     if not t:
         raise HTTPException(404)
     original = _full(con, [txn_id])[0]
+    check_revision(b, original)
     if original["split_group"] or t.amount != expected:
         raise HTTPException(409, {"errors": ["Purchase changed. Refresh and check the split."]})
     if st.cat[t.category_id].type != "Spending" or t.amount < len(people) + 1:
         bad("Split a purchase with at least one cent per person.")
-    if not any(c.id == category and c.type == "Transfer" for c in st.categories):
+    if category in st.inactive_categories or not any(c.id == category and c.type == "Transfer" for c in st.categories):
         bad("Choose a transfer category.")
     allowed = {a.id for a in owes.accounts(st) if a.kind == "cash" and a.id != t.from_id}
     if not set(people) <= allowed:
         bad("Choose active owes-me cash accounts.")
+    bank.validate_edit(t)
     group = uuid.uuid4().hex
     share, extra = divmod(t.amount, len(people) + 1)
     ids = [_write(st, replace(t, amount=share + int(extra > 0)), {"split_group": group})]
@@ -331,19 +370,29 @@ def one_txn(txn_id: int, con: Con):
 
 @router.put("/transactions/{txn_id}")
 def update_txn(txn_id: int, b: Body, con: Con):
-    st = service.load(con)
-    if not any(t.id == txn_id for t in st.txns):
-        raise HTTPException(404)
-    t, meta = _parse(b, txn_id)
-    _write(st, t, _sent(b, meta))
-    provenance.mark(con, [txn_id], provenance.OWNER)
-    con.commit()
-    return _full(con, [txn_id])[0]
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        return editor.edit(con, txn_id, b, reversible=False)
+
+
+@router.post("/transactions/{txn_id}/edit")
+def edit_txn(txn_id: int, b: Body, con: Con):
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        return editor.edit(con, txn_id, b, reversible=True)
+
+
+@router.post("/transactions/{txn_id}/undo-edit")
+def undo_edit(txn_id: int, b: Body, con: Con):
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        return editor.undo(con, txn_id, b)
 
 
 @router.delete("/transactions/{txn_id}")
 def delete_txn(txn_id: int, con: Con):
-    gone = _remove(con, [txn_id])
+    with bank.settling:
+        gone = _remove(con, [txn_id])
     if not gone:
         raise HTTPException(404)
     return gone[0]
@@ -353,12 +402,22 @@ def delete_txn(txn_id: int, con: Con):
 def restore(b: Body, con: Con):
     """Undo for deletes. Body: {"rows": [Txn, ...]} as returned by a delete. Puts each row back exactly: same id
     (so it sorts where it was), note, tags, split, receipt and recurring link."""
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        return _restore(b, con)
+
+
+def _restore(b, con):
     from .api_files import has_receipt
     st = service.load(con)
     rows = b.get("rows", [])
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
         raise HTTPException(422, {"errors": ["rows must be a list of entries."]})
     ids = []
+    shares = Counter()
+    expected = {}
+    clients = {int(r["value"]): r["key"].removeprefix("internal:deleted:") for r in con.execute(
+        "SELECT key,value FROM settings WHERE key GLOB 'internal:deleted:*'")}
     for r in rows:
         t, meta = _parse(r, whole(r.get("id"), "id"))
         _in_range(st, t.date, restoring=True)
@@ -368,32 +427,61 @@ def restore(b: Body, con: Con):
             raise HTTPException(422, {"errors": ["Its category or account no longer exists."]})
         if errs := validate(t, st.cat[t.category_id].type, st.acct):  # its category's type changed since
             raise HTTPException(422, {"errors": [f"It no longer fits {st.cat[t.category_id].name}.", *errs]})
-        receipt = r.get("receipt") if isinstance(r.get("receipt"), str) and has_receipt(r["receipt"]) else None
-        rid = opt_id(r.get("recurring_id"), "recurring_id")
+        kept = con.execute("SELECT row FROM deleted WHERE txn_id=?", (t.id,)).fetchone()
+        if not kept:
+            if r.get("recurring_id") and con.execute(
+                    "SELECT 1 FROM transactions WHERE recurring_id=? AND COALESCE(slot,date)=?",
+                    (whole(r["recurring_id"], "Recurring"), t.date.isoformat())).fetchone():
+                raise HTTPException(409, {"errors": [f"{t.what or 'That entry'} is already in for that date "
+                                                    "and is no longer in Recently Deleted."]})
+            raise HTTPException(409, {"errors": ["That entry is no longer in Recently Deleted."]})
+        saved = json.loads(kept[0])
+        refs = [st.cat[t.category_id].type, *(st.acct[a].kind if a else None for a in (t.from_id, t.to_id))]
+        if saved.get("types", refs) != refs:
+            bad("An account or category changed type after this entry was deleted.")
+        if saved.get("bank_shares"):
+            shares[saved["split_group"]] += 1
+            expected[saved["split_group"]] = saved["bank_shares"]
+        if (saved["amount"] != t.amount or saved["date"] != t.date.isoformat() or saved["category_id"] != t.category_id
+                or saved.get("from_id") != t.from_id or saved.get("to_id") != t.to_id
+                or saved.get("split_group") != meta["split_group"]
+                or (r.get("revision") and saved.get("revision") != r["revision"])):
+            raise HTTPException(409, {"errors": ["That entry changed. Refresh Recently Deleted."]})
+        receipt = saved.get("receipt") if has_receipt(saved.get("receipt")) else None
+        rid = opt_id(saved.get("recurring_id"), "recurring_id")
         if rid and not con.execute("SELECT 1 FROM recurring WHERE id=?", (rid,)).fetchone():
             rid = None
-        kept = con.execute("SELECT json_extract(row, '$.slot') FROM deleted WHERE txn_id=?", (t.id,)).fetchone()
-        slot = kept[0] if kept and rid else None  # the date its template posted it for, kept server-side
+        slot = saved.get("slot") if rid else None
         if rid and con.execute("SELECT 1 FROM transactions WHERE recurring_id=? AND COALESCE(slot, date)=?",
                                (rid, slot or t.date.isoformat())).fetchone():
             raise HTTPException(409, {"errors": [f"{t.what or 'That entry'} is already in for that date."]})
         con.execute(
             "INSERT INTO transactions(id,date,what,category_id,from_account_id,to_account_id,amount,note,tags,"
-            "split_group,receipt,recurring_id,slot) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (t.id, t.date.isoformat(), t.what, t.category_id, t.from_id, t.to_id, t.amount, meta["note"],
-             meta["tags"], meta["split_group"], receipt, rid, slot))
+            "split_group,receipt,recurring_id,slot,client_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (t.id, t.date.isoformat(), saved["what"], t.category_id, t.from_id, t.to_id, t.amount, saved["note"],
+             " ".join(saved["tags"]), meta["split_group"], receipt, rid, slot, clients.get(t.id)))
+        if t.id in clients:
+            con.execute("DELETE FROM settings WHERE key=?", ("internal:deleted:" + clients[t.id],))
         if rid:  # back again: no longer a skipped date
             con.execute("DELETE FROM recurring_skips WHERE recurring_id=? AND date IN (?, ?)",
                         (rid, slot or t.date.isoformat(), t.date.isoformat()))
         ids.append(t.id)
+    if shares != expected:
+        raise HTTPException(409, {"errors": ["Restore the entire bank purchase together with its shares."]})
     if ids:
+        bank_offsets.restore_offsets(con, ids)
         con.execute(f"DELETE FROM deleted WHERE txn_id IN ({','.join('?' * len(ids))})", ids)
-    con.commit()
     return _full(con, ids) if ids else []
 
 
 @router.post("/transactions/bulk")
 def bulk(b: Body, con: Con):
+    with bank.settling:
+        con.execute("BEGIN IMMEDIATE")
+        return _bulk(b, con)
+
+
+def _bulk(b, con):
     """Body: {"ids": [...], "action": "delete" | "recategorize" | "tag" | "account", "category_id"?: int,
     "tags"?: [..], "account_id"?: int, "side"?: "from" | "to" | "each" (see bulk.move)}, or {"action": "revert",
     "rows": before} to undo a recategorize, tag or account change. Delete returns the removed rows for Undo; the others return `before` (each
@@ -401,6 +489,7 @@ def bulk(b: Body, con: Con):
     account changes check every row against its category's From/To rules first: moving spending into an income
     category would count it as income. `count` is the rows that exist."""
     if b.get("action") == "revert":
+        editor.check_accounts(con, b.get("rows"))
         return bulk_edit.revert(con, b.get("rows"))
     ids = id_list(b.get("ids", []))
     if not ids:
@@ -418,6 +507,7 @@ def bulk(b: Body, con: Con):
         raise HTTPException(404, {"errors": ["Those entries are gone. Pull to refresh."]})
     if accounts:
         bulk_edit.move(con, ids, b)
+        editor.check_accounts(con, before, applied=True)
     elif b.get("action") == "recategorize":
         st = service.load(con)
         c = st.cat.get(opt_id(b.get("category_id"), "Category") or 0)

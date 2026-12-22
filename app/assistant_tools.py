@@ -294,7 +294,9 @@ def propose_change(con, kind: str, summary: str = "", ids: Optional[list] = None
             return {"kind": "names", "ids": [t.id for t in rows], "what": name, "category_id": cat.id if cat else None,
                     "title": f"{label[:1].upper()}{label[1:]}", "summary": summary.strip()[:300],
                     "detail": f"{n} {'entry' if n == 1 else 'entries'}", "count": n,
-                    "entries": [_entry(st, t) for t in sorted(rows, key=lambda t: t.date, reverse=True)[:5]]}
+                    "merchant_id": int(entry_id) if kind == "rename_merchant" else None,
+                    "plan_hash": names.digest(names.snapshots(con, [t.id for t in rows])),
+                    "entries": [_entry(st, t) for t in sorted(rows, key=lambda t: t.date, reverse=True)]}
         if kind == "add_entry":
             e = dict(entry or {})
             c = _target(st, e.get("category"), "category")

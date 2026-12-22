@@ -2,6 +2,7 @@
 Choose a history window and categories before filing bank rows and initializing opening balances."""
 from __future__ import annotations
 import asyncio
+import json
 import re
 import sqlite3
 from datetime import date
@@ -60,8 +61,11 @@ def _needed(con) -> bool:
 @router.get("")
 def status(b: Bank, con: Con):
     """Whether this ledger still needs setting up, and the connected banks' accounts as setup would make them."""
+    saved = con.execute("SELECT value FROM settings WHERE key='internal:bank_setup_receipt'").fetchone()
+    info = {"needed": _needed(con), "reserved_names": [n for n, t in bank.DEFAULT_CATEGORIES if t in bank.MOVES],
+            "receipt": json.loads(saved[0]) if saved and not _needed(con) else None}
     if not plaid.enabled():
-        return {"needed": _needed(con), "items": [], "linking": False}
+        return {**info, "items": [], "linking": False}
     items = []
     for it in b.execute("SELECT * FROM items ORDER BY id"):
         accts = []
@@ -73,7 +77,7 @@ def status(b: Bank, con: Con):
                           "current": a["current"], "rows": n[0], "first": n[1]})
         items.append({"id": it["id"], "institution": untrusted_text.clean(it["institution"], 120), "brand": _brand(it["institution"]),
                       "color": it["color"], "logo": bool(it["logo"] or it["website"]), "accounts": accts})
-    return {"needed": _needed(con), "linking": True, "env": plaid.env(), "items": items}
+    return {**info, "linking": True, "env": plaid.env(), "items": items}
 
 
 @router.post("")
@@ -90,7 +94,7 @@ def _finish_locked(b, con, raw: dict) -> dict:
     if (_needed(con) and plaid.enabled() and raw.get("accounts") and not raw.get("manual")
             and not bank.fresh(b, 300)):
         bank.sync_all(b)
-    with bank.settling:  # one setup at a time, and no settle in between its writes
+    with bank.settling, con, b:  # one setup at a time, and no settle in between its writes
         return _finish(b, con, raw)
 
 
@@ -108,8 +112,9 @@ def _finish_name(value):
 def _categories(con, raw):
     if "categories" not in raw:
         if not con.execute("SELECT 1 FROM categories LIMIT 1").fetchone():
-            con.executemany("INSERT INTO categories(name, type, sort) VALUES(?,?,?)",
-                            [(n, t, i) for i, (n, t) in enumerate(bank.DEFAULT_CATEGORIES)])
+            for i, (name, kind) in enumerate(bank.DEFAULT_CATEGORIES):
+                con.execute("INSERT INTO categories(id,name,type,sort) VALUES(?,?,?,?)",
+                            (db.next_id(con, "categories"), name, kind, i))
         return
     picks = raw["categories"]
     if not isinstance(picks, list) or not all(isinstance(p, dict) for p in picks):
@@ -123,6 +128,8 @@ def _categories(con, raw):
             bad("Choose unique names and a Spending or Money in type.")
         taken.add(name.casefold())
         selected.append((name, p["type"], opt_text(p.get("icon"), "Icon"), opt_text(p.get("color"), "Color")))
+    if not any(kind == "Money in" for _, kind, *_ in selected):
+        bad("Keep at least one Money in category.")
     # Preserve ids referenced by existing favorites or budgets on an otherwise empty ledger.
     for name, kind, *_ in selected:
         existing = con.execute("SELECT type FROM categories WHERE name=?", (name,)).fetchone()
@@ -130,9 +137,9 @@ def _categories(con, raw):
             bad("That category already has a different type.")
     con.execute("UPDATE categories SET active=0 WHERE type IN ('Spending','Money in')")
     for i, values in enumerate(selected + fixed):
-        con.execute("INSERT INTO categories(name,type,icon,color,sort) VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE "
+        con.execute("INSERT INTO categories(id,name,type,icon,color,sort) VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE "
                     "SET active=1,icon=excluded.icon,color=excluded.color,sort=excluded.sort,type=excluded.type",
-                    (*values, i))
+                    (db.next_id(con, "categories"), *values, i))
 
 
 def _finish(b, con, raw: dict) -> dict:
@@ -155,7 +162,8 @@ def _finish(b, con, raw: dict) -> dict:
     if manual and picks:
         bad("Choose manual tracking or bank accounts.")
     if plaid.enabled():
-        b.execute("UPDATE accounts SET skip=1, tally_account_id=NULL, anchor=0")
+        # On a manual start, a bank that finished connecting late still needs a choice.
+        b.execute("UPDATE accounts SET skip=?, tally_account_id=NULL, anchor=0, since=NULL", (int(not manual),))
     for p in picks:
         aid = whole(p.get("id"), "Account")
         if aid in finishes:
@@ -189,18 +197,20 @@ def _finish(b, con, raw: dict) -> dict:
     if manual:
         name = text(raw.get("name"), "Name") or "Cash"
         finish = _finish_name(raw.get("finish"))
-        tid = con.execute("INSERT INTO accounts(name,kind,color) VALUES(?,'cash',?)", (name, FINISHES.get(finish))).lastrowid
+        tid = db.next_id(con, "accounts")
+        con.execute("INSERT INTO accounts(id,name,kind,color) VALUES(?,?,'cash',?)", (tid, name, FINISHES.get(finish)))
         if finish == "Liquid Glass":
             db.set_setting(con, f"card_glass:{tid}", "1")
-        con.commit()
-        b.commit()
-        return {"accounts": [{"id": tid, "name": name, "kind": "cash"}], "start": start.isoformat(),
-                "added": 0, "waiting": 0}
+        receipt = {"accounts": [{"id": tid, "name": name, "kind": "cash"}], "start": start.isoformat(),
+                   "added": 0, "waiting": 0}
+        db.set_setting(con, "internal:bank_setup_receipt", json.dumps(receipt))
+        return receipt
     made = []
     for i, (a, name) in enumerate(chosen):
         finish = finishes[a["id"]]
-        tid = con.execute("INSERT INTO accounts(name, kind, bank, start_balance, sort, color) VALUES(?,?,?,0,?,?)",
-                          (name, KIND[a["type"]], _brand(a["institution"]), i, FINISHES.get(finish))).lastrowid
+        tid = db.next_id(con, "accounts")
+        con.execute("INSERT INTO accounts(id,name,kind,bank,start_balance,sort,color) VALUES(?,?,?,?,0,?,?)",
+                    (tid, name, KIND[a["type"]], _brand(a["institution"]), i, FINISHES.get(finish)))
         if finish == "Liquid Glass":
             db.set_setting(con, f"card_glass:{tid}", "1")
         # All history: no start on the inbox, since the bank keeps sending older rows for a few minutes after
@@ -210,26 +220,32 @@ def _finish(b, con, raw: dict) -> dict:
         made.append({"id": tid, "name": name, "kind": KIND[a["type"]]})
     db.set_setting(con, "bank_auto", "1")
     db.set_setting(con, "bank_history", history)
+    st = initialize(b, con, made)
+    receipt = {"accounts": made, "start": start.isoformat(), "added": 0, "waiting": bank.waiting(b, st)}
+    # The opening snapshot must exist before even the first automatic filing. If settlement
+    # is interrupted, setup is complete and a routine sync can safely resume it.
+    db.set_setting(con, "internal:bank_setup_receipt", json.dumps(receipt))
     con.commit()
     b.commit()
-    added = _settle(b, con)
-    st = initialize(b, con, made)
-    return {"accounts": made, "start": start.isoformat(), "added": added, "waiting": bank.waiting(b, st)}
+    receipt["added"] = _settle(b, con)
+    receipt["waiting"] = bank.waiting(b, st)
+    db.set_setting(con, "internal:bank_setup_receipt", json.dumps(receipt))
+    return receipt
 
 
 def initialize(b, con, made: list[dict]) -> service.State:
     """Only newly created accounts get an opening balance. Reconnected accounts retain their history."""
     st = service.load(con)
-    bank.anchor(b, con, st, {a["id"] for a in made})
+    bank.anchor(b, con, st, {a["id"] for a in made}, initialize=True)
     return st
 
 
 def reattach(b, con, iid: int) -> list[dict]:
     """A bank connected again after it was disconnected, on a ledger built from the banks: each of its accounts takes
-    back the ledger account it was before (same bank and kind, and the name setup gave it or its last four digits;
-    or the only one of that bank and kind). Its inbox starts a few days before
+    back the ledger account it was before (same bank and kind, and the name setup gave it or its last four digits).
+    Its inbox starts a few days before
     that account's last entry, so history the ledger already has isn't offered or added a second time. Only where
-    exactly one ledger account fits; the rest are left to automap and adopt."""
+    exactly one ledger account fits; the rest wait for an explicit choice."""
     st = service.load(con)
     rows = b.execute("SELECT a.*, i.institution FROM accounts a JOIN items i ON i.id=a.item_id "
                      "WHERE a.item_id=? AND a.tally_account_id IS NULL AND a.skip=0 ORDER BY a.id", (iid,)).fetchall()
@@ -243,8 +259,6 @@ def reattach(b, con, iid: int) -> list[dict]:
         name = suggest(a["institution"], a).lower()
         hits = [x for x in same if x.name.lower() in (name, f"{name} {a['mask']}".lower())
                 or (a["mask"] and a["mask"] in x.name)]
-        if not hits and len(same) == 1 and [KIND.get(o["type"] or "") for o in rows].count(kind) == 1:
-            hits = same
         if kind is None or len(hits) != 1:
             continue
         x = hits[0]
@@ -256,30 +270,17 @@ def reattach(b, con, iid: int) -> list[dict]:
     return done
 
 
-def adopt(b, con, iid: int) -> list[dict]:
-    """A bank connected after setup, on a ledger built from the banks (`bank_auto`): each of its accounts nobody has
-    placed becomes a ledger account the way setup makes them (named after the bank's, its inbox
-    starting where the ledger does), so a new bank needs no answers. Accounts of a kind Tally doesn't keep are left
-    alone."""
-    made = []
-    rows = b.execute("SELECT a.*, i.institution FROM accounts a JOIN items i ON i.id=a.item_id "
-                     "WHERE a.item_id=? AND a.tally_account_id IS NULL AND a.skip=0 ORDER BY a.id", (iid,)).fetchall()
+def create_linked(b, con, a, name: str, since):
+    """Create just the selected account. Other feeds remain available for review."""
+    kind = KIND.get(a["type"])
+    if not kind:
+        bad("Unsupported bank account type.")
     taken = {r[0].lower() for r in con.execute("SELECT name FROM accounts")}
-    # A ledger kept to this month starts the new bank's inbox there too, as setup did; all history takes it all.
-    hist = con.execute("SELECT value FROM settings WHERE key='bank_history'").fetchone()
-    since = None if hist and hist[0] == "all" else db.setting(con, "start_month")
+    name = _unique(name or suggest(a["institution"], a), a, taken)
+    tid = db.next_id(con, "accounts")
     sort = (con.execute("SELECT MAX(sort) FROM accounts").fetchone()[0] or 0) + 1
-    for a in rows:
-        kind = KIND.get(a["type"] or "")
-        if kind is None:
-            continue
-        name = _unique(suggest(a["institution"], a), a, taken)
-        tid = con.execute("INSERT INTO accounts(name, kind, bank, start_balance, sort) VALUES(?,?,?,0,?)",
-                          (name, kind, _brand(a["institution"]), sort)).lastrowid
-        sort += 1
-        b.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=0, anchor=1 WHERE id=?", (tid, since, a["id"]))
-        made.append({"id": tid, "name": name, "kind": kind})
-    con.commit()
-    b.commit()
-    return made
-
+    con.execute("INSERT INTO accounts(id,name,kind,bank,sort) VALUES(?,?,?,?,?)",
+                (tid, name, kind, _brand(a["institution"]), sort))
+    b.execute("UPDATE accounts SET tally_account_id=?, since=?, skip=0, anchor=1 WHERE id=?", (tid, since, a["id"]))
+    initialize(b, con, [{"id": tid}])
+    return tid

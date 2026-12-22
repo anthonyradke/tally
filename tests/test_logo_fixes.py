@@ -177,7 +177,7 @@ def test_a_deleted_account_takes_its_card_picture(client, world):
     assert client.put(f"/api/accounts/{aid}/art", files={"file": ("c.jpg", jpg, "image/jpeg")}).status_code == 200
     assert client.delete(f"/api/accounts/{aid}").status_code == 204
     new = client.post("/api/accounts", json={"name": "New Card", "kind": "card"}).json()["id"]
-    assert new == aid  # account ids are reused
+    assert new > aid
     assert client.get("/api/cards").json()[str(new)]["art"] is None
 
 

@@ -204,8 +204,8 @@ extension TallyTests {
   }
   func testCleanupSuggestionsAndBrandColor() throws {
     let cleanup = #"""
-      [{"id":"weak:SHOP","title":"SHOP","detail":"Bank text","ids":[11],"fix":{"what":null}},
-       {"id":"split:Cafe","title":"Cafe","detail":"Move category","ids":[12,13],"fix":{"category_id":2}}]
+      [{"id":"weak:SHOP","kind":"weak","plan_hash":"abc","count":1,"title":"SHOP","detail":"Bank text","ids":[11],"fix":{"what":null}},
+       {"id":"split:Cafe","kind":"split","plan_hash":"def","count":2,"title":"Cafe","detail":"Move category","ids":[12,13],"fix":{"category_id":2}}]
       """#
     let suggestions = try JSONDecoder().decode([Suggestion].self, from: Data(cleanup.utf8))
     XCTAssertNil(suggestions[0].fix.what)
@@ -375,3 +375,43 @@ extension TallyTests {
     }
   }
 #endif
+
+extension TallyTests {
+  func testCardDestinationCannotComeFromWalletOrder() {
+    var ledger = Ledger()
+    ledger.accounts = [
+      Account(id: 1, name: "Investments", kind: "investment", start_balance: 0, active: true),
+      Account(id: 2, name: "Checking", kind: "cash", start_balance: 0, active: true),
+      Account(id: 3, name: "Savings", kind: "cash", start_balance: 0, active: true),
+      Account(id: 4, name: "Card", kind: "card", start_balance: 0, active: true),
+    ]
+    ledger.categories = [Category(id: 1, name: "Credit Card Payment", type: "Transfer", active: true)]
+    var payment = Entry(id: 5, date: "2026-01-01", what: "Payment", category_id: 1,
+                        from_id: 2, to_id: 3, amount: 500)
+    XCTAssertNotEqual(EntryRoute.defaults(flow: 2, ledger: ledger, recent: [payment]).to, 3)
+    payment.to_id = 4
+    let route = EntryRoute.defaults(flow: 2, ledger: ledger, recent: [payment])
+    XCTAssertEqual(route.from, 2)
+    XCTAssertEqual(route.to, 4)
+    XCTAssertEqual(EntryRoute.defaults(flow: 1, ledger: ledger, recent: []).to, 2)
+  }
+
+  func testPartialSyncIsNotSuccess() throws {
+    let body = #"{"synced":{"1":{"added":4},"2":{"error":"ITEM_LOGIN_REQUIRED"}}}"#
+    let report = try JSONDecoder().decode(SyncResponse.self, from: Data(body.utf8))
+    let issues = report.issues(items: [BankItem(id: 2, institution: "Demo", accounts: [])])
+    XCTAssertEqual(issues, ["Demo: ITEM_LOGIN_REQUIRED"])
+  }
+
+  func testReadPreviousQueueWithoutReplayingIt() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appending(path: "manifest.json")
+    try Data(#"{"tally.outbox":"[]"}"#.utf8).write(to: file)
+    XCTAssertEqual(try LegacyStorage.value("tally.outbox", in: dir), "[]")
+    XCTAssertNil(try LegacyStorage.value("unknown", in: dir))
+    try Data(#"{"tally.outbox":null}"#.utf8).write(to: file)
+    XCTAssertThrowsError(try LegacyStorage.value("tally.outbox", in: dir))
+  }
+}

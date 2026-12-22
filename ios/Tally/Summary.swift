@@ -1,17 +1,64 @@
 import SwiftUI
 
+struct CategoryAmounts: Identifiable {
+  let category: Category
+  let net: Int
+  let refunds: Int
+  var gross: Int { net + refunds }
+  var id: Int { category.id }
+  var segments: [Share] {
+    [gross, -refunds].filter { $0 != 0 }.map { Share(category: category, value: $0) }
+  }
+  func share(of total: Int) -> String {
+    (Double(gross) / Double(max(1, total))).formatted(.percent.precision(.fractionLength(0)))
+  }
+}
+
+extension Ledger {
+  /// The daily net alone cannot separate a purchase and a return on the same day.
+  func amounts(_ range: ClosedRange<String>, flow: Int) -> [CategoryAmounts] {
+    var net: [String: Int] = [:], credits: [String: Int] = [:]
+    for (date, values) in daily ?? [:] where range.contains(date) {
+      for (id, value) in values {
+        net[id, default: 0] += value
+        credits[id, default: 0] += daily_refunds?[date]?[id] ?? max(0, -value)
+      }
+    }
+    return categories.filter { $0.flow == flow }.compactMap { category -> CategoryAmounts? in
+      let key = String(category.id)
+      let item = CategoryAmounts(category: category, net: net[key] ?? 0, refunds: credits[key] ?? 0)
+      return item.gross > 0 || item.refunds > 0 ? item : nil
+    }.sorted { ($0.gross, $0.net, $0.id) > ($1.gross, $1.net, $1.id) }
+  }
+}
+
+func reportDates(_ range: ClosedRange<String>) -> String {
+  let a = range.lowerBound.day, b = range.upperBound.day
+  if range.lowerBound == range.upperBound { return a.label("MMM d, yyyy") }
+  let first = a.label(a.label("yyyy") == b.label("yyyy") ? "MMM d" : "MMM d, yyyy")
+  return first + "–" + b.label(a.label("yyyyMM") == b.label("yyyyMM") ? "d, yyyy" : "MMM d, yyyy")
+}
+
 struct SpendingSeries {
   let period: Period
   let start: Date
-  var days: [Date]
-  var previous: [Int]
+  let days: [Date]
+  var previous: [Int] = []
   var values: [Int]
   var labels: [String] = []
+  var points: [String] = []
   var stacks: [[Share]] = []
-  var total: Int
-  var income: Int
-  var comparison: Int
-  var previousLabel: String
+  var firstIndex = 0
+  let total: Int
+  let income: Int
+  let comparison: Int
+  let priorIncome: Int
+  let previousLabel: String
+  let range: ClosedRange<String>
+  let items: [CategoryAmounts]
+  var refunds: Int { items.reduce(0) { $0 + $1.refunds } }
+  var priorName: String { start.adding(.month, -1).label("MMM") }
+
   init(_ ledger: Ledger, _ period: Period, _ anchor: Date) {
     self.period = period
     let first = period.start(anchor)
@@ -19,373 +66,513 @@ struct SpendingSeries {
     start = first
     let all = period.days(first)
     let active = all.filter { $0.key <= ledger.today }
-    days = active
+    let lower = max(ledger.start, first.key)
+    let upper = active.last?.key ?? first.key
+    let dates = min(lower, upper)...upper
+    range = dates
+    let tracked = active.filter { dates.contains($0.key) && $0.key >= ledger.start }
+    days = tracked
+    items = ledger.amounts(dates, flow: 0)
     let prior = period.days(before)
     let p = ledger.values(prior)
-    let v = ledger.values(active)
+    let v = Array(repeating: 0, count: active.count - tracked.count) + ledger.values(tracked)
     total = v.reduce(0, +)
-    income = ledger.values(active, flow: 1).reduce(0, +)
-    let end = active.count == all.count ? prior.count : min(active.count, prior.count)
-    comparison = p.prefix(end).reduce(0, +)
-    previousLabel = before.label("MMM d")
-    if end > 1 {
-      previousLabel +=
-        "–" + prior[end - 1].label(period == .year || period == .week ? "MMM d" : "d")
-    }
-    if (prior.last?.key ?? "") < ledger.start { previousLabel = "" }
-    previous = []
+    income = ledger.values(tracked, flow: 1).reduce(0, +)
+    // Compare full periods at close. Match the calendar date across leap years.
+    let complete = active.count == all.count
+    let last = active.last ?? first
+    let cutoff = complete ? prior.last ?? before : last.adding(period.unit, -1)
+    let matched = prior.prefix { $0 <= cutoff }
+    comparison = p.prefix(matched.count).reduce(0, +)
+    priorIncome = ledger.values(Array(matched), flow: 1).reduce(0, +)
+    let comparable = before.key >= ledger.start && !tracked.isEmpty
+    previousLabel = comparable ? reportDates(before.key...max(before.key, cutoff.key)) : ""
     values = v
+    firstIndex = active.count - tracked.count
     switch period {
     case .month:
       values = v.cumulative
-      previous = (prior.last?.key ?? "") < ledger.start ? [] : p.cumulative
-      labels = (1...max(all.count, previous.count)).map {
-        [1, 7, 14, 21, 28].contains($0) ? String($0) : ""
-      }
+      previous = comparable ? p.cumulative : []
+      let length = max(all.count, previous.count)
+      labels = (1...length).map { [1, 7, 14, 21, length].contains($0) ? String($0) : "" }
+      points = active.map { "Through " + $0.label("MMMM d, yyyy") }
     case .week:
       labels = all.map { $0.label("EEE") }
-      stacks = active.map { ledger.breakdown($0.key...$0.key, flow: 0) }
+      points = active.map { $0.label("EEEE, MMM d, yyyy") }
+      stacks = active.map { ledger.amounts($0.key...$0.key, flow: 0).flatMap(\.segments) }
     case .year:
       let months = (0..<12).map { first.adding(.month, $0) }
       labels = months.map { $0.label("MMMMM") }
-      values = Array(repeating: 0, count: 12)
-      let calendar = Date.gregorian
-      for (day, amount) in zip(active, v) {
-        values[calendar.component(.month, from: day) - 1] += amount
+      points = months.map { $0.label("MMMM yyyy") }
+      values = Array(repeating: 0, count: Date.gregorian.component(.month, from: last))
+      firstIndex = tracked.first.map { Date.gregorian.component(.month, from: $0) - 1 } ?? values.count
+      for (day, amount) in zip(active, v) where day.key >= ledger.start {
+        values[Date.gregorian.component(.month, from: day) - 1] += amount
       }
     case .day:
-      let pieces = ledger.breakdown(first.key...first.key, flow: 0)
-      stacks = pieces.map { [$0] }
-      values = pieces.map(\.value)
-      labels =
-        pieces.count > 6
-        ? pieces.indices.map { String($0 + 1) } : pieces.map { $0.category.name }
+      stacks = items.map(\.segments)
+      values = items.map(\.net)
+      points = items.map { $0.category.name }
+      labels = items.count > 6 ? items.indices.map { String($0 + 1) } : points
     }
   }
+
   func caption(_ selection: Int?) -> String {
-    if let i = selection, values.indices.contains(i) {
-      switch period {
-      case .month:
-        let then = previous.indices.contains(i) ? money(previous[i]) : "—"
-        let delta = previous.indices.contains(i) ? money(values[i] - previous[i], plus: true) : then
-        return days[i].label("MMM d") + "    " + delta + " vs prior month"
-      case .week: return days[i].label("EEEE") + "   " + money(values[i])
-      case .day: return stacks[i][0].category.name + "   " + money(values[i])
-      case .year: return start.adding(.month, i).label("MMMM") + "   " + money(values[i])
+    if let i = selection, values.indices.contains(i), points.indices.contains(i), i >= firstIndex {
+      var result = points[i] + "  ·  " + money(values[i])
+      if stacks.indices.contains(i) {
+        let returns = stacks[i].reduce(0) { $0 - min(0, $1.value) }
+        if returns > 0 {
+          result += "\n" + money(values[i] + returns) + " purchases − " + money(returns) + " refunds"
+        }
       }
+      if previous.indices.contains(i) {
+        result += "  ·  " + priorName + " \(i + 1)  " + money(previous[i])
+      }
+      return result
     }
+    if days.isEmpty { return "Outside tracked history" }
+    if range.lowerBound > start.key { return "Tracking began " + range.lowerBound.day.label("MMM d, yyyy") }
     if previousLabel.isEmpty { return "First tracked period" }
     if comparison == total { return "Same as " + previousLabel }
-    return money(abs(total - comparison)) + (total > comparison ? " more than " : " less than ")
-      + previousLabel
+    return money(abs(total - comparison)) + (total > comparison ? " more than " : " less than ") + previousLabel
   }
 }
 
 struct Summary: View {
   @Environment(Store.self) var store
-  @State private var period = 2
+  @State private var period = Period.month.rawValue
   @State private var anchor: Date?
   @State private var pin: Int?
   @State private var story = false
+  @State private var explore = false
   @AppStorage("ticker") private var ticker = false
+
+  private var date: Date {
+    let ledger = store.ledger
+    return min(ledger.today, max(ledger.start, anchor?.key ?? ledger.today)).day
+  }
+  private func move(to target: Date) {
+    let ledger = store.ledger
+    let key = min(ledger.today, max(ledger.start, target.key))
+    anchor = key == ledger.today ? nil : key.day
+    pin = nil
+  }
+
   var body: some View {
     let ledger = store.ledger
-    let range = Period(rawValue: period) ?? .month
-    let date = anchor ?? ledger.today.day
-    let series = SpendingSeries(ledger, range, date)
+    let periodKind = Period(rawValue: period) ?? .month
+    let series = SpendingSeries(ledger, periodKind, date)
     ScrollView {
       VStack(alignment: .leading, spacing: 12) {
-        VStack(alignment: .leading, spacing: 4) {
+        Segments(["Day", "Week", "Month", "Year"], $period)
+        VStack(alignment: .leading, spacing: 5) {
           StepperTitle(
-            title: range.title(date), back: series.start.key > ledger.start,
-            next: series.start.adding(range.unit, 1).key <= ledger.today
+            title: title(series), back: series.start.key > ledger.start,
+            next: series.start.adding(periodKind.unit, 1).key <= ledger.today,
+            today: date.key == ledger.today ? nil : { move(to: ledger.today.day) }
           ) { n in
-            pin = nil
-            anchor = series.start.adding(range.unit, n)
+            move(to: date.adding(periodKind.unit, n))
           }
+          if ledger.daily != nil && !series.days.isEmpty {
+            hero(series)
+            Divider().padding(.vertical, 4)
+            CashFlow(series: series)
+          } else {
+            Label("Spending history unavailable", systemImage: "chart.xyaxis.line")
+              .foregroundStyle(Color.muted).padding(.vertical)
+          }
+        }.surface(15, radius: 26)
+        ReviewStatus(range: series.range)
+        if series.range.contains(ledger.today) {
+          PlanningPreview()
+          if ticker { Ticker() }
           HStack {
-            Text("Spending").font(.subheadline.weight(.medium)).foregroundStyle(Color.muted)
+            Text("Latest Activity").font(.title3.bold())
             Spacer()
-            if store.reviewCount > 0 || !store.recent.isEmpty {
-              Button {
-                store.panel = .check
-              } label: {
-                Label(
-                  "Bank Check-In  \(store.reviewCount > 0 ? store.reviewCount : store.recent.count)",
-                  systemImage: "tray.full.fill"
-                )
-                .font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.ocean.opacity(0.1), in: Capsule())
-              }.buttonStyle(.plain).foregroundStyle(Color.ocean).accessibilityIdentifier("checkIn")
-            }
-          }.frame(height: 26)
-          Amount(
-            value: pin.flatMap { series.values.indices.contains($0) ? series.values[$0] : nil }
-              ?? series.total, size: 46
-          ).frame(height: 52)
-          Text(series.caption(pin)).font(.subheadline.monospacedDigit()).foregroundStyle(
-            Color.muted
-          )
-          .lineLimit(1).minimumScaleFactor(0.68).frame(height: 21).padding(
-            .horizontal, pin == nil ? 0 : 10
-          )
-          .background { if pin != nil { Capsule().fill(Color.elevated) } }
-          .onTapGesture { pin = nil }
-          Plot(
-            values: series.values, previous: series.previous, labels: series.labels,
-            columns: range != .month, stacks: series.stacks, selected: $pin,
-            pick: { i in
-              if range == .year {
-                let month = series.start.adding(.month, i)
-                if month.key <= ledger.today {
-                  anchor = month
-                  period = 2
-                }
-              }
-            }
-          ).frame(height: 120)
-            .overlay {
-              if series.values.isEmpty { Text("No spending").foregroundStyle(Color.muted) }
-            }
-          CurvedArcScrubber(count: series.values.count, selection: $pin)
-          Segments(["Day", "Week", "Month", "Year"], $period)
-        }.padding(15)
-          .background {
-            RoundedRectangle(cornerRadius: 27)
-              .fill(
-                LinearGradient(
-                  colors: [.surface, Color.ocean.opacity(0.065), .surface],
-                  startPoint: .topLeading, endPoint: .bottomTrailing)
-              )
-              .background(Color.surface, in: RoundedRectangle(cornerRadius: 27)).brushed(0.23)
+            Button("All Activity") { store.tab = 1 }.font(.subheadline.weight(.medium))
+              .frame(minHeight: 44)
           }
-          .overlay(RoundedRectangle(cornerRadius: 27).strokeBorder(Color.hairline))
-          .touchEdge(27)
-          .wave("\(period)-\(date.key)-\(store.syncPulse)")
-          .onChange(of: period) { _, _ in pin = nil }
-        CashFlow(income: series.income, spent: series.total, month: date.label("MMMM")) {
-          story = true
-        }
-        if ticker { Ticker() }
-        HStack {
-          Text("Latest Activity").font(.title3.bold())
-          Spacer()
-          Button("All Activity") { store.tab = 1 }.font(.subheadline.weight(.medium))
-        }.padding(.top, 8)
-        VStack(spacing: 0) {
-          ForEach(store.posted.prefix(6)) { e in
-            EntryLink(entry: e)
-            Divider().padding(.leading, 54)
+          VStack(spacing: 0) {
+            ForEach(store.posted.prefix(6)) { entry in
+              EntryLink(entry: entry)
+              Divider().padding(.leading, 54)
+            }
+            if store.posted.isEmpty { Text("No transactions yet").foregroundStyle(Color.muted) }
           }
-          if store.posted.isEmpty { Text("No transactions yet").foregroundStyle(Color.muted) }
+        } else {
+          NavigationLink {
+            List { ReportRows(range: series.range, flow: nil, category: nil) }
+              .listStyle(.plain).screen().navigationTitle(reportDates(series.range))
+          } label: {
+            Label("Activity · " + reportDates(series.range), systemImage: "list.bullet")
+              .font(.subheadline.bold()).frame(minHeight: 44)
+          }
         }
       }.padding(.horizontal, 16).padding(.vertical, 8)
     }.refreshable { await store.refreshWithStatus() }.page("Summary")
+      .onChange(of: period) { _, _ in pin = nil }
+      .onChange(of: store.revision) { _, _ in pin = nil }
       .overlay(alignment: .top) { SyncPill() }
-      .fullScreenCover(isPresented: $story) { Story(date: date).privacyCover() }
+      .fullScreenCover(isPresented: $story) {
+        Story(date: date) { explore = true }.privacyCover()
+      }
+      .navigationDestination(isPresented: $explore) { Insights(month: series.start.key) }
   }
-}
-struct CashFlow: View {
-  let income, spent: Int
-  let month: String
-  let watch: () -> Void
-  @State private var focus: Int?
-  @State private var appeared = false
-  @Environment(\.accessibilityReduceMotion) var reduce
-  var body: some View {
-    let labels = ["Income", "Spent", "Left Over"]
-    let values = [income, spent, income - spent]
-    let colors: [Color] = [.gain, .ocean, income >= spent ? .adaptive(0x7355B0, 0xB9A0FF) : .red]
-    VStack(spacing: 10) {
+
+  private func title(_ series: SpendingSeries) -> String {
+    switch series.period {
+    case .day: return date.label("EEE, MMM d, yyyy")
+    case .week: return reportDates(series.start.key...series.start.adding(.day, 6).key)
+    case .month, .year: return series.period.title(date)
+    }
+  }
+
+  @ViewBuilder private func hero(_ series: SpendingSeries) -> some View {
+    let isMonth = series.period == .month
+    Text("Net spending").font(.subheadline.weight(.medium)).foregroundStyle(Color.muted)
+    HStack {
+      Amount(value: series.total, size: 46).layoutPriority(1)
+      Spacer(minLength: 4)
+      if isMonth {
+        Button { story = true } label: {
+          Image(systemName: "play.circle.fill").font(.title).frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }.accessibilityLabel("Watch " + series.start.label("MMMM"))
+          .accessibilityHint("Play the monthly story")
+      }
+    }
+    Text(series.caption(nil)).font(.subheadline.monospacedDigit()).foregroundStyle(Color.muted)
+    if series.refunds > 0 {
+      Text("\(money(series.total + series.refunds)) purchases − \(money(series.refunds)) refunds")
+        .font(.footnote.monospacedDigit())
+    }
+    if store.ledger.daily_refunds == nil {
+      Text("Older history combines same-day refunds with purchases.")
+        .font(.caption).foregroundStyle(Color.muted)
+    }
+    Plot(
+      values: series.values, previous: series.previous, labels: series.labels,
+      columns: !isMonth, stacks: series.stacks, selected: $pin,
+      metric: isMonth ? "Cumulative net spending" : "Net spending",
+      pointLabels: series.points, firstIndex: series.firstIndex, priorLabel: series.priorName
+    ).frame(height: 148).padding(.top, 4)
+      .overlay {
+        if series.values.isEmpty { Text("No spending").foregroundStyle(Color.muted) }
+      }
+    if let i = pin, series.values.indices.contains(i), i >= series.firstIndex {
+      Text(series.caption(i)).font(.subheadline.bold().monospacedDigit())
       HStack {
-        Text("Cash Flow").font(.headline)
+        Button("Show total") { pin = nil }
         Spacer()
-        Button("Watch " + month, systemImage: "play.fill", action: watch)
-          .font(.caption.bold()).buttonStyle(.plain).foregroundStyle(
-            Color.adaptive(0x133B79, 0xE7F2FF)
-          )
-          .padding(.horizontal, 12).padding(.vertical, 8)
-          .background(Color.adaptive(0xE4EEFF, 0x263F62), in: Capsule())
+        drill(series, i)
+      }.font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+    } else if isMonth {
+      TraceLegend(series: series)
+    } else if !series.values.isEmpty {
+      Text(series.period == .day || series.period == .week
+           ? "Select a bar for details. Refunds fall below zero." : "Select a month to explore.")
+        .font(.caption).foregroundStyle(Color.muted)
+    }
+  }
+
+  @ViewBuilder private func drill(_ series: SpendingSeries, _ i: Int) -> some View {
+    switch series.period {
+    case .year, .week:
+      let month = series.period == .year
+      let target = series.start.adding(month ? .month : .day, i)
+      Button("Open " + target.label(month ? "MMMM" : "MMM d")) {
+        move(to: target)
+        period = (month ? Period.month : Period.day).rawValue
       }
-      HStack(spacing: 9) {
-        ForEach(0..<3, id: \.self) { i in
-          Button {
-            focus = focus == i ? nil : i
-          } label: {
-            VStack(spacing: 4) {
-              LiquidColumn(
-                level: appeared
-                  ? Double(abs(values[i])) / Double(max(1, values.map { abs($0) }.max() ?? 0)) : 0,
-                color: colors[i]
-              ).frame(height: 50)
-              Text(labels[i]).font(.caption.weight(.medium)).foregroundStyle(Color.muted)
-              Amount(value: values[i], size: 16)
-            }.frame(maxWidth: .infinity)
-              .opacity(focus == nil || focus == i ? 1 : 0.52)
-          }.buttonStyle(Press()).accessibilityAddTraits(focus == i ? .isSelected : [])
-        }
+    case .day, .month:
+      let end = series.start.adding(.day, i).key
+      let category = series.period == .day ? series.items[i].category : nil
+      NavigationLink("View entries") {
+        ReportDetail(range: series.range.lowerBound...(category == nil ? end : series.range.upperBound),
+                     flow: 0, category: category)
       }
-    }.surface(14, radius: 23).onAppear { appeared = true }
-      .animation(reduce ? nil : .spring(duration: 0.58, bounce: 0.22), value: appeared)
-      .animation(reduce ? nil : .spring(duration: 0.55, bounce: 0.22), value: values)
-      .animation(reduce ? nil : .snappy, value: focus).sensoryFeedback(.selection, trigger: focus)
+    }
   }
 }
 
-struct LiquidColumn: View, @MainActor Animatable {
-  var level: Double
-  let color: Color
-  var animatableData: Double {
-    get { level }
-    set { level = newValue }
-  }
+private struct TraceLegend: View {
+  let series: SpendingSeries
   var body: some View {
-    Canvas { ctx, size in
-      let w = size.width
-      let h = size.height
-      let y = max(4, h - (h - 4) * level)
-      let wave = sin(level * 14) * 2.4
-      let shell = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 12)
-      ctx.clip(to: shell)
-      ctx.fill(shell, with: .color(color.opacity(0.1)))
-      guard level > 0 else { return }
-      var liquid = Path()
-      liquid.move(to: .init(x: 0, y: y - 3))
-      liquid.addCurve(
-        to: .init(x: w, y: y - 3), control1: .init(x: 0.3 * w, y: y + 6 + wave),
-        control2: .init(x: 0.65 * w, y: y - wave))
-      let rim = liquid
-      liquid.addLine(to: .init(x: w, y: h))
-      liquid.addLine(to: .init(x: 0, y: h))
-      liquid.closeSubpath()
-      ctx.fill(
-        liquid,
-        with: .linearGradient(
-          Gradient(colors: [color, color.mix(with: .black, by: 0.26)]),
-          startPoint: CGPoint(x: 0, y: y), endPoint: CGPoint(x: 0, y: h)))
-      ctx.stroke(rim, with: .color(.white.opacity(0.62)), lineWidth: 2)
-      ctx.fill(
-        liquid,
-        with: .linearGradient(
-          Gradient(colors: [.clear, .white.opacity(0.2), .clear, .clear]),
-          startPoint: .zero, endPoint: .init(x: w, y: 0)))
+    let day = series.range.upperBound.day
+    HStack {
+      Capsule().fill(.tint).frame(width: 16, height: 3)
+      Text("Through " + day.label("MMM d"))
+      Spacer()
+      if let previous = series.previous.last {
+        Text(series.priorName + " close  " + money(previous))
+          .padding(.leading, 22)
+          .overlay(alignment: .leading) {
+            Path { p in
+              p.move(to: .init(x: 0, y: 0))
+              p.addLine(to: .init(x: 16, y: 0))
+            }.stroke(style: StrokeStyle(lineWidth: 2, dash: [4, 3])).frame(width: 16, height: 1)
+          }
+      }
+    }.font(.caption.monospacedDigit()).foregroundStyle(Color.muted)
+  }
+}
+
+struct ReviewStatus: View {
+  @Environment(Store.self) private var store
+  let range: ClosedRange<String>
+  var incomeOnly = false
+
+  var body: some View {
+    let waiting = store.inbox.filter { $0.pending != true && range.contains($0.date) }
+    let credits = waiting.filter { $0.amount < 0 && store.ledger.category($0.guess?.category_id)?.flow != 2 }
+    let ids = Set(credits.map(\.id))
+    let others = waiting.filter { !ids.contains($0.id) }
+    VStack(alignment: .leading, spacing: 0) {
+      if let error = store.reviewError {
+        Button { store.panel = .check } label: {
+          Label(error, systemImage: "exclamationmark.triangle").frame(minHeight: 44)
+        }
+      } else if store.reviewLoaded && (store.banks.waiting ?? 0) > store.inbox.count {
+        Button("Some reviews are unavailable. Open Check-In") { store.panel = .check }
+          .frame(minHeight: 44)
+      } else if store.reviewLoaded {
+        if !credits.isEmpty {
+          let value = credits.reduce(0) { $0 - $1.amount }
+          let income = credits.allSatisfy { store.ledger.category($0.guess?.category_id)?.flow == 1 }
+          let noun = (income ? "deposit" : "credit") + (credits.count == 1 ? "" : "s")
+          link(credits, "\(credits.count) \(noun) to review · \(money(value))", "arrow.down.left.circle")
+        }
+        if !incomeOnly {
+          if !others.isEmpty {
+            let suffix = credits.isEmpty ? " to review" : " more to review"
+            link(others, String(others.count) + suffix, "tray.full")
+          }
+          if store.reviewCount > waiting.count {
+            Button { store.panel = .check } label: {
+              Label("All bank reviews (\(store.reviewCount))", systemImage: "tray")
+                .frame(minHeight: 44)
+            }
+          } else if store.reviewCount == 0, !store.recent.isEmpty, range.contains(store.ledger.today) {
+            Button { store.panel = .check } label: {
+              Label("Recently added (\(store.recent.count))", systemImage: "checkmark.circle")
+                .frame(minHeight: 44)
+            }
+          }
+        }
+      }
+    }.font(.subheadline.weight(.semibold)).accessibilityIdentifier("checkIn")
+  }
+
+  private func link(_ rows: [BankRow], _ title: String, _ symbol: String) -> some View {
+    NavigationLink {
+      CheckIn(rowIDs: Set(rows.map(\.id)))
+    } label: {
+      HStack {
+        Image(systemName: symbol)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+          Text("Posted " + reportDates(range) + " · Excluded from totals")
+            .font(.caption).foregroundStyle(Color.muted)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").font(.caption.bold())
+      }.frame(minHeight: 44).contentShape(Rectangle())
     }
   }
 }
-struct Ticker: View {
-  @Environment(Store.self) var store
-  @AppStorage("tickerSpeed") var seconds = 5.0
-  @Environment(\.accessibilityReduceMotion) var reduced
-  @State var index = 0
+
+struct CashFlow: View {
+  let series: SpendingSeries
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var expanded = false
+
   var body: some View {
-    let list = store.ledger.accounts.filter(\.active)
-    if !list.isEmpty {
-      let account = list[index % list.count]
-      Button {
-        index += 1
-      } label: {
-        HStack {
-          Image(systemName: "wallet.bifold")
-          Text(account.name).lineLimit(1)
-          Spacer()
-          Amount(value: store.ledger.current?.balance(account.id) ?? 0, size: 16)
-        }.font(.subheadline).padding(.horizontal, 8)
-      }.task(id: seconds) {
-        while !Task.isCancelled && !reduced {
-          do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-          index += 1
+    let result = series.income - series.total
+    let label = result < 0 ? "Shortfall" : result == 0 ? "Even" : "Left over"
+    let stack = typeSize >= .xxLarge || [result, series.income, series.total].contains { money($0).count > 9 }
+    let layout = stack
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+    VStack(alignment: .leading, spacing: 4) {
+      layout {
+        NavigationLink { ReportDetail(range: series.range, flow: 1) } label: {
+          term("Income", series.income, stacked: stack)
         }
+        if !stack { Text("−").foregroundStyle(Color.muted).accessibilityHidden(true) }
+        NavigationLink { ReportDetail(range: series.range, flow: 0) } label: {
+          term("Net spent", series.total, stacked: stack)
+        }
+        if !stack { Text("=").foregroundStyle(Color.muted).accessibilityHidden(true) }
+        Button { expanded.toggle() } label: {
+          term(label, result, result < 0 ? Color.adaptive(0xAB3430, 0xFFA58E) : .gain, stacked: stack)
+        }.accessibilityHint("How this is calculated")
+      }.buttonStyle(.plain)
+      if expanded {
+        Text("Income minus net spending. Loan payments, savings and transfers are excluded.")
+          .font(.footnote).foregroundStyle(Color.muted).padding(.vertical, 6)
       }
     }
   }
+
+  private func term(_ title: String, _ value: Int, _ color: Color = .primary, stacked: Bool) -> some View {
+    let layout = stacked
+      ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+    return layout {
+      Text(title).font(.caption.weight(.medium)).foregroundStyle(Color.muted)
+      if stacked { Spacer(minLength: 4) }
+      Amount(value: value, size: 17).foregroundStyle(color)
+    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+      .contentShape(Rectangle()).accessibilityElement(children: .combine)
+  }
 }
+
+private struct StoryProgress: View {
+  let slide: Int
+  let playing: Bool
+  let advance: () -> Void
+  @State private var ticks = 0
+  var body: some View {
+    HStack {
+      ForEach(0..<4, id: \.self) { i in
+        ProgressView(value: i < slide || slide == 3 ? 1 : i == slide ? max(0.08, Double(ticks) / 80) : 0)
+      }
+    }.accessibilityHidden(true)
+      .task(id: playing) {
+        guard playing else { return }
+        while ticks < 80 {
+          do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+          ticks += 1
+        }
+        advance()
+      }
+  }
+}
+
 struct Story: View {
   @Environment(Store.self) var store
-  @Environment(\.dismiss) var dismiss
-  @Environment(\.accessibilityReduceMotion) var reduce
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @Environment(\.scenePhase) private var phase
+  @GestureState private var held = false
+  @State private var slide = 0
+  @State private var paused = false
   var date: Date
-  @State var slide = 0
-  @State var progress = 0.0
-  @State var paused = false
-  @State var touch: Date?
-  func turn(_ n: Int) {
-    if slide + n >= 4 {
-      dismiss()
-      return
-    }
-    progress = 0
-    withAnimation(.snappy) { slide = max(0, slide + n) }
-  }
+  var explore: (() -> Void)?
+
   var body: some View {
     let month = SpendingSeries(store.ledger, .month, date)
-    let shares = store.ledger.breakdown(
-      month.start.key...month.start.adding(.month, 1).adding(.day, -1).key, flow: 0)
-    let lines = [
-      "You brought in", "You spent", shares.first?.category.name ?? "No top category",
-      "You had left over",
-    ]
-    let numbers = [month.income, month.total, shares.first?.value ?? 0, month.income - month.total]
-    GeometryReader { geo in
-      VStack(alignment: .leading, spacing: 18) {
-        HStack {
-          ForEach(0..<4, id: \.self) { i in
-            ProgressView(value: i < slide ? 1 : i == slide ? progress : 0)
-          }
-        }
-        HStack {
-          Text(date.label("MMMM yyyy")).bold()
-          Spacer()
-          Button("Close", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).buttonStyle(
-            .glass)
-        }
+    let manual = reduce || voiceOver
+    let playing = !manual && !paused && !held && phase == .active && slide < 3
+    VStack(spacing: 12) {
+      StoryProgress(slide: slide, playing: playing) {
+        if slide < 3 { slide += 1 } else { paused = true }
+      }.id(slide)
+      HStack {
+        VStack(alignment: .leading) {
+          Text(date.label("MMMM yyyy")).font(.headline)
+          Text("Chapter \(slide + 1) of 4").font(.subheadline.monospacedDigit())
+        }.accessibilityElement(children: .combine)
         Spacer()
-        MilestoneBadgeStack(
-          symbol: [
-            "banknote.fill", "cart.fill", shares.first?.category.symbol ?? "tag.fill", "checkmark",
-          ][slide],
-          celebrate: month.income > month.total && (slide == 0 || slide == 3))
-        Text(lines[slide]).font(.largeTitle.bold()).contentTransition(.opacity)
-        Amount(value: numbers[slide], size: 62).shadow(color: .black, radius: 1, y: 3)
-        if slide == 2 { Text("Your biggest spending category").foregroundStyle(Color.muted) }
-        Spacer()
-        Plot(
-          values: month.values, previous: month.previous, labels: month.labels,
-          selected: .constant(nil)
-        ).frame(height: 136).allowsHitTesting(false)
-        HStack {
-          Button("Previous") { turn(-1) }
-          Spacer()
-          Button(slide == 3 ? "Done" : "Next") { turn(1) }
+        if !manual && slide < 3 {
+          Button(paused ? "Play" : "Pause", systemImage: paused ? "play.fill" : "pause.fill") {
+            paused.toggle()
+          }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
         }
-      }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(
-        MilestoneBadgeStack.backdrop
-      )
-      .environment(\.colorScheme, .dark).tint(Color.gain)
-      .simultaneousGesture(
-        DragGesture(minimumDistance: 0).onChanged { _ in
-          if touch == nil { touch = .now }
-          paused = true
-        }.onEnded { e in
-          defer {
-            touch = nil
-            paused = false
-          }
-          if e.translation.height > 70 {
-            dismiss()
-          } else if e.startLocation.y > 110 && e.startLocation.y < geo.size.height - 80
-            && Date.now.timeIntervalSince(touch ?? .now) < 0.28
-          {
-            turn(e.location.x < geo.size.width * 0.35 ? -1 : 1)
-          }
-        })
-    }.task(id: reduce) {
-      while !reduce && !Task.isCancelled {
-        do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
-        if !paused {
-          progress += 0.0066
-          if progress >= 1 { turn(1) }
-        }
+        Button("Close", systemImage: "xmark") { dismiss() }
+          .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
       }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          MilestoneBadgeStack(symbol: ["banknote.fill", "cart.fill",
+            month.items.first?.category.symbol ?? "tag.fill", "equal"][slide],
+            celebrate: slide == 3 && month.income > month.total)
+          chapter(month)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom)
+      }.id(slide)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 60, maximumDistance: 500)
+          .updating($held) { value, state, _ in state = value })
+      HStack {
+        Button("Previous") { slide = max(0, slide - 1) }.disabled(slide == 0)
+        Spacer()
+        if slide == 3 {
+          Button("Explore " + date.label("MMMM")) {
+            dismiss()
+            explore?()
+          }
+        } else {
+          Button("Next") { slide = min(3, slide + 1) }
+        }
+      }.font(.headline).buttonStyle(.bordered)
+    }.padding(.horizontal, 22).padding(.vertical, 12)
+      .background(MilestoneBadgeStack.backdrop).environment(\.colorScheme, .dark).tint(Color.gain)
+  }
+
+  @ViewBuilder private func chapter(_ m: SpendingSeries) -> some View {
+    switch slide {
+    case 0:
+      Text("Income").font(.largeTitle.bold())
+      Amount(value: m.income, size: 56)
+      comparison(m.income, m.priorIncome, m.previousLabel)
+      let income = store.ledger.values(m.days, flow: 1)
+      Text("Income by day").font(.headline)
+      Plot(values: income, labels: m.labels, columns: true, selected: .constant(nil),
+           metric: "Income", interactive: false).frame(height: 134)
+      if let i = income.indices.max(by: { income[$0] < income[$1] }), income[i] > 0 {
+        Text("Highest day · " + m.days[i].label("MMM d") + " · " + money(income[i]))
+      }
+    case 1:
+      Text(m.total < 0 ? "Refunds exceeded purchases by" : "Net spending").font(.largeTitle.bold())
+      Amount(value: abs(m.total), size: 56)
+      Text(m.caption(nil)).foregroundStyle(Color.muted)
+      Plot(values: m.values, previous: m.previous, labels: m.labels, selected: .constant(nil),
+           firstIndex: m.firstIndex, interactive: false).frame(height: 154)
+      TraceLegend(series: m)
+      if m.refunds > 0 {
+        Text("\(money(m.total + m.refunds)) in purchases less \(money(m.refunds)) in refunds")
+      }
+    case 2:
+      if let top = m.items.first, top.gross > 0 {
+        let total = m.total + m.refunds
+        Text(top.category.name).font(.largeTitle.bold())
+        Amount(value: top.gross, size: 56)
+        Text(top.share(of: total) + " of purchases").font(.headline)
+        ProgressView(value: Double(top.gross), total: Double(total))
+        if top.refunds > 0 {
+          Text("\(money(top.refunds)) refunded · \(money(top.net)) net")
+        }
+        let purchases = store.posted.filter {
+          $0.category_id == top.id && $0.amount > 0 && m.range.contains($0.date)
+        }
+        if purchases.reduce(0, { $0 + $1.amount }) == top.gross {
+          ForEach(purchases.sorted { $0.amount > $1.amount }.prefix(2)) { purchase in
+            LabeledContent(purchase.what.isEmpty ? purchase.date.day.label("MMM d") : purchase.what,
+                           value: money(purchase.amount))
+          }
+        }
+      } else {
+        Text("No purchases").font(.largeTitle.bold())
+        Text(reportDates(m.range))
+      }
+    default:
+      let result = m.income - m.total
+      Text(result < 0 ? "Spending exceeded income by" : result == 0 ? "You broke even" : "Left over")
+        .font(.largeTitle.bold())
+      Amount(value: abs(result), size: 56)
+      comparison(result, m.priorIncome - m.comparison, m.previousLabel)
+      VStack(spacing: 12) {
+        LabeledContent("Income", value: money(m.income))
+        LabeledContent("Net spending", value: money(m.total))
+        Divider()
+        LabeledContent(result < 0 ? "Shortfall" : "Difference", value: money(result)).bold()
+      }.monospacedDigit()
+      Text("Excludes savings, transfers and loan payments.").font(.footnote).foregroundStyle(Color.muted)
+    }
+  }
+
+  @ViewBuilder private func comparison(_ amount: Int, _ baseline: Int, _ label: String) -> some View {
+    if !label.isEmpty {
+      Text(money(amount - baseline, plus: true) + " vs " + label).foregroundStyle(Color.muted)
     }
   }
 }

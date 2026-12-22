@@ -48,7 +48,7 @@ def get(con, rid):
     return dict(row)
 
 
-def save(con, raw, rid=None):
+def save(con, raw, rid=None, *, create_only=False):
     """Caller holds a write transaction so simultaneous upserts see the same identity."""
     data = {**(get(con, rid) if rid is not None else {}), **raw}
     kind, pattern = data.get("match_type"), text(data.get("pattern"), "Pattern", 500)
@@ -71,7 +71,7 @@ def save(con, raw, rid=None):
     existing = next((r for r in con.execute("SELECT * FROM merchant_rules")
                      if all(r[k] == fields[k] for k in scope) and r["pattern"].lower() == pattern.lower()), None)
     if existing:
-        if rid is not None and existing["id"] != rid:
+        if create_only or (rid is not None and existing["id"] != rid):
             raise HTTPException(409, {"errors": ["Another rule already uses this pattern and scope."]})
         rid = existing["id"]
     fields["priority"] = whole(data.get("priority", existing["priority"] if existing else 100), "Priority")
@@ -86,3 +86,32 @@ def save(con, raw, rid=None):
         con.execute("UPDATE merchant_rules SET " + ",".join(k + "=?" for k in fields) + " WHERE id=?",
                     (*fields.values(), rid))
     return get(con, rid)
+
+
+def snapshot(con) -> dict[int, dict]:
+    """Capture before save(), inside the caller's write transaction."""
+    return {r["id"]: dict(r) for r in con.execute("SELECT * FROM merchant_rules")}
+
+
+def change(con, prior, rid):
+    """The one rule created or replaced by a remembered decision."""
+    if rid is None:
+        return None
+    return {"before": prior.get(rid), "after": get(con, rid)}
+
+
+def restore(con, change):
+    """Undo only a rule that is still exactly as this operation left it."""
+    if not change:
+        return
+    before, after = change["before"], change["after"]
+    rid = after["id"]
+    current = con.execute("SELECT * FROM merchant_rules WHERE id=?", (rid,)).fetchone()
+    if current is None or dict(current) != after:
+        raise HTTPException(409, {"errors": ["The saved rule changed. Review it before undoing."]})
+    if before is None:
+        con.execute("DELETE FROM merchant_rules WHERE id=?", (rid,))
+    else:
+        cols = [k for k in current.keys() if k != "id"]
+        con.execute("UPDATE merchant_rules SET " + ",".join(k + "=?" for k in cols) + " WHERE id=?",
+                    (*[before[k] for k in cols], rid))

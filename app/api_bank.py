@@ -6,7 +6,7 @@ import asyncio, hmac, json, logging, os, sqlite3, threading, time
 from datetime import date, datetime, timedelta, timezone
 from typing import Annotated, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
-from . import bank, bank_dupes, bank_pending, db, plaid, provenance, rules, service, untrusted_text
+from . import bank, bank_dupes, bank_offsets, bank_pending, bank_review, db, names, plaid, provenance, rules, service, untrusted_text
 from .api import Body, Con
 from .engine import Txn, month_of
 from .entries import _full, _write
@@ -36,16 +36,20 @@ def _plaid(fn, *a):
 
 @router.get("")
 def status(b: Bank, con: Con):
+    from .api_setup import suggest
     items = []
     st = service.load(con)
     balances = bank.reconciliation(b, st)
     for it in b.execute("SELECT id, institution, error, synced_at, created_at FROM items ORDER BY id"):
-        accts = [{**dict(a), **balances.get(a["id"], {})} for a in b.execute(
-            "SELECT id, name, official_name, mask, type, subtype, tally_account_id, current, available, balance_at"
+        accts = [{**dict(a), **balances.get(a["id"], {}), "kinds": bank.kinds_for(a),
+                  "suggested": suggest(it["institution"], a),
+                  "orphaned": a["tally_account_id"] is not None and a["tally_account_id"] not in st.acct} for a in b.execute(
+            "SELECT id, name, official_name, mask, type, subtype, tally_account_id, current, available, balance_at, since, skip"
             " FROM accounts WHERE item_id=? ORDER BY id", (it["id"],))]
         items.append({**dict(it), "institution": untrusted_text.clean(it["institution"], 120), "accounts": accts})
-    return {"env": plaid.env(), "items": items, "waiting": bank.waiting(b, st), "ask": bank.ask(b),
-            "auto": _auto(con)}
+    suggestions = {a["id"]: a["suggested"] for item in items for a in item["accounts"]}
+    ask = [{**a, "suggested": suggestions.get(a["id"])} for a in bank.ask(b)]
+    return {"env": plaid.env(), "items": items, "waiting": bank.waiting(b, st), "ask": ask, "auto": _auto(con)}
 
 
 @router.post("/link-token")
@@ -93,10 +97,10 @@ def auto_add(b, con, passes: int = 2, *, rules_only: bool = False) -> int:
                 continue
             r = b.execute("SELECT * FROM txns WHERE id=?", (item["id"],)).fetchone()
             g = bank.Guess(**item["guess"])
-            if r["status"] != "new" or r["how"] == "deleted" or not bank.auto_ok(g, r):
+            if r["status"] != "new" or not item["eligible"] or not bank.auto_ok(g, r):
                 continue  # decided already, its entry deleted by you before, or not sure enough
             pair = b.execute("SELECT * FROM txns WHERE id=?", (g.pair_id,)).fetchone() if g.pair_id else None
-            if g.pair_id and (not pair or pair["status"] != "new" or pair["how"] == "deleted"):
+            if g.pair_id and (not pair or pair["status"] != "new" or pair["how"] in bank.MANUAL):
                 continue  # its other side was decided meanwhile: guess again next time
             when = min(bank._day(r), bank._day(pair)) if pair else bank._day(r)  # a move happens when money leaves
             t = Txn(None, when, g.what, g.category_id, g.from_id, g.to_id, g.amount)
@@ -104,6 +108,7 @@ def auto_add(b, con, passes: int = 2, *, rules_only: bool = False) -> int:
                 tid = _write(st, t, {})
             except HTTPException:
                 continue  # doesn't fit (a date before the ledger starts, a shape the category refuses): it waits
+            bank_offsets.apply(con, st.acct[item["account_id"]], r, tid)
             bank.decide(b, r["id"], tid, "rule" if g.source == "rule" else "auto")
             provenance.mark(con, [tid], provenance.AUTO)
             _claim(b, st, pair, t, tid)
@@ -117,12 +122,16 @@ def auto_add(b, con, passes: int = 2, *, rules_only: bool = False) -> int:
     return added
 
 
-def _claim(b, st, pair, t: Txn, tid: int) -> None:
+def _claim(b, st, pair, t: Txn, tid: int, *, attached=False) -> None:
     """The other side of a move (still waiting) stands for the same entry, when the entry has its account on the
     right side."""
     acct = bank._mapped(b, st).get(pair["account_id"]) if pair else None
     if acct and pair["status"] == "new" and bank.fits(t, acct, pair["amount"]):
-        bank.decide(b, pair["id"], tid, "matched")
+        bank_offsets.apply(st.con, st.acct[acct], pair, tid)
+        if attached:
+            bank_review.decide(st.con, pair["id"], tid, "matched")
+        else:
+            bank.decide(b, pair["id"], tid, "matched")
 
 
 def _reach_back(b, con) -> None:
@@ -179,16 +188,15 @@ def _connected(b, con, access: str, item_id: str) -> dict:
     """A new connection: store it, match its accounts to the ledger's where that's clear, then pull its history."""
     iid = _plaid(bank.add_item, b, access, item_id)
     with bank.settling:
-        from .api_setup import adopt, initialize, reattach
-        # Reconnect existing accounts before creating any new ones.
-        back = reattach(b, con, iid) if _auto(con) else []
-        matched = back + bank.automap(b, service.load(con), iid)
-        made: list[dict] = adopt(b, con, iid) if _auto(con) else []
-    result = _refresh(b, con, [iid])
-    if made:
-        with bank.settling:
-            initialize(b, con, made)
-    return {"item_id": iid, "matched": matched, "made": made, **result}
+        from .api_setup import reattach
+        # A new bank does not grant consent to track every eligible account.
+        if _auto(con):
+            matched = reattach(b, con, iid)
+        elif con.execute("SELECT 1 FROM settings WHERE key='internal:bank_setup_receipt'").fetchone():
+            matched = []  # manual setup leaves every new feed for the account picker
+        else:
+            matched = bank.automap(b, service.load(con), iid)
+    return {"item_id": iid, "matched": matched, "made": [], **_refresh(b, con, [iid])}
 
 
 # Both delivery paths share the result for the lifetime of a Link session.
@@ -279,7 +287,8 @@ async def connect(request: Request, b: Bank, con: Con):
         bad(f"{already[0]['institution'] or 'That bank'} is already connected." if already
             else "That bank is already connected.")
     first = made[0] if made else {"item_id": None, "matched": [], "synced": {}, "paired": 0, "added": 0}
-    return {**first, "items": [m["item_id"] for m in made], "already": already}
+    synced = {iid: result for m in made for iid, result in m["synced"].items()}
+    return {**first, "items": [m["item_id"] for m in made], "already": already, "synced": synced}
 
 
 @router.delete("/items/{iid}", status_code=204)
@@ -312,24 +321,61 @@ async def map_account(aid: int, request: Request, b: Bank, con: Con):
     target = opt_id(raw.get("tally_account_id"), "Account")
     if raw.get("ask") is not None and not isinstance(raw.get("ask"), bool):
         bad("ask is true or false.")
-    return await asyncio.to_thread(_map_account, b, con, aid, target, raw.get("ask") is True)
+    if "tally_account_id" not in raw and not raw.get("create"):
+        bad("Choose an account or create one.")
+    return await asyncio.to_thread(_map_account, b, con, aid, target, raw.get("ask") is True, raw)
 
 
-def _map_account(b, con, aid: int, target: Optional[int], ask: bool = False) -> dict:
-    st = service.load(con)
-    if target is not None and target not in st.acct:
-        bad("Unknown account.")
-    if target is not None and b.execute("SELECT 1 FROM accounts WHERE tally_account_id=? AND id!=?",
-                                        (target, aid)).fetchone():
-        bad(f"Another bank account is already {st.acct[target].name}.")
-    if not b.execute("SELECT 1 FROM accounts WHERE id=?", (aid,)).fetchone():
-        raise HTTPException(404)
-    with bank.settling:
-        bank.assign(b, st, aid, target)
-        if ask and target is None:
-            b.execute("UPDATE accounts SET skip=0 WHERE id=?", (aid,))
-        b.commit()
-        return {"paired": bank.link(b, st)}
+def _map_account(b, con, aid: int, target: Optional[int], ask: bool = False, raw=None) -> dict:
+    from .api_setup import create_linked
+    raw = raw or {}
+    create = flag(raw.get("create", False), "Create")
+    preview = flag(raw.get("preview", False), "Preview")
+    with bank.settling, con, b:
+        con.execute("BEGIN IMMEDIATE")
+        st = service.load(con)
+        a = b.execute("SELECT a.*,i.institution FROM accounts a JOIN items i ON a.item_id=i.id WHERE a.id=?",
+                      (aid,)).fetchone()
+        if not a:
+            raise HTTPException(404)
+        if create and (target is not None or a["tally_account_id"] is not None or ask):
+            bad("Create an account only for an unassigned feed.")
+        if target is not None:
+            if target not in st.acct or target in st.hidden or st.acct[target].kind not in bank.kinds_for(a):
+                bad("Choose an active account of the same kind.")
+            if b.execute("SELECT 1 FROM accounts WHERE tally_account_id=? AND id!=?", (target, aid)).fetchone():
+                bad(f"Another bank account is already {st.acct[target].name}.")
+        unchanged = (not create and target == a["tally_account_id"]
+                     and (target is not None or bool(a["skip"]) != ask))
+        since = a["since"]
+        if create:
+            hist = con.execute("SELECT value FROM settings WHERE key='bank_history'").fetchone()
+            since = None if hist and hist[0] == "all" else st.start.isoformat()
+        elif target and not a["tally_account_id"] and not a["skip"] and since is None:
+            since = bank.start_for(st, target)
+        rows = [dict(r) for r in b.execute("SELECT * FROM txns WHERE account_id=? ORDER BY id", (aid,))]
+        linked = sum(r["status"] == "linked" or r["how"] == "reversal" for r in rows)
+        count = sum(r["status"] == "new" and not r["pending"] and not bank._before(r, since) for r in rows)
+        version = names.digest([dict(a), rows, since, target, create, ask, raw.get("name"),
+                                st.acct[target].name if target else None])
+        plan = {"since": since, "affected": 0 if unchanged else count, "linked": linked, "version": version,
+                "paired": 0, "tally_account_id": target}
+        if preview or unchanged:
+            return plan
+        if linked:
+            raise HTTPException(409, {"errors": ["This feed has linked entries. Review its links before remapping."]})
+        if ("version" in raw or (a["tally_account_id"] and count)) and raw.get("version") != version:
+            raise HTTPException(409, {"errors": ["Preview the affected bank rows before changing this mapping."]})
+        if create:
+            plan["tally_account_id"] = create_linked(b, con, a, text(raw.get("name"), "Name"), since)
+            if since is None:
+                _reach_back(b, con)
+        elif ask and target is None:
+            b.execute("UPDATE accounts SET tally_account_id=NULL,anchor=0,skip=0 WHERE id=?", (aid,))
+        else:
+            bank.assign(b, st, aid, target)
+        plan["paired"] = bank.link(b, service.load(con))
+        return plan
 
 
 @router.post("/sync")
@@ -350,8 +396,8 @@ def sync(b: Bank, con: Con, max_age: Optional[int] = None, repaired: Optional[in
         return {**_refresh(b, con, [repaired]), "refreshing": 0}
     if max_age is None:
         asked = bank.claim_refresh(b, bank.REFRESH_PULL)
-        bank.refresh(b, asked)
-        return {**_refresh(b, con), "refreshing": len(asked)}
+        refreshed = bank.refresh(b, asked)
+        return {**_refresh(b, con), "refreshing": len(asked), "refresh_results": refreshed}
     asked = bank.claim_refresh(b, bank.REFRESH_OPEN, skip_errors=True)
     refresh_later(asked)
     if bank.fresh(b, max_age):
@@ -534,48 +580,61 @@ def groups(b: Bank, con: Con):
 
 @router.post("/inbox/batch")
 def batch(b: Bank, con: Con, raw: Body):
-    action, ids = raw.get("action"), raw.get("ids")
-    if action not in ("add", "skip") or not isinstance(ids, list) or not ids:
+    ids = bank_review.row_ids(raw)
+    action = raw.get("action")
+    if action not in ("add", "skip"):
         bad("Choose rows to add or skip.")
-    ids = [whole(i, "Bank row") for i in ids]
-    if len(set(ids)) != len(ids):
-        bad("Duplicate bank row.")
     remember = flag(raw.get("save_rule", False), "Save rule")
-    with bank.settling, con:
-        # One SQLite transaction for both files. A failed validation cannot leave a partial decision.
-        con.execute("ATTACH DATABASE ? AS feed", (b.execute("PRAGMA database_list").fetchone()[2],))
-        con.execute("BEGIN IMMEDIATE")
+    reviewed = flag(raw.get("reviewed", False), "Reviewed")
+    auto_file = flag(raw.get("auto_file", True), "Auto file")
+    with bank_review.writing(b, con):
+        prior = rules.snapshot(con) if remember else {}
         st = service.load(con)
         requested = set(ids)
         group = next((g for g in bank.groups(b, st) if requested.issubset(g["ids"])), None)
         if group is None:
             raise HTTPException(409, {"errors": ["These rows no longer belong to one waiting group."]})
-        guesses = {r["id"]: r["guess"] for r in group["rows"]}
+        items = {r["id"]: r for r in group["rows"]}
+        for bid in ids:
+            if "versions" in raw:
+                bank_review.check(raw["versions"], items[bid])
+            if (action == "add" and items[bid]["guess"]["unclear"] and not reviewed
+                    and not ("category_id" in raw and "versions" not in raw)):
+                bad("Review the questions before adding these rows.")
         mapped = bank._mapped(b, st)
         created, rid = [], None
         for bid in ids:
             row = _bank_row(b, bid)
             tid = None
             if action == "add":
-                g = guesses[bid]
+                g = items[bid]["guess"]
                 cat = whole(raw["category_id"], "Category") if raw.get("category_id") is not None else g["category_id"]
                 what = text(raw.get("what", g["what"]), "Name")
-                if not what or cat not in st.cat or st.cat[cat].type in bank.MOVES or g["pair_id"]:
+                if not what or cat not in st.cat or cat in st.inactive_categories or st.cat[cat].type in bank.MOVES or g["pair_id"]:
                     bad("Check the name, category and transfer accounts individually.")
                 if st.cat[cat].type == "Money in" and row["amount"] > 0:
                     bad("Choose a spending category for a charge.")
                 acct = mapped[row["account_id"]]
+                if acct in st.hidden:
+                    bad("Choose an active account.")
                 f, t, amt = bank.shape(st, cat, acct, None, row["amount"])
                 tid = _write(st, Txn(None, bank._day(row), what, cat, f, t, amt), {})
+                bank_offsets.apply(con, st.acct[acct], row, tid)
                 created.append(tid)
                 provenance.mark(con, [tid], provenance.OWNER if "what" in raw or "category_id" in raw
                                 else provenance.ACCEPTED)
                 if remember and not group["group_key"].startswith("row:") and (key := bank.merchant_key(row)) and rid is None:
                     rid = rules.save(con, {"match_type": "key", "pattern": key, "what": what,
-                                           "category_id": cat, "auto_file": True, "enabled": True})["id"]
-            con.execute("UPDATE feed.txns SET status=?, txn_id=?, how=?, decided_at=? WHERE id=?",
-                        ("linked" if tid else "ignored", tid, "added" if tid else "ignored", bank._now(), bid))
-    return {"count": len(ids), "created_ids": created, "rule_id": rid}
+                                           "category_id": cat, "auto_file": bool(auto_file), "enabled": True})["id"]
+            bank_review.decide(con, bid, tid, "added" if tid else "ignored")
+        op = bank_review.receipt(con, ids, created, rules.change(con, prior, rid))
+    return {"count": len(ids), "created_ids": created, "rule_id": rid, "operation_id": op}
+
+
+@router.post("/inbox/undo")
+def undo_review(b: Bank, con: Con, raw: Body):
+    with bank_review.writing(b, con):
+        return bank_review.undo(con, text(raw.get("operation_id"), "Operation"))
 
 
 @router.get("/pending")
@@ -596,15 +655,19 @@ def _bank_row(b, bid: int):
     return r
 
 
-def _accept(b, st, r, over: dict, g: Optional[bank.Guess] = None) -> int:
+def _accept(b, st, r, over: dict, g: Optional[bank.Guess] = None, *, attached=False) -> int:
     """Write the entry a bank row stands for (the guess, with anything the body sends instead), and pair the other
     side of a move with it. Doesn't commit the ledger."""
     g = g or bank.guess(b, st, r)
     cat = whole(over["category_id"], "Category") if over.get("category_id") not in (None, "") else g.category_id
-    if cat is None:
+    acct = bank._mapped(b, st).get(r["account_id"])
+    if not acct:
+        bank_review.conflict()
+    if cat not in st.cat or cat in st.inactive_categories:
         bad("Pick a category.")
+    if st.cat[cat].type == "Money in" and r["amount"] > 0:
+        bad("A withdrawal cannot be filed as income.")
     if "from_id" in over or "to_id" in over or cat != g.category_id:
-        acct = bank._mapped(b, st).get(r["account_id"])
         other = g.to_id if g.from_id == acct else g.from_id if g.to_id == acct else None
         f, t, amt = bank.shape(st, cat, acct, other, r["amount"])
         f = opt_id(over["from_id"], "From") if "from_id" in over else f
@@ -617,13 +680,21 @@ def _accept(b, st, r, over: dict, g: Optional[bank.Guess] = None) -> int:
     what = text(over["what"], "Description") if "what" in over else g.what
     meta = {"note": text(over.get("note"), "Note", 2000)}
     entry = Txn(None, when, what, cat, f, t, amt)
+    if not bank.fits(entry, acct, r["amount"]):
+        bad("Keep the bank account, amount and direction. Choose only the other side of a transfer.")
+    if any(a in st.hidden for a in (f, t)):
+        bad("Choose an active account.")
     tid = _write(st, entry, meta)
-    bank.decide(b, r["id"], tid, "added")
+    bank_offsets.apply(st.con, st.acct[acct], r, tid)
+    if attached:
+        bank_review.decide(st.con, r["id"], tid, "added")
+    else:
+        bank.decide(b, r["id"], tid, "added")
     # Tally's guess added as it was is yours to keep but still Tally's wording; any change makes it your answer.
     changed = any(k in over for k in ("what", "category_id", "from_id", "to_id", "amount"))
     provenance.mark(st.con, [tid], provenance.OWNER if changed else provenance.ACCEPTED)
     if g.pair_id:
-        _claim(b, st, b.execute("SELECT * FROM txns WHERE id=?", (g.pair_id,)).fetchone(), entry, tid)
+        _claim(b, st, b.execute("SELECT * FROM txns WHERE id=?", (g.pair_id,)).fetchone(), entry, tid, attached=attached)
     return tid
 
 
@@ -635,58 +706,76 @@ async def accept(bid: int, request: Request, b: Bank, con: Con):
 
 
 def _accept_one(b, con, bid: int, over: dict) -> dict:
-    with bank.settling:  # checked and written under the lock: a settle running now can't add it as well
-        r = _bank_row(b, bid)
-        st = service.load(con)
-        tid = _accept(b, st, r, over)
-        con.commit()
-        b.commit()
+    with bank.settling:
+        with bank_review.writing(b, con):
+            r = _bank_row(b, bid)
+            st = service.load(con)
+            item = _reviewed(b, st, bid, over.get("version"))
+            g = bank.Guess(**item["guess"])
+            past = None
+            if over.get("past_ids"):
+                ids = bank_review.row_ids({"ids": over["past_ids"]})
+                if not over.get("version") or set(ids) != set((item["same"] or {}).get("ids", [])):
+                    bank_review.conflict()
+                what = over.get("what") if over.get("what") != g.what else None
+                cat = over.get("category_id") if over.get("category_id") != g.category_id else None
+                past = names.apply(con, ids, what, cat, commit=False)["before"]
+            tid = _accept(b, st, r, over, g, attached=True)
+            claimed = [x[0] for x in con.execute("SELECT id FROM feed.txns WHERE txn_id=?", (tid,))]
+            op = bank_review.receipt(con, claimed, [tid], past=past)
+            result = _full(con, [tid])[0]
         bank.link(b, service.load(con))
         _settle(b, con)
-    return _full(con, [tid])[0]
+    return {**result, "operation_id": op}
+
+
+def _reviewed(b, st, bid, version):
+    item = next((x for x in bank.inbox(b, st) if x["id"] == bid), None)
+    if not item or (version is not None and item["version"] != version):
+        bank_review.conflict()
+    return item
 
 
 @router.post("/inbox/accept")
-async def accept_many(request: Request, b: Bank, con: Con):
-    """Body: {"ids": [bank row ids]}: add each as Tally guessed it. Rows already done (the other side of a transfer
-    added a moment ago) or without a category are skipped. Returns the new entries."""
-    raw = await body(request)
-    ids = raw.get("ids")
-    if not isinstance(ids, list) or not ids:
-        bad("Pick some to add.")
-    return await asyncio.to_thread(_accept_many, b, con, [whole(i, "Bank row") for i in ids][:500])
-
-
-def _accept_many(b, con, ids: list[int]) -> list:
+def accept_many(raw: Body, b: Bank, con: Con):
+    """A versioned request returns the actual created entries and claimed bank rows."""
+    ids = bank_review.row_ids(raw)
     with bank.settling:
-        return _accept_rows(b, con, ids)
+        return _accept_rows(b, con, ids, raw)
 
 
-def _accept_rows(b, con, ids: list[int]) -> list:
-    """Add each row as Tally guessed it (guessed once for the batch, as the inbox showed them). Rows already done
-    (the other side of a move added a moment ago), pending or without a category are skipped."""
-    st = service.load(con)
-    seen, pfc = bank.history(b, st)
-    mapped = bank._mapped(b, st)
-    paired = bank.moves(b, st, mapped)
-    done = []
-    for bid in ids:
-        r = b.execute("SELECT * FROM txns WHERE id=?", (bid,)).fetchone()
-        if not r or r["status"] != "new" or r["pending"]:
-            continue
-        g = bank.guess(b, st, r, seen, pfc, mapped, paired)
-        if g.category_id is None:
-            continue
-        try:
-            tid = _accept(b, st, r, {}, g)
-        except HTTPException:
-            continue  # the guess doesn't make a whole entry (a transfer missing its other account): it waits
-        con.commit()
-        b.commit()
-        done.append(tid)
-    bank.link(b, service.load(con))
-    _settle(b, con)
-    return _full(con, done) if done else []
+def _accept_rows(b, con, ids: list[int], raw=None):
+    raw = raw or {}
+    with bank_review.writing(b, con):
+        st = service.load(con)
+        items = {x["id"]: x for x in bank.inbox(b, st)}
+        done, claimed = [], set()
+        for bid in ids:
+            item = items.get(bid)
+            if bid in claimed or not item or not item["eligible"]:
+                continue
+            if "versions" in raw:
+                versions = raw["versions"]
+                if not isinstance(versions, dict) or versions.get(str(bid)) != item["version"]:
+                    continue
+            g = bank.Guess(**item["guess"])
+            if g.pair_id and (g.pair_id in claimed or not items.get(g.pair_id, {}).get("eligible")):
+                continue
+            if g.pair_id and g.pair_id in ids and "versions" in raw:
+                if versions.get(str(g.pair_id)) != items[g.pair_id]["version"]:
+                    continue
+            r = _bank_row(b, bid)
+            tid = _accept(b, st, r, {}, g, attached=True)
+            done.append(tid)
+            claimed.add(bid)
+            if g.pair_id:
+                claimed.add(g.pair_id)
+        op = bank_review.receipt(con, sorted(claimed), done) if done else None
+        entries = _full(con, done) if done else []
+    if "versions" in raw:
+        return {"entries": entries, "added": len(done), "skipped": len(set(ids) - claimed),
+                "ids": sorted(claimed), "operation_id": op}
+    return entries
 
 
 @router.post("/inbox/accept-sure")
@@ -700,8 +789,10 @@ def accept_sure(b: Bank, con: Con):
 def _accept_sure(b, con) -> list:
     """The same loop as Add all: a row that can't make a whole entry waits, and the rest are added and settled."""
     st = _link(b, con)
-    return _accept_rows(b, con, [x["id"] for x in bank.inbox(b, st)
-                                 if x["guess"] and x["guess"]["confidence"] == "sure" and not x["guess"]["unclear"]])
+    result = _accept_rows(b, con, [x["id"] for x in bank.inbox(b, st)
+                                    if x["eligible"] and x["guess"]["confidence"] == "sure"])
+    _settle(b, con)
+    return result
 
 
 @router.post("/inbox/{bid}/pair")
@@ -734,21 +825,23 @@ def _pair(b, con, bid: int, tid: int, how: str = "manual") -> dict:
         if any(mapped.get(o["account_id"]) == acct for o in b.execute(
                 "SELECT account_id FROM txns WHERE txn_id=? AND status='linked'", (tid,))):
             raise HTTPException(409, {"errors": ["Another bank line on this account is already that entry."]})
+        # Pairing by hand can also resolve an ambiguous bank replacement.
+        old = b.execute("SELECT * FROM txns WHERE account_id=? AND txn_id=? AND how='reversal'",
+                        (r["account_id"], tid)).fetchone()
+        if old:
+            bank._reinstate(b, old, bid)
         bank.decide(b, bid, tid, how)
         b.commit()
     return {"ok": True}
 
 
 @router.post("/inbox/{bid}/ignore")
-def ignore(bid: int, b: Bank, con: Con):
-    with bank.settling:
-        r = b.execute("SELECT status FROM txns WHERE id=?", (bid,)).fetchone()
-        if not r:
-            raise HTTPException(404)
-        bank.decide(b, bid, None, "ignored")
-        b.commit()
-        _settle(b, con)
-    return {"ok": True}
+def ignore(bid: int, b: Bank, con: Con, version: Optional[str] = None):
+    with bank_review.writing(b, con):
+        _reviewed(b, service.load(con), bid, version)
+        bank_review.decide(con, bid, None, "ignored")
+        op = bank_review.receipt(con, [bid], [])
+    return {"ok": True, "operation_id": op}
 
 
 @router.get("/recent")
@@ -782,7 +875,7 @@ def reset(bid: int, b: Bank):
 
 def unlink(b, bid: int) -> bool:
     """`reset` without the commit: the row back to waiting. False when there's no such row."""
-    return bool(b.execute("UPDATE txns SET status='new', txn_id=NULL, how=NULL, decided_at=NULL WHERE id=?",
+    return bool(b.execute("UPDATE txns SET status='new', txn_id=NULL, how='review', decided_at=NULL WHERE id=? AND how IS NOT 'reversal'",
                           (bid,)).rowcount)
 
 

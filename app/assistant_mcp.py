@@ -64,7 +64,7 @@ TOOLS: list[dict] = [
                     "entry from that merchant gets what and/or category), add_entry (entry: date YYYY-MM-DD, what, "
                     "category, from, to, amount in dollars, note), answer_row (a check-in row: row_id, what, "
                     "category; other_account for a transfer; lent_to an owes-me account for money lent, with no "
-                    "category; same_for_all true to give the merchant's past entries the same name and category), "
+                    "category; same_for_all true to apply the supplied name and/or category to past entries), "
                     "add_as_guessed (row_ids: rows added exactly as Tally guessed, only ones with can_add_as_guessed). "
                     "`summary`: one short line saying why.",
      "inputSchema": {"type": "object", "required": ["kind"], "properties": {
@@ -88,6 +88,7 @@ def call(name: str, args: dict) -> dict:
         return {"content": [{"type": "text", "text": f"Unknown tool {name}."}], "isError": True}
     con = tools.ledger()
     try:
+        con.execute("BEGIN")  # keep proposal values and their versions on the same snapshot
         out = fn(con, **{k: v for k, v in (args or {}).items() if v is not None})
         return {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}], "isError": False}
     except (ValueError, TypeError) as e:

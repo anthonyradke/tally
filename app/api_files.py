@@ -1,6 +1,6 @@
 """JSON API — receipt images. Files live in data/receipts/ (mirrored by scripts/backup-x1.sh);
 the transaction row stores only the file name. The client downsizes photos before upload.
-Deleting an entry leaves its file for a day (so Undo can restore it); sweep() then removes files nothing uses."""
+Recently Deleted retains receipt files until the entry expires or is forgotten. sweep() removes unused files."""
 from __future__ import annotations
 import os
 import re
@@ -100,20 +100,27 @@ def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...)):
     ext = EXT.get(file.content_type or "")
     if not ext:
         raise HTTPException(422, {"errors": ["Use a JPEG, PNG, WebP, HEIC or PDF."]})
+    data = file.file.read(MAX_BYTES + 1)  # no more than the cap into memory
+    # Serialize replacement with transaction delete. An in-flight upload must never
+    # unlink the receipt that a concurrent delete just put in Recently Deleted.
+    con.execute("BEGIN IMMEDIATE")
     row = con.execute("SELECT receipt FROM transactions WHERE id=?", (txn_id,)).fetchone()
     if not row:
         raise HTTPException(404)
-    data = file.file.read(MAX_BYTES + 1)  # no more than the cap into memory
     if len(data) > MAX_BYTES:
         raise HTTPException(413, {"errors": ["That file is over 12 MB."]})
-    # The declared type picks the extension the file is later served as, so the bytes must agree with it.
     if sniff(data) != file.content_type:
         raise HTTPException(422, {"errors": ["That file isn't the image or PDF it says it is."]})
     RECEIPTS.mkdir(parents=True, exist_ok=True)
-    name = f"{txn_id}-{uuid.uuid4().hex[:8]}.{ext}"
-    (RECEIPTS / name).write_bytes(data)
-    con.execute("UPDATE transactions SET receipt=? WHERE id=?", (name, txn_id))
-    con.commit()
+    name = f"{txn_id}-{uuid.uuid4().hex}.{ext}"
+    try:
+        (RECEIPTS / name).write_bytes(data)
+        con.execute("UPDATE transactions SET receipt=? WHERE id=?", (name, txn_id))
+        con.commit()
+    except Exception:
+        con.rollback()
+        remove_receipt(name)
+        raise
     if row["receipt"]:  # only once the row points at the new file
         remove_receipt(row["receipt"])
     return {"receipt": name}
@@ -121,11 +128,12 @@ def upload_receipt(txn_id: int, con: Con, file: UploadFile = File(...)):
 
 @router.delete("/transactions/{txn_id}/receipt", status_code=204)
 def delete_receipt(txn_id: int, con: Con):
+    con.execute("BEGIN IMMEDIATE")
     row = con.execute("SELECT receipt FROM transactions WHERE id=?", (txn_id,)).fetchone()
     if row and row["receipt"]:
-        remove_receipt(row["receipt"])
         con.execute("UPDATE transactions SET receipt=NULL WHERE id=?", (txn_id,))
         con.commit()
+        remove_receipt(row["receipt"])
     return Response(status_code=204)
 
 

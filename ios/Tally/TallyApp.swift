@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main struct TallyApp: App {
+  init() { Export.purge() }
   @State private var store = Store(.saved)
   @AppStorage("look") private var look = 0
   @AppStorage("accent") private var accent = 0
@@ -8,7 +9,7 @@ import SwiftUI
     WindowGroup {
       Root().environment(store).id(ObjectIdentifier(store))
         .preferredColorScheme(look == 0 ? nil : look == 1 ? .light : .dark)
-        .tint(Color.accents[accent])
+        .tint(TallyTheme.at(accent).tint)
         .onAppear { store.switchServer = { next in store = Store(next) } }
     }
   }
@@ -17,10 +18,32 @@ struct Root: View {
   @Environment(Store.self) var store
   @Environment(\.scenePhase) var phase
   @Environment(\.accessibilityReduceMotion) var reduced
+  @State private var hasOpened = false
+  @State private var curtain = SceneCurtain()
+  @State private var pendingLink: URL?
+  private var ready: Bool {
+    phase == .active && !store.lock.locked && store.loaded && !store.showSetup && store.panel == nil
+  }
+  private func route() {
+    guard ready, let url = pendingLink else { return }
+    pendingLink = nil
+    switch url.host?.lowercased() {
+    case "add":
+      let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+        .first { $0.name == "amount" }?.value
+      store.panel = .quickAdd(max(0, raw.flatMap(parseCents) ?? 0))
+    case "activity": store.tab = 1
+    case "accounts": store.tab = 3
+    case "insights": store.tab = 2
+    case "settings": store.panel = .settings
+    case "checkin": store.panel = .check
+    default: break
+    }
+  }
   var body: some View {
     @Bindable var s = store
     Group {
-      if store.lock.locked {
+      if store.lock.locked && !hasOpened {
         Color.canvas.ignoresSafeArea().overlay {
           if store.unlockFailed {
             Button("Unlock Tally") {
@@ -74,6 +97,7 @@ struct Root: View {
               switch panel {
               case .settings: SettingsView()
               case .edit(let e): Editor(entry: e)
+              case .quickAdd(let cents): Editor(entry: nil, initialCents: cents)
               case .check: CheckIn()
               case .banks: BanksView()
               case .detail(let e): Detail(entry: e).toolbar { Close() }
@@ -90,21 +114,38 @@ struct Root: View {
           $0.animation = nil
         }
       }
+      .onOpenURL { url in
+        guard url.scheme?.lowercased() == "tally" else { return }
+        pendingLink = url
+        route()
+      }
+      .onChange(of: ready) { _, _ in route() }
+      .onChange(of: store.lock.locked, initial: true) { _, locked in
+        if !locked {
+          hasOpened = true
+          if phase == .active { curtain.hide() }
+        }
+      }
+      .onDisappear { curtain.hide() }
       .task { await store.monitor() }
       .task(id: phase) {
         switch phase {
-        case .background: store.lock.leave(at: .now)
+        case .background:
+          curtain.show(store)
+          store.lock.leave(at: .now)
         case .active:
           store.lock.resume(at: .now)
           if store.lock.locked {
-            store.panel = nil
+            if hasOpened { curtain.show(store) } else { curtain.hide() }
             if !store.unlockFailed { await store.unlock() }
           }
           if !store.lock.locked {
+            curtain.hide()
             await store.flush()
             await store.refresh()
           }
-        default: break
+        case .inactive: curtain.show(store)
+        @unknown default: break
         }
       }
   }
@@ -120,3 +161,41 @@ private struct PrivacyCover: ViewModifier {
   }
 }
 extension View { func privacyCover() -> some View { modifier(PrivacyCover()) } }
+
+
+// One opaque window protects presented sheets as well as the underlying tab.
+// Keep the existing presentation alive so resuming does not discard a draft.
+@MainActor private final class SceneCurtain {
+  private var window: UIWindow?
+  func show(_ store: Store) {
+    guard window == nil,
+      let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        .first(where: { $0.windows.contains(where: { $0.isKeyWindow }) }) else { return }
+    let cover = UIWindow(windowScene: scene)
+    cover.windowLevel = .alert + 1
+    cover.rootViewController = UIHostingController(rootView: CurtainContent(store: store))
+    cover.backgroundColor = UIColor(Color.canvas)
+    cover.isHidden = false
+    window = cover
+  }
+  func hide() {
+    window?.isHidden = true
+    window = nil
+  }
+}
+private struct CurtainContent: View {
+  let store: Store
+  var body: some View {
+    Color.canvas.ignoresSafeArea().overlay {
+      if store.lock.locked && store.unlockFailed {
+        Button("Unlock Tally") {
+          Task {
+            await store.unlock()
+            await store.flush()
+            await store.refresh()
+          }
+        }.buttonStyle(.glassProminent)
+      }
+    }
+  }
+}

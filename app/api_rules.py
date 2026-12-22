@@ -40,7 +40,7 @@ def index(con: Con):
 @router.post("")
 def create(con: Con, raw: Body):
     con.execute("BEGIN IMMEDIATE")
-    result = rules.save(con, raw)
+    result = rules.save(con, raw, create_only=True)
     con.commit()
     return result
 
@@ -68,50 +68,59 @@ def _plan(con, rid, raw):
     include = flag(raw.get("include_manual", False), "Include manual entries")
     hits = _matches(st, rows, rule)
     changes = [t for t in hits if include or t.id not in owners]
-    # Validate even name-only changes. Never silently truncate a large merchant at names.check's 5000 limit.
+    # Validate even name-only changes.
     for t in changes:
         cid = rule["category_id"] or t.category_id
         if cid not in st.cat:
             bad("Pick an available category.")
         if errors := validate(replace(t, category_id=cid), st.cat[cid].type, st.acct):
             bad(errors[0])
-    return rule, changes, len(hits) - len(changes)
+    ids = [t.id for t in changes]
+    plan = names.digest(["backfill", rule, include, ids, names.snapshots(con, [t.id for t in hits])])
+    return rule, changes, len(hits) - len(changes), plan
 
 
 @router.post("/{rule_id}/preview")
 def preview(rule_id: int, con: Con, raw: dict = Depends(optional)):
-    _, changes, kept = _plan(con, rule_id, raw)
-    return {"count": len(changes), "ids": [t.id for t in changes], "kept": kept,
+    with bank.settling, con:
+        con.execute("BEGIN")
+        rule, changes, kept, plan = _plan(con, rule_id, raw)
+    return {"count": len(changes), "ids": [t.id for t in changes], "kept": kept, "plan_hash": plan,
             "samples": [{"id": t.id, "what": t.what, "amount": t.amount, "date": t.date,
-                         "category_id": t.category_id} for t in changes[-5:]]}
+                         "category_id": t.category_id, "from_id": t.from_id, "to_id": t.to_id,
+                         "new_what": rule["what"] or t.what, "new_category_id": rule["category_id"] or t.category_id}
+                        for t in changes]}
 
 
 @router.post("/{rule_id}/backfill")
 def backfill(rule_id: int, con: Con, raw: dict = Depends(optional)):
-    con.execute("BEGIN IMMEDIATE")
-    rule, changes, _ = _plan(con, rule_id, raw)
-    ids = [t.id for t in changes]
-    if "ids" in raw and raw["ids"] != ids:
-        raise HTTPException(409, {"errors": ["Matches changed. Preview again."]})
-    before = []
-    for start in range(0, len(ids), 5000):
-        before.extend(names.apply(con, ids[start:start + 5000], rule["what"], rule["category_id"], commit=False)["before"])
-    con.commit()
-    return {"count": len(before), "before": before}
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        rule, changes, _, plan = _plan(con, rule_id, raw)
+        ids = [t.id for t in changes]
+        if raw.get("plan_hash") != plan or raw.get("ids") != ids:
+            raise HTTPException(409, {"errors": ["The rule or its matches changed. Preview again."]})
+        if not ids:
+            return {"count": 0, "before": []}
+        return names.receipt(con, ids, rule["what"], rule["category_id"])
 
 
 @router.post("/from-txn/{txn_id}")
 def remember(txn_id: int, con: Con, raw: dict = Depends(optional)):
-    con.execute("BEGIN IMMEDIATE")
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        return remember_txn(txn_id, con, raw, create_only=True)
+
+
+def remember_txn(txn_id, con, raw, *, create_only=False):
+    """Save a rule inside the caller's transaction. Editors retain the previous rule for Undo."""
     st = service.load(con)
     t = next((t for t in st.txns if t.id == txn_id), None)
     if t is None:
         raise HTTPException(404)
     linked = _with_bank(_history, st)[0].get(t.id, ())
     key = next((key for r in linked if (key := bank.merchant_key(r))), None)
-    data = {"match_type": "key" if key else "contains", "pattern": key or " ".join(t.what.lower().split()),
+    data = {"match_type": "key" if key else "contains", "pattern": key or raw.get("pattern", " ".join(t.what.lower().split())),
             "what": raw.get("what", t.what), "category_id": raw.get("category_id", t.category_id),
             "account_id": raw.get("account_id"), "auto_file": raw.get("auto_file", True)}
-    result = rules.save(con, data)
-    con.commit()
-    return result
+    return rules.save(con, data, create_only=create_only)

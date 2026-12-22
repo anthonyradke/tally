@@ -2,77 +2,115 @@ import CoreMotion
 import PhotosUI
 import SwiftUI
 
+private struct CardTerms: Decodable, Sendable {
+  let limit_cents, statement_cents, payment_account_id: Int?
+  let paid: Bool
+  let due_date: String?
+  let version: Int
+
+  var due: String? {
+    guard !paid, let amount = statement_cents, amount > 0 else { return nil }
+    return due_date
+  }
+}
+
+private struct BankBalance: Decodable, Sendable {
+  let id, ledger: Int
+  let current, available, pending, count, total, included, projected, reversals: Int?
+  let balance_at: String?
+  let failed: Bool
+  var timestamp: Date? { balance_at.flatMap { try? Date($0, strategy: .iso8601) } }
+  var stale: Bool { failed || (timestamp.map { $0.timeIntervalSinceNow < -86400 } ?? true) }
+}
+
+private struct WalletData: Decodable, Sendable {
+  struct Check: Decodable, Sendable {
+    let date: String
+    let actual, expected: Int
+  }
+  let cards: [String: CardTerms]
+  let valuations: [String: [String: Int]]
+  let opened: [String: String]
+  let banks: [String: BankBalance]?
+  let checks: [String: Check]
+}
+
+@MainActor @Observable private final class WalletState {
+  var data: WalletData?
+  var failed = false
+  private var request = 0
+
+  func load(_ client: Client) async {
+    request += 1
+    let key = request
+    let latest = try? await client.get("wallet", WalletData.self)
+    guard !Task.isCancelled, key == request else { return }
+    data = latest
+    failed = latest == nil
+  }
+}
+
 struct Wallet: View {
   @Environment(Store.self) var store
   @Namespace private var zoom
   @State private var detail: Account?
   @State private var expanded = false
   @State private var index: Int?
-  @State private var dragged: Int?
-  @State private var shift: CGFloat = 0
+  @State private var ordering = false
+  @State private var wallet = WalletState()
+  @AppStorage("walletSummary") private var summary = true
   @Environment(\.accessibilityReduceMotion) private var reduced
-  var deck: [Account] {
-    store.ledger.accounts.filter { $0.active && ["card", "cash"].contains($0.kind) }
-  }
-  @GestureState private var fan: CGFloat = 0
+  @Environment(\.dynamicTypeSize) private var type
   @State private var tilt = WalletTilt()
   @Environment(\.scenePhase) var phase
-  var step: CGFloat { min(222, max(71, (expanded ? 208 : 75) + fan * 0.66)) }
-  var fanDrag: some Gesture {
-    DragGesture(minimumDistance: 10).updating($fan) { v, state, tx in
-      if dragged == nil && !reduced {
-        tx.animation = .interactiveSpring
-        state = v.translation.height
-      }
-    }.onEnded { v in
-      guard dragged == nil else { return }
-      if abs(v.translation.height) > 42 { expanded = v.translation.height > 0 }
+
+  private var deck: [Account] {
+    store.ledger.accounts.filter { $0.active && ["card", "cash"].contains($0.kind) }
+  }
+  private var nextDue: Account? {
+    guard let cards = wallet.data?.cards else { return nil }
+    return deck.filter { cards[String($0.id)]?.due != nil }.min {
+      (cards[String($0.id)]?.due ?? "") < (cards[String($1.id)]?.due ?? "")
     }
   }
+
   var body: some View {
     let ledger = store.ledger
     ScrollView {
       VStack(alignment: .leading, spacing: 13) {
-        BalanceHistory(index: $index)
         HStack {
           Text("Wallet").font(.title3.bold())
           Spacer()
-          Button(
-            expanded ? "Stack" : "Expand",
-            systemImage: expanded ? "rectangle.stack" : "rectangle.split.1x2"
-          ) { expanded.toggle() }
-          .font(.subheadline.weight(.medium))
-        }
-        if !deck.isEmpty {
-          ZStack(alignment: .top) {
-            ForEach(Array(deck.enumerated()), id: \.element.id) { i, a in
-              Card(account: a, tilt: tilt, compact: !expanded)
-                .matchedTransitionSource(id: a.id, in: zoom)
-                .contentShape(RoundedRectangle(cornerRadius: 24))
-                .simultaneousGesture(TapGesture().onEnded { detail = a })
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { detail = a }
-                .accessibilityIdentifier("wallet-\(a.id)")
-                .rotation3DEffect(
-                  .degrees(Double(min(12, max(-12, fan * 0.06)))), axis: (x: 1, y: 0.18, z: 0),
-                  anchor: .top
-                )
-                .scaleEffect(dragged == a.id ? 1.025 : 1)
-                .offset(y: CGFloat(i) * step + (dragged == a.id ? shift : 0))
-                .zIndex(dragged == a.id ? 1000 : Double(i))
-                .simultaneousGesture(reorder(a, i))
-                .accessibilityAction(named: "Move up") { move(i, i - 1) }
-                .accessibilityAction(named: "Move down") { move(i, i + 1) }
+          Button(summary ? "Hide summary" : "Show summary", systemImage: summary ? "eye.slash" : "eye") {
+            summary.toggle()
+            index = nil
+          }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+          if deck.count > 1 {
+            Button("Reorder", systemImage: "arrow.up.arrow.down") { ordering = true }
+              .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+            if !type.isAccessibilitySize {
+              Button(expanded ? "Stack" : "Expand") { expanded.toggle() }
+                .font(.subheadline.weight(.medium)).frame(minHeight: 44)
             }
-          }.frame(
-            height: (expanded ? 192 : 150) + CGFloat(max(0, deck.count - 1)) * step, alignment: .top
-          )
-          .simultaneousGesture(fanDrag, isEnabled: !reduced)
-          .animation(reduced ? nil : .spring(duration: 0.46, bounce: 0.19), value: fan == 0)
-          .animation(reduced ? nil : .spring(duration: 0.46, bounce: 0.18), value: expanded)
-          .animation(.snappy, value: deck.map(\.id))
+          }
         }
+        if summary { BalanceHistory(data: wallet.data, index: $index) }
+        if wallet.failed {
+          Button("Wallet details unavailable. Retry") { Task { await wallet.load(store.client) } }
+        } else if let card = nextDue, let due = wallet.data?.cards[String(card.id)]?.due {
+          Button {
+            detail = card
+          } label: {
+            HStack {
+              Image(systemName: "calendar")
+              Text(card.name).lineLimit(1)
+              Spacer()
+              Text("\(due < ledger.today ? "Past due" : "Due") \(due.day.label("MMM d, yyyy")) · Manual")
+              Image(systemName: "chevron.right")
+            }.font(.footnote.weight(.medium))
+          }
+        }
+        if !deck.isEmpty { stack }
         group("Investments", ledger.accounts.filter { $0.active && $0.kind == "investment" })
         group("Loans", ledger.accounts.filter { $0.active && $0.kind == "loan" })
         group(
@@ -92,11 +130,13 @@ struct Wallet: View {
       }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 112).wave(
         String(store.syncPulse))
     }.refreshable { await store.refreshWithStatus() }
+      .task(id: store.revision) { await wallet.load(store.client) }
+      .sheet(isPresented: $ordering) { WalletOrder(cards: deck).privacyCover() }
       .navigationDestination(item: $detail) { a in
         if reduced {
-          AccountDetail(account: a)
+          AccountDetail(account: a, wallet: wallet)
         } else {
-          AccountDetail(account: a).navigationTransition(.zoom(sourceID: a.id, in: zoom))
+          AccountDetail(account: a, wallet: wallet).navigationTransition(.zoom(sourceID: a.id, in: zoom))
         }
       }
       .overlay {
@@ -110,29 +150,79 @@ struct Wallet: View {
       .onAppear { tilt.enable(!reduced && phase == .active) }
       .onDisappear { tilt.enable(false) }
   }
-  func reorder(_ a: Account, _ i: Int) -> some Gesture {
-    LongPressGesture(minimumDuration: 0.34).sequenced(before: DragGesture(minimumDistance: 0))
-      .onChanged { value in
-        if case .second(true, let drag) = value {
-          dragged = a.id
-          shift = drag?.translation.height ?? 0
+
+  private var stack: some View {
+    let open = expanded || type.isAccessibilitySize
+    let step: CGFloat = open ? 208 : type > .large ? 92 : 78
+    return ZStack(alignment: .top) {
+      ForEach(Array(deck.enumerated()), id: \.element.id) { i, a in
+        Button { detail = a } label: {
+          Card(account: a, tilt: tilt, compact: !open)
+            .contentShape(RoundedRectangle(cornerRadius: 24))
         }
-      }.onEnded { _ in
-        let dest = max(0, min(deck.count - 1, i + Int((shift / step).rounded())))
-        withAnimation(.snappy) {
-          dragged = nil
-          shift = 0
-          move(i, dest)
-        }
+        .buttonStyle(.plain)
+        .matchedTransitionSource(id: a.id, in: zoom)
+        .accessibilityIdentifier("wallet-\(a.id)")
+        .offset(y: CGFloat(i) * step)
+        .zIndex(Double(i))
       }
+    }.frame(height: (open ? 192 : 150) + CGFloat(deck.count - 1) * step, alignment: .top)
+      .animation(reduced ? nil : .spring(duration: 0.46, bounce: 0.18), value: open)
+      .animation(reduced ? nil : .snappy, value: deck.map(\.id))
   }
-  func move(_ i: Int, _ dest: Int) {
-    guard deck.indices.contains(i), deck.indices.contains(dest), i != dest else { return }
+  @ViewBuilder func group(_ title: String, _ accounts: [Account]) -> some View {
+    if !accounts.isEmpty {
+      Text(title).font(.headline).padding(.top, 24)
+      ForEach(accounts) { a in
+        NavigationLink {
+          AccountDetail(account: a, wallet: wallet)
+        } label: {
+          HStack {
+            Image(systemName: a.glyph).foregroundStyle(Color.ocean).frame(width: 36, height: 36)
+            Text(a.name).lineLimit(1)
+            Spacer()
+            if let value = store.ledger.current?.balances[String(a.id)] {
+              VStack(alignment: .trailing) {
+                Amount(value: value, size: 17)
+                if a.valued, let month = store.ledger.current?.month,
+                  wallet.data?.valuations[String(a.id)]?[month] == nil {
+                  Text("Estimate").font(.caption).foregroundStyle(.secondary)
+                }
+              }
+            } else { Text("—") }
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.muted)
+          }
+        }.buttonStyle(.plain)
+      }
+    }
+  }
+}
+
+private struct WalletOrder: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  @State var cards: [Account]
+  var body: some View {
+    NavigationStack {
+      List {
+        ForEach(cards) { a in Label(a.name, systemImage: a.glyph) }
+          .onMove { cards.move(fromOffsets: $0, toOffset: $1) }
+      }.environment(\.editMode, .constant(.active))
+        .navigationTitle("Reorder Wallet").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+          ToolbarItem(placement: .confirmationAction) { Button("Done") { save() } }
+        }
+    }
+  }
+
+  private func save() {
+    dismiss()
     let old = store.ledger.accounts
-    var new = deck
-    new.insert(new.remove(at: i), at: dest)
-    var it = new.makeIterator()
-    let order = old.map { a in deck.contains(a) ? it.next()! : a }
+    let deck = old.filter { $0.active && ["card", "cash"].contains($0.kind) }
+    guard Set(deck) == Set(cards), cards != deck else { return }
+    var it = cards.makeIterator()
+    let order = old.map { a in deck.contains(a) ? (it.next() ?? a) : a }
     store.commit("Wallet reordered") { forward in
       store.cache.ledger.accounts = forward ? order : old
     } save: {
@@ -141,75 +231,112 @@ struct Wallet: View {
       try await store.client.write("accounts/order", "PUT", ["ids": old.map(\.id)])
     }
   }
-  @ViewBuilder func group(_ title: String, _ accounts: [Account]) -> some View {
-    if !accounts.isEmpty {
-      Text(title).font(.headline).padding(.top, 24)
-      ForEach(accounts) { a in
-        NavigationLink {
-          AccountDetail(account: a)
-        } label: {
-          HStack {
-            Image(systemName: a.glyph).foregroundStyle(Color.ocean).frame(width: 36, height: 36)
-            Text(a.name).lineLimit(1)
-            Spacer()
-            Amount(value: store.ledger.current?.balance(a.id) ?? 0, size: 17)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.muted)
-          }
-        }.buttonStyle(.plain)
-      }
-    }
-  }
 }
-struct BalanceHistory: View {
+
+private extension Account {
+  var valued: Bool { kind == "investment" || kind == "loan" }
+}
+
+private struct BalanceHistory: View {
   @Environment(Store.self) var store
   var account: Account?
+  let data: WalletData?
   @Binding var index: Int?
+
+  private var tracked: [Account] {
+    if let account { return account.valued ? [account] : [] }
+    return store.ledger.accounts.filter(\.valued)
+  }
+
+  // Do not draw today's opening value backwards through unobserved months.
+  // After the first observation the engine can carry it or estimate the loan.
+  private var history: [Month] {
+    let past = store.ledger.past
+    guard !tracked.isEmpty else { return past }
+    guard let data, let latest = past.last else { return Array(past.suffix(1)) }
+    let first = data.valuations.mapValues { $0.keys.min() ?? latest.month }
+    let unknown = past.lastIndex { row in
+      tracked.contains { a in
+        let key = String(a.id)
+        return row.month >= (data.opened[key] ?? "") && row.month < (first[key] ?? latest.month)
+      }
+    }
+    return Array(past.dropFirst((unknown ?? -1) + 1))
+  }
+
+  private func source(_ m: Month) -> String? {
+    guard !tracked.isEmpty else { return nil }
+    guard let data else { return "Valuation history unavailable" }
+    let active = tracked.filter { m.month >= (data.opened[String($0.id)] ?? "") }
+    guard !active.isEmpty else { return account == nil ? nil : "Before opening" }
+    let incomplete = active.filter { data.valuations[String($0.id)]?[m.month] == nil }
+    if incomplete.isEmpty { return "Month-end values recorded" }
+    if let a = account {
+      let last = data.valuations[String(a.id)]?.keys.filter { $0 < m.month }.max()
+      guard let last else { return "Estimate from opening balance · No earlier valuation" }
+      let verb = a.kind == "loan" ? "Estimated from" : "Carried from"
+      return "\(verb) \(last.day.label("MMM yyyy"))"
+    }
+    return "Estimate · \(incomplete.count) without a valuation this month"
+  }
+
   var body: some View {
-    let rows = store.ledger.past
-    let i = index ?? rows.count - 1
-    let current = rows.indices.contains(i) ? rows[i] : rows.last
-    let values = rows.map { m in account.map { m.balance($0.id) } ?? m.net_worth }
-    let value = values.indices.contains(i) ? values[i] : 0
+    let rows = history
+    let i = index.flatMap { rows.indices.contains($0) ? $0 : nil } ?? rows.count - 1
+    let heading = account == nil ? "Net Worth" : account?.debt == true ? "Balance owed" : "Balance"
     VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Text(account == nil ? "Net Worth" : "Balance").font(.headline)
-        Spacer()
-        Text(current?.month.day.label("MMM yyyy") ?? "").font(.subheadline).foregroundStyle(
-          .secondary)
-      }
-      if account?.kind == "card" && value < 0 {
-        HStack(alignment: .firstTextBaseline) {
-          Amount(value: -value, size: 37)
-          Text("credit").font(.title3)
-        }
-      } else {
-        Amount(value: value, size: 40)
-      }
-      Plot(
-        values: values,
-        labels: rows.enumerated().map {
-          $0.offset % max(1, (rows.count + 4) / 5) == 0 ? $0.element.month.day.label("MMM") : ""
-        }, minimumZero: false, selected: $index
-      )
-      .frame(height: account == nil ? 85 : 120)
-      if let current, account == nil {
-        let credit = max(0, -current.cards)
+      if rows.indices.contains(i) {
+        let current = rows[i]
+        let values = rows.map { m in account.map { m.balance($0.id) } ?? m.net_worth }
+        let credit = account?.kind == "card" && values[i] < 0
         HStack {
-          VStack(alignment: .leading) {
-            Text("Assets")
-            Amount(value: current.cash + current.invested + credit, size: 19).foregroundStyle(
-              Color.gain)
-          }
+          Text(credit ? "Card credit" : heading).font(.headline)
           Spacer()
-          VStack(alignment: .trailing) {
-            Text("Debt")
-            Amount(value: current.loans + max(0, current.cards), size: 19)
+          if index != nil {
+            Button("Current") { index = nil }.buttonStyle(.borderless)
           }
-        }.font(.caption).foregroundStyle(Color.muted)
-      }
+          Text(current.month.day.label("MMM yyyy")).font(.subheadline).foregroundStyle(.secondary)
+        }
+        Amount(value: credit ? -values[i] : values[i], size: 38)
+        if let note = source(current) {
+          Text(note).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+        }
+        if rows.count > 1 {
+          Plot(
+            values: values, labels: rows.enumerated().map { n, m in
+              n % max(1, (rows.count + 2) / 3) == 0 || n == rows.count - 1 ? m.month.day.label("MMM yy") : ""
+            }, minimumZero: false, selected: $index, metric: heading,
+            pointLabels: rows.map { m in
+              [m.month.day.label("MMMM yyyy"), source(m)].compactMap { $0 }.joined(separator: ", ")
+            }
+          ).frame(height: account == nil ? 85 : 120)
+        }
+        if rows.count < store.ledger.past.count {
+          Text("Earlier months need valuations to show a trend.").font(.caption).foregroundStyle(.secondary)
+        }
+        if account == nil {
+          let signed = store.ledger.accounts.map { a in current.balance(a.id) * (a.debt ? -1 : 1) }
+          HStack {
+            metric("Assets", signed.reduce(0) { $0 + max(0, $1) })
+            Spacer()
+            metric("Debt", signed.reduce(0) { $0 - min(0, $1) })
+            Spacer()
+            metric("Ledger cash", current.cash)
+          }
+        }
+      } else { Text("No balance history yet") }
     }.surface(14)
+      .onChange(of: rows.map(\.month)) { _, _ in index = nil }
+  }
+
+  private func metric(_ label: String, _ amount: Int) -> some View {
+    VStack(alignment: .leading) {
+      Text(label).font(.caption).foregroundStyle(.secondary)
+      Amount(value: amount, size: 17)
+    }.accessibilityElement(children: .combine)
   }
 }
+
 private struct Contours: View {
   var body: some View {
     Canvas { ctx, size in
@@ -291,17 +418,15 @@ struct Card: View {
   let account: Account
   var tilt: WalletTilt?
   var compact = false
-  @GestureState private var drag = CGSize.zero
   var body: some View {
     let face = store.cache.faces[String(account.id)]
-    let value = store.ledger.current?.balance(account.id) ?? 0
+    let value = store.ledger.current?.balances[String(account.id)]
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
     let savings = face?.subtype == "savings" || account.savings
     let gold = account.kind == "loan" || account.kind == "investment"
     let tone = gold ? 0x8D663E : savings ? 0x075344 : account.kind == "card" ? 0x173C85 : 0x333A45
     let base = Color(rgb: account.color.flatMap { Int($0, radix: 16) } ?? tone)
-    let point = tilt?.point ?? .zero
-    let sheen = CGPoint(x: point.x + drag.width / 220, y: point.y + drag.height / 190)
+    let sheen = tilt?.point ?? .zero
     ZStack {
       if face?.glass == true && face?.art == nil {
         GlassFinish(tilt: reduce ? .zero : sheen)
@@ -333,7 +458,7 @@ struct Card: View {
               .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.83)).lineLimit(1)
           }
           Spacer(minLength: 0)
-          Text(account.display(value)).font(
+          Text(value.map { account.debt && $0 > 0 ? "\(money($0)) owed" : account.display($0) } ?? "—").font(
             .system(.subheadline, design: .rounded, weight: .semibold)
           )
           .monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
@@ -349,7 +474,7 @@ struct Card: View {
           if tilt != nil { Image(systemName: "chevron.right").font(.caption.bold()) }
         }.opacity(0.87)
       }.padding(18).foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 1, y: 1)
-    }.frame(height: compact ? 150 : 192).clipShape(shape)
+    }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(height: compact ? 150 : 192).clipShape(shape)
       .overlay(
         shape.strokeBorder(
           LinearGradient(
@@ -357,70 +482,452 @@ struct Card: View {
             startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
       )
       .overlay(shape.inset(by: 2).strokeBorder(.black.opacity(0.19), lineWidth: 0.6))
-      .touchEdge(24)
-      .simultaneousGesture(
-        DragGesture(minimumDistance: 1).updating($drag) { v, s, _ in s = v.translation },
-        isEnabled: !reduce
-      )
       .shadow(color: .black.opacity(0.34), radius: 9, y: -2)
   }
 }
 
-struct ReconciliationShelf: View {
-  let face: CardFace
-  let bank, ledger: Int
+private struct WalletEditor<Fields: View>: View {
+  @Environment(Store.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let title: String
+  let wallet: WalletState
+  let save: @MainActor () async throws -> Void
+  @ViewBuilder let fields: () -> Fields
+  @State private var saving = false
+  @State private var problem: String?
+
   var body: some View {
-    VStack(spacing: 12) {
-      HStack {
-        Label("Bank vs Tally", systemImage: "equal.circle").font(.subheadline.bold())
-        Spacer()
-        Amount(value: bank - ledger, size: 17, plus: true).foregroundStyle(Color.ocean)
+    NavigationStack {
+      Form {
+        if let problem { Text(problem).foregroundStyle(.red) }
+        fields()
       }
-      HStack(spacing: 5) {
-        metric("Bank", money(bank))
-        metric("Tally", money(ledger))
-        metric("Pending", face.pending_total.map { money($0) } ?? "—")
-        metric("In review", String(face.unreviewed_count ?? 0))
-      }
-    }.padding(14).padding(.bottom, 24)
-      .background(
-        Color.elevated.shadow(.inner(color: .black.opacity(0.15), radius: 4, y: 2)),
-        in: RoundedRectangle(cornerRadius: 24)
-      )
-      .padding(.horizontal, 7)
-  }
-  func metric(_ title: String, _ value: String) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(title).font(.caption2).foregroundStyle(Color.muted)
-      Text(value).font(.caption.bold().monospacedDigit())
-    }.lineLimit(1).minimumScaleFactor(0.65).frame(maxWidth: .infinity, alignment: .leading)
+      .scrollDismissesKeyboard(.interactively)
+      .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Save") {
+            guard !saving else { return }
+            saving = true
+            Task {
+              defer { saving = false }
+              do {
+                try await save()
+                await store.refresh()
+                await wallet.load(store.client)
+                dismiss()
+              } catch {
+                problem = error.localizedDescription
+                if (error as? Failure)?.status == 409 { await wallet.load(store.client) }
+              }
+            }
+          }
+        }
+      }.disabled(saving)
+    }.interactiveDismissDisabled(saving).privacyCover()
   }
 }
-struct AccountDetail: View {
+
+private func walletAmount(_ text: String) throws -> Decimal? {
+  guard !text.trimmed.isEmpty else { return nil }
+  guard let cents = parseCents(text) else { throw Failure("Check the amount and try again.") }
+  return Decimal(cents) / 100
+}
+
+private struct CardEditor: View {
+  @Environment(Store.self) private var store
+  let account: Account
+  let wallet: WalletState
+  @State private var version: Int
+  @State private var limit: String
+  @State private var amount: String
+  @State private var hasDate: Bool
+  @State private var due: Date
+  @State private var paid: Bool
+  @State private var payer: Int?
+
+  init(account: Account, wallet: WalletState, terms: CardTerms) {
+    self.account = account
+    self.wallet = wallet
+    _version = State(initialValue: terms.version)
+    _limit = State(initialValue: terms.limit_cents.map { money($0) } ?? "")
+    _amount = State(initialValue: terms.statement_cents.map { money($0) } ?? "")
+    _hasDate = State(initialValue: terms.due_date != nil)
+    _due = State(initialValue: terms.due_date?.day ?? .now)
+    _paid = State(initialValue: terms.paid)
+    _payer = State(initialValue: terms.payment_account_id)
+  }
+
+  var body: some View {
+    WalletEditor(title: account.name, wallet: wallet, save: save) {
+      Section("Credit limit") {
+        TextField("Unknown", text: $limit).keyboardType(.decimalPad)
+      }
+      Section {
+        TextField("Amount still due", text: $amount).keyboardType(.decimalPad)
+        if !amount.trimmed.isEmpty {
+          Toggle("Due date", isOn: $hasDate)
+          if hasDate { DatePicker("Due", selection: $due, displayedComponents: .date) }
+          Picker("Pay from", selection: $payer) {
+            Text("Unspecified").tag(Int?.none)
+            ForEach(store.ledger.accounts.filter { $0.active && $0.kind == "cash" }) { a in
+              Text(a.name).tag(Optional(a.id))
+            }
+          }
+          Toggle("Paid", isOn: $paid)
+        }
+      } header: {
+        Text("Manual statement")
+      } footer: {
+        Text("Update the remaining amount after each payment. Paid removes it from the plan without moving money. Clear the amount to remove this statement and its date.")
+      }
+      .onChange(of: amount) { _, _ in paid = false }
+      .onChange(of: due) { _, _ in paid = false }
+    }
+  }
+
+  private func save() async throws {
+    let balance = try walletAmount(amount)
+    let credit = try walletAmount(limit)
+    let date: String? = balance != nil && hasDate ? due.key : nil
+    let accountID: Int? = balance != nil ? payer : nil
+    try await store.client.write("wallet/cards/\(account.id)", "PUT", [
+      "limit": credit as Any, "statement": balance as Any, "paid": balance != nil && paid,
+      "due_date": date as Any, "payment_account_id": accountID as Any, "version": version,
+    ])
+  }
+}
+
+private extension Month {
+  var endDate: Date { month.day.adding(.month, 1).adding(.day, -1) }
+}
+
+private struct ValuationEditor: View {
+  @Environment(Store.self) private var store
+  let account: Account
+  let wallet: WalletState
+  let months: [Month]
+  @State private var observed: [String: Int]
+  @State private var month: String
+  @State private var balance: String
+  @State private var remove = false
+
+  init(account: Account, wallet: WalletState, months: [Month], observed: [String: Int]) {
+    self.account = account
+    self.wallet = wallet
+    self.months = months
+    _observed = State(initialValue: observed)
+    let latest = months.last?.month ?? ""
+    _month = State(initialValue: latest)
+    _balance = State(initialValue: observed[latest].map { money($0) } ?? "")
+  }
+
+  var body: some View {
+    WalletEditor(title: "Month-end balance", wallet: wallet, save: save) {
+      Section(account.name) {
+        Picker("As of", selection: $month) {
+          ForEach(months.reversed()) { m in
+            Text(m.endDate.label("MMM d, yyyy")).tag(m.month)
+          }
+        }
+        if !remove {
+          TextField(account.debt ? "Amount owed" : "Closing value", text: $balance)
+            .keyboardType(account.debt ? .decimalPad : .numbersAndPunctuation)
+        }
+        if let existing = observed[month] {
+          LabeledContent("Recorded", value: money(existing))
+          Toggle("Remove recorded value", isOn: $remove)
+        }
+      }.onChange(of: month) { _, next in
+        balance = observed[next].map { money($0) } ?? ""
+        remove = false
+      }
+      Text(account.debt
+        ? "This replaces the calculated loan balance for that month. Later estimates use the new balance until the next recorded value."
+        : "This value carries forward until the next recorded month. Removing it restores the previous balance.")
+        .font(.footnote).foregroundStyle(.secondary)
+    }
+  }
+
+  private func save() async throws {
+    let amount = try walletAmount(remove ? "" : balance)
+    guard remove || amount != nil else { throw Failure("Enter the closing balance, including zero.") }
+    try await store.client.write("wallet/valuations/\(account.id)/\(month.prefix(7))", "PUT", [
+      "balance": amount as Any, "expected_cents": observed[month] as Any,
+    ])
+  }
+}
+
+private struct ReconciliationShelf: View {
+  @Environment(Store.self) private var store
+  let account: Account
+  let bank: BankBalance
+  let wallet: WalletState
+  let entries: [Entry]
+  @State private var recording = false
+
+  var body: some View {
+    Section {
+      if bank.stale || store.offline {
+        Label("Bank balance may be out of date", systemImage: "clock.badge.exclamationmark")
+          .font(.footnote.weight(.medium))
+      }
+      if let actual = bank.current {
+        LabeledContent("Bank", value: account.display(actual))
+        LabeledContent("Tally", value: account.display(bank.ledger))
+        if actual != bank.ledger {
+          let gap = actual - bank.ledger
+          LabeledContent(gap > 0 ? "Bank is higher by" : "Bank is lower by", value: money(abs(gap)))
+        }
+      } else { Text("Bank balance unavailable") }
+      if let available = bank.available, !account.valued {
+        LabeledContent(account.debt ? "Bank available credit" : "Bank available cash", value: money(available))
+      }
+      Text(bank.timestamp.map { "Balance received \($0.formatted(date: .abbreviated, time: .shortened))" }
+        ?? "Balance time unknown").font(.footnote).foregroundStyle(.secondary)
+      if let count = bank.count, let pending = bank.pending, let total = bank.total {
+        LabeledContent("Pending change", value: money(pending, plus: true))
+        if count > 0 {
+          NavigationLink {
+            CheckIn(accountID: account.id)
+          } label: {
+            LabeledContent("\(count) in Check-In", value: money(total, plus: true))
+          }
+          if let projected = bank.projected {
+            LabeledContent("If all are filed", value: account.display(projected))
+          }
+          if let included = bank.included, included > 0 {
+            Text("\(included) already in the opening balance. Filing records the activity and counts only any correction to the original amount.")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
+        } else { Text("No posted items in Check-In").font(.footnote).foregroundStyle(.secondary) }
+        if let count = bank.reversals, count > 0 {
+          Text("\(count) removed by the bank. Compare the original entries before adjusting Tally.")
+            .font(.footnote.weight(.medium))
+        }
+        NavigationLink("Compare bank activity") {
+          WalletAudit(account: account, bankID: bank.id, entries: entries)
+        }
+      }
+      if let actual = bank.current {
+        Button("Save balance comparison") {
+          recording = true
+          store.attempt {
+            defer { recording = false }
+            try await store.client.write("reconcile/\(account.id)", "POST", [
+              "actual": Decimal(actual) / 100, "save": true,
+            ])
+            await wallet.load(store.client)
+          }
+        }.disabled(recording || bank.stale || store.offline)
+      }
+    } header: {
+      Text("Bank vs Tally")
+    } footer: {
+      if bank.count != nil {
+        Text("Pending activity can change and stays out of the projection. Review transfers and possible matches before filing.")
+      }
+    }
+  }
+}
+
+private struct WalletAudit: View {
+  private struct Audit: Decodable, Sendable {
+    struct Row: Decodable, Identifiable, Sendable {
+      let id, amount: Int
+      let date: String
+      let merchant, raw, what: String?
+    }
+    let account_id, matched: Int
+    let first: String
+    let missing, extra: [Row]
+    let reversals: [Row]?
+  }
+
+  @Environment(Store.self) private var store
+  let account: Account
+  let bankID: Int
+  let entries: [Entry]
+  @State private var audit: Audit?
+  @State private var failed = false
+  @State private var retry = 0
+
+  var body: some View {
+    List {
+      if let audit {
+        Text("\(audit.matched) matched · Comparing from \(audit.first.day.label("MMM d, yyyy"))")
+        Text("Bank history can reach further back than Check-In. These rows may be transfers, timing differences or entries awaiting a match.")
+          .font(.footnote).foregroundStyle(.secondary)
+        if let removed = audit.reversals, !removed.isEmpty {
+          rows("Removed by bank · Check original entries", removed)
+        }
+        rows("Bank without a match", audit.missing)
+        rows("Tally without a match", audit.extra, ledger: true)
+      } else if failed {
+        Button("Comparison unavailable. Retry") { retry += 1 }
+      } else { ProgressView() }
+    }.navigationTitle("Compare activity")
+      .task(id: "\(retry)-\(store.revision)") {
+        failed = false
+        let response = try? await store.client.get("bank/audit/\(bankID)", Audit.self)
+        guard !Task.isCancelled else { return }
+        audit = response?.account_id == account.id ? response : nil
+        failed = audit == nil
+      }
+  }
+
+  private func rows(_ title: String, _ list: [Audit.Row], ledger: Bool = false) -> some View {
+    var changes: [Int: Int] = [:]
+    if ledger {
+      for entry in entries { changes[entry.id] = entry.signed(for: account) }
+    }
+    return Section(title) {
+      if list.isEmpty { Text("None").foregroundStyle(.secondary) }
+      ForEach(list.reversed()) { row in
+        LabeledContent {
+          if ledger {
+            Text(changes[row.id].map { money($0, plus: true) } ?? money(abs(row.amount))).monospacedDigit()
+          } else {
+            Text(money(account.debt ? row.amount : -row.amount, plus: true)).monospacedDigit()
+          }
+        } label: {
+          Text(row.what ?? row.merchant ?? row.raw ?? "Entry")
+          Text(row.date.day.label("MMM d, yyyy"))
+        }
+      }
+    }
+  }
+}
+
+private struct AccountDetail: View {
   @Environment(Store.self) var store
   let account: Account
-  @State var index: Int?
-  @State var item: PhotosPickerItem?
-  @State var entries: [Entry]?
+  let wallet: WalletState
+  @State private var index: Int?
+  @State private var item: PhotosPickerItem?
+  @State private var entries: [Entry]?
+  @State private var partial = false
+  @State private var editing = false
+  private var key: String { String(account.id) }
+
   var body: some View {
-    let face = store.cache.faces[String(account.id)]
     let pending = store.pending.filter { $0.account_id == account.id }
     let rows = entries ?? store.posted.filter { $0.from_id == account.id || $0.to_id == account.id }
     List {
-      VStack(spacing: -24) {
-        if let face, let bank = face.bank_current, let ledger = face.ledger_balance {
-          ReconciliationShelf(face: face, bank: bank, ledger: ledger)
+      Card(account: account).padding(.vertical, 12).cleanRow().listRowSeparator(.hidden)
+      if let data = wallet.data {
+        if let terms = data.cards[key] { credit(terms, bank: data.banks?[key]) }
+        if let observed = data.valuations[key] { valuations(observed, opened: data.opened[key]) }
+        if let bank = data.banks?[key] {
+          ReconciliationShelf(account: account, bank: bank, wallet: wallet, entries: rows)
+        } else if data.banks == nil {
+          Button("Bank details unavailable. Retry") { Task { await wallet.load(store.client) } }
         }
-        Card(account: account)
-      }.padding(.vertical, 12).cleanRow().listRowSeparator(.hidden)
-      BalanceHistory(account: account, index: $index).padding(.vertical, 8).cleanRow()
-        .listRowSeparator(.hidden)
-      if let face, let at = face.balance_at {
-        DisclosureGroup("Balance details") {
-          LabeledContent("In review", value: money(face.unreviewed_total ?? 0))
-          Text(at).font(.footnote).foregroundStyle(Color.muted)
+        if let check = data.checks[key] {
+          DisclosureGroup("Last comparison · \(check.date.day.label("MMM d, yyyy"))") {
+            LabeledContent("Actual", value: account.display(check.actual))
+            LabeledContent("Tally at the time", value: account.display(check.expected))
+          }
+        }
+      } else if wallet.failed {
+        Button("Wallet details unavailable. Retry") { Task { await wallet.load(store.client) } }
+      } else { ProgressView() }
+      BalanceHistory(account: account, data: wallet.data, index: $index)
+        .padding(.vertical, 8).cleanRow().listRowSeparator(.hidden)
+      if !pending.isEmpty {
+        Section("Pending") {
+          if store.reviewError != nil {
+            Text("Showing the last pending activity received.").font(.footnote).foregroundStyle(.secondary)
+          }
+          ForEach(pending) { row in Pending(row: row, account: account) }
         }
       }
+      DisclosureGroup("Customize card") { appearance }
+      Section("Transactions") {
+        if partial {
+          Button("Showing saved entries only. Retry") { Task { await loadEntries() } }
+        }
+        ForEach(rows) { e in EntryLink(entry: e, account: account).cleanRow() }
+      }
+    }.listStyle(.plain).screen().navigationTitle(account.name).navigationBarTitleDisplayMode(.inline)
+      .task(id: store.revision) {
+        await wallet.load(store.client)
+        await loadEntries()
+      }
+      .onChange(of: store.entries) { _, _ in
+        entries = nil
+        partial = true
+      }
+      .refreshable { await store.refreshWithStatus() }
+  }
+
+  private func loadEntries() async {
+    let page = try? await store.client.get("transactions", Page.self,
+      query: ["account": key, "end": store.ledger.today, "limit": "100000"])
+    guard !Task.isCancelled else { return }
+    entries = page?.items
+    partial = page == nil || page?.total != page?.items.count
+  }
+
+  private func credit(_ terms: CardTerms, bank: BankBalance?) -> some View {
+    Section {
+      LabeledContent("Credit limit", value: terms.limit_cents.map { money($0) } ?? "Unknown")
+      if let limit = terms.limit_cents, bank?.available == nil,
+        let balance = store.ledger.current?.balances[key] {
+        let remaining = limit - max(0, balance)
+        LabeledContent(remaining < 0 ? "Over limit · Estimate" : "Remaining · Estimate",
+                       value: money(abs(remaining)))
+        Text("Based on Tally’s balance before pending activity.").font(.footnote).foregroundStyle(.secondary)
+      }
+      if let amount = terms.statement_cents {
+        LabeledContent(terms.paid ? "Statement · Paid" : "Statement remaining", value: money(amount))
+        if let due = terms.due_date {
+          LabeledContent(terms.due != nil && due < store.ledger.today ? "Past due" : "Due date",
+                         value: due.day.label("MMM d, yyyy"))
+        } else if terms.due == nil && !terms.paid && amount > 0 {
+          LabeledContent("Due date", value: "Unknown")
+        }
+        if let payer = terms.payment_account_id {
+          LabeledContent("Pay from", value: store.ledger.account(payer)?.name ?? "Choose account")
+        }
+      } else { Text("No statement recorded").foregroundStyle(.secondary) }
+      Button("Edit limit and statement") { editing = true }
+    } header: {
+      Text("Card details · Manual")
+    }
+    .sheet(isPresented: $editing) { CardEditor(account: account, wallet: wallet, terms: terms) }
+  }
+
+  private func valuations(_ observed: [String: Int], opened: String?) -> some View {
+    let months = store.ledger.past.filter {
+      $0.month >= (opened ?? "") && $0.endDate.key <= store.ledger.today
+    }
+    return Section("Month-end balances") {
+      if observed.isEmpty {
+        Text("No balances recorded yet").foregroundStyle(.secondary)
+      } else {
+        DisclosureGroup("\(observed.count) recorded") {
+          ForEach(observed.keys.sorted(by: >), id: \.self) { month in
+            if let value = observed[month] {
+              LabeledContent(month.day.label("MMMM yyyy"), value: money(value))
+            }
+          }
+        }
+      }
+      if months.isEmpty {
+        Text("Record a closing balance once the month ends.").font(.footnote)
+      } else {
+        Button("Record or correct a balance") { editing = true }
+      }
+    }.sheet(isPresented: $editing) {
+      ValuationEditor(account: account, wallet: wallet, months: months, observed: observed)
+    }
+  }
+
+  private var appearance: some View {
+    let face = store.cache.faces[key]
+    return Group {
       if let glass = face?.glass, face?.art == nil {
         Toggle("Liquid Glass", isOn: Binding(
           get: { glass },
@@ -445,13 +952,7 @@ struct AccountDetail: View {
           }
         }
       }
-      if !pending.isEmpty { Section("Pending") { ForEach(pending) { Pending(row: $0) } } }
-      Section("Transactions") {
-        ForEach(rows) { e in EntryLink(entry: e, account: account).cleanRow() }
-      }
-    }.listStyle(.plain).screen().navigationTitle(account.name).navigationBarTitleDisplayMode(
-      .inline
-    )
+    }
     .onChange(of: item) { _, photo in
       guard let photo else { return }
       store.attempt {
@@ -462,12 +963,6 @@ struct AccountDetail: View {
         try await store.client.upload("accounts/\(account.id)/art", jpeg: jpeg)
         await store.refresh()
       }
-    }.onChange(of: store.entries) { _, _ in entries = nil }.task(id: store.revision) {
-      entries =
-        (try? await store.client.get(
-          "transactions", Page.self,
-          query: ["account": String(account.id), "end": store.ledger.today, "limit": "100000"]))?
-        .items
     }
   }
 }

@@ -69,3 +69,43 @@ import XCTest
     }
   }
 }
+
+extension TallyUITests {
+  func testPlanningNavigation() async throws {
+    let host = "http://127.0.0.1:18099"
+    let request = URLRequest(url: URL(string: host + "/api/bootstrap")!, timeoutInterval: 2)
+    guard let (_, response) = try? await URLSession.shared.data(for: request),
+      (response as? HTTPURLResponse)?.statusCode == 200 else {
+      throw XCTSkip("Run the throwaway demo API for planning tests.")
+    }
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launchArguments = ["-tallyServer", host]
+    app.launch()
+    XCTAssertTrue(app.buttons["Month"].waitForExistence(timeout: 18))
+    func capture(_ name: String) {
+      let image = XCTAttachment(screenshot: app.screenshot())
+      image.name = name
+      image.lifetime = .keepAlways
+      add(image)
+    }
+    capture("Summary")
+    for (id, title) in [("planningBills", "Bills"), ("planningCash", "Before payday"),
+                        ("planningBudgets", "Budgets")] {
+      let control = app.buttons[id]
+      XCTAssertTrue(control.waitForExistence(timeout: 8))
+      // Let XCTest reveal each target, including rows above the current viewport.
+      control.tap()
+      XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 6))
+      capture(title)
+      if title == "Bills" {
+        app.buttons["Calendar"].tap()
+        XCTAssertTrue(app.buttons["Calendar"].isSelected)
+        capture("Calendar")
+        app.buttons["Agenda"].tap()
+      }
+      app.buttons["Close"].firstMatch.tap()
+      XCTAssertTrue(app.navigationBars[title].waitForNonExistence(timeout: 5))
+    }
+  }
+}

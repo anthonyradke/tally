@@ -37,20 +37,49 @@ struct SSE {
     return nil
   }
 }
+struct AssistantStatus: Decodable {
+  let ready: Bool
+  let reason: String?
+}
 struct Citation: Decodable {
   var id: Int?
   let what: String
   let amount: Decimal
-  var date, category: String?
+  var date, category, from, to: String?
+  var scheduled: Bool?
+  var row_id: Int?
+  var route: String { [from, to].compactMap { $0 }.joined(separator: " → ") }
   var cents: Int { NSDecimalNumber(decimal: amount * 100).intValue }
 }
 struct Proposal: Decodable, Identifiable {
   var id, kind, title, summary, state: String
   var detail: String?
   var entries: [Citation]?
+  var count, proposed_count, skipped: Int?
+  var row_ids, skipped_ids: [Int]?
+  var proposed: Int { proposed_count ?? count ?? entries?.count ?? 0 }
+  func isSkipped(_ index: Int, _ row: Citation) -> Bool {
+    let bankID = row_ids.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+    guard let id = row.row_id ?? bankID ?? row.id else { return false }
+    return skipped_ids?.contains(id) == true
+  }
+}
+struct ProposalResult: Decodable {
+  let proposal: Proposal
+  let count: Int
 }
 struct Step: Decodable {
-  var id, kind, label, status: String?
+  var id, kind, name, label, status: String?
+  var isThinking: Bool { kind == "thinking" || name == "thinking" }
+  var symbol: String {
+    switch status {
+    case "done": "checkmark.circle"
+    case "error": "exclamationmark.triangle"
+    case "stopped": "stop.circle"
+    case "running": "clock"
+    default: "circle.dotted"
+    }
+  }
   var seq: Int?
 }
 struct Log: Decodable {

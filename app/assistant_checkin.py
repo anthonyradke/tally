@@ -2,18 +2,15 @@
 
 `checkin_list` reads the rows GET /api/bank/inbox lists (posted, on a connected account) on read-only connections,
 shaped as the connector shows them (connector_read._row: Tally's guess, its question, similar past entries, bank text
-in untrusted_* fields). Proposing writes nothing. Apply runs on the server with the real bank file, through the
-connector's answer code (api_connector._answer: the check-in's Add, "same for all" checked before anything is
-written, one action that Undo takes back whole), with the body built here from the row as it is at that moment:
-- `answer`: one row, with the person's name and category; a transfer names its other account, money lent names the
-  owes-me account.
-- `accept`: several rows added exactly as Tally guessed them, each its own action (Undo takes them back in turn)."""
+in untrusted_* fields). Proposing writes nothing. Apply compares the reviewed
+versions and uses the same attached bank transaction and Undo receipt as the app's Check-In."""
 from __future__ import annotations
+from contextlib import closing
 from datetime import date
 from typing import Any, Optional
 from fastapi import HTTPException
 
-from . import assistant_tools as tools, bank, connector_read as read, names, owes, service
+from . import assistant_tools as tools, bank, bank_review, connector_log as log, connector_read as read, names, owes, service
 from .engine import Txn, validate
 from .entries import _in_range
 
@@ -44,8 +41,8 @@ def checkin_list(con, limit: int = 20) -> dict:
         rows = [read._row(st, entries, by_key, raw[x["id"]], x) for x in todo[:max(1, min(int(limit), read.ROWS))]]
     finally:
         b.close()
-    for row in rows:  # what Add would do without a word from the person: whether it can go in a batch as guessed
-        row["can_add_as_guessed"] = bool(row["guess"]["category"]) and not row["asks"]
+    for item, row in zip(todo, rows, strict=False):
+        row["can_add_as_guessed"] = item["eligible"]
     return {"bank_sync": True, "count": len(items), "shown": len(rows), "rows": rows,
             "owes_me_accounts": [read.cap(a.name) for a in owes.accounts(st)],
             "accounts": [read.cap(a.name) for a in st.accounts if a.id not in st.hidden], "untrusted": tools.UNTRUSTED}
@@ -139,6 +136,17 @@ def _waiting(items: list[dict], raw: dict, row_id: Any) -> dict:
     return item
 
 
+def _version(item, shown, ids=()):
+    return names.digest([item["version"], shown, ids])
+
+
+def _past_fields(ask, over, item):
+    """A name-only correction must leave earlier choices of category alone, and vice versa."""
+    what = over.get("what") if (ask.get("what") or "").strip() else None
+    category = over.get("category_id", item["guess"]["category_id"]) if ask.get("category") not in (None, "") else None
+    return what, category
+
+
 def propose_answer(con, summary: str, row_id: Any, what: Optional[str] = None, category: Any = None,
                    other_account: Any = None, lent_to: Any = None, same_for_all: bool = False) -> dict:
     st, items, raw, b = _inbox(con)
@@ -149,17 +157,21 @@ def propose_answer(con, summary: str, row_id: Any, what: Optional[str] = None, c
     ids = list((item.get("same") or {}).get("ids") or []) if same_for_all else []
     if same_for_all and lent_to not in (None, ""):
         raise ValueError("Same for all doesn't go with money lent.")
+    past = []
     if ids:
-        names.check(st, ids, over.get("what"), over.get("category_id", (item["guess"] or {}).get("category_id")))
+        past, rename, move = names.check(st, ids, *_past_fields(ask, over, item))
     e = _shown(st, item, over)
     lent = lent_to not in (None, "")
     title = f"{'Lent' if lent else 'File'} {e['what']}" + ("" if lent else f" as {e['category']}")
     detail = f"${abs(e['amount']):,.2f} · {e['to'] if lent else e['category']} · {_day(e['date'])}"
     if ids:
-        detail += f" · renames {len(ids)} past"
+        detail += f" · {'renames' if rename else 'moves'} {len(ids)} past"
+        if move:
+            detail += f" to {move.name}"
     return {"kind": "answer", "row_id": item["id"], "ask": {k: v for k, v in ask.items() if v not in (None, "")},
-            "same_for_all": bool(ids), "title": title, "summary": (summary or "").strip()[:300], "detail": detail,
-            "count": 1 + len(ids), "entries": [e]}
+            "past_ids": ids, "plan_hash": _version(item, e, ids),
+            "same_for_all": same_for_all, "title": title, "summary": (summary or "").strip()[:300], "detail": detail,
+            "count": 1 + len(ids), "entries": [dict(e, row_id=row_id), *[tools._entry(st, t) for t in past]]}
 
 
 def propose_accept(con, summary: str, row_ids: Any) -> dict:
@@ -169,15 +181,16 @@ def propose_accept(con, summary: str, row_ids: Any) -> dict:
         raise ValueError(f"One card adds {BATCH} rows at most. Split them.")
     st, items, raw, b = _inbox(con)
     b.close()
-    shown = []
+    shown, versions = [], {}
     for rid in dict.fromkeys(row_ids):
         item = _waiting(items, raw, rid)
-        g = item["guess"] or {}
-        if not g.get("category_id") or g.get("unclear"):
+        if not item["eligible"]:
             raise ValueError(f"Row {rid} has a question or no guess: ask about it, then answer it on its own.")
-        shown.append(_shown(st, item, {}))
+        entry = _shown(st, item, {})
+        shown.append(dict(entry, row_id=rid))
+        versions[str(rid)] = _version(item, entry)
     n = len(shown)
-    return {"kind": "accept", "row_ids": list(dict.fromkeys(row_ids)), "title": f"Add {n} as Tally guessed",
+    return {"kind": "accept", "versions": versions, "row_ids": list(dict.fromkeys(row_ids)), "title": f"Add {n} as Tally guessed",
             "summary": (summary or "").strip()[:300], "detail": f"{n} {'entry' if n == 1 else 'entries'}",
             "count": n, "entries": shown}
 
@@ -189,64 +202,83 @@ def _day(iso: str) -> str:
 
 # ---------- Apply and Undo (on the server's own connections) ----------
 
-def apply(con, card: dict) -> tuple[dict, int]:
-    """Files the card's rows through the connector's answer code, each built from the row as it is now. Returns
-    `before` (the actions, for Undo) and how many rows went in. A batch skips rows already done meanwhile; if none
-    went in, the first refusal is raised."""
-    from .api_connector import _answer, _bank
-    b = _bank()
-    try:
-        if card.get("kind") == "answer":
-            ask = card.get("ask") or {}
-            def build(c, st, item, r):
-                over = _checked(lambda: body(c, st, item, ask))
-                _checked(lambda: _shown(st, item, over))
-                return over
-            out = _answer(b, con, int(card["row_id"]), None, None, bool(card.get("same_for_all")), build=build,
-                          limit=False)
-            return {"actions": [out["action_id"]]}, 1
-        done, first = [], None
-        for rid in card.get("row_ids") or []:
-            try:
-                done.append(_answer(b, con, int(rid), None, None, False, build=_as_guessed, limit=False)["action_id"])
-            except HTTPException as e:
-                first = first or e
-        if not done and first is not None:
-            raise first
-        return {"actions": done}, len(done)
-    finally:
-        b.close()
+def apply(con, card: dict, pid=None) -> tuple[dict, int]:
+    """Validate the whole preview against one inbox before any entry can affect the next guess."""
+    from . import api_bank, assistant_store
+    from .api_connector import _bank
+
+    with closing(_bank()) as b, bank_review.writing(b, con):
+        st = service.load(con)
+        items = {x["id"]: x for x in bank.inbox(b, st) if not x["pending"]}
+        answer = card["kind"] == "answer"
+        requested = [card["row_id"]] if answer else card["row_ids"]
+        pending, skipped, claimed = [], [], set()
+        past = None
+        for rid in requested:
+            item = items.get(rid)
+            if answer:
+                if not item:
+                    bank_review.conflict()
+                try:
+                    over = body(con, st, item, card["ask"])
+                    shown = _shown(st, item, over)
+                except ValueError:
+                    bank_review.conflict()
+                ids = (item.get("same") or {}).get("ids", []) if card.get("same_for_all") else []
+                if ids != card.get("past_ids") or _version(item, shown, ids) != card.get("plan_hash"):
+                    raise names._changed("This answer or its past entries changed. Ask for a new preview.")
+                if ids:
+                    past = names.apply(con, ids, *_past_fields(card["ask"], over, item), commit=False)["before"]
+            else:
+                over = {}
+                try:
+                    current = _version(item, _shown(st, item, {})) if item and item["eligible"] else None
+                except ValueError:
+                    current = None
+                if not current or rid in claimed or current != card.get("versions", {}).get(str(rid)):
+                    skipped.append(rid)
+                    continue
+            g = bank.Guess(**item["guess"])
+            pending.append((api_bank._bank_row(b, rid), over, g))
+            claimed.add(rid)
+            if g.pair_id:
+                claimed.add(g.pair_id)
+        if not pending:
+            raise names._changed("Those rows changed. Ask for a fresh preview.")
+        created = [api_bank._accept(b, st, row, over, g, attached=True) for row, over, g in pending]
+        marks = ",".join("?" * len(created))
+        linked = [r[0] for r in con.execute(f"SELECT id FROM feed.txns WHERE txn_id IN ({marks})", created)]
+        op = bank_review.receipt(con, linked, created, past=past)
+        count = len(created) + len(past or [])
+        aid = log.record(con, "review", {"operation_id": op, "count": count}, source="ask")
+        before = {"actions": [aid], "count": count, "skipped_ids": skipped}
+        if pid:
+            assistant_store._mark(con, pid, "applied", before)
+        return before, count
 
 
-def _as_guessed(con, st, item, r) -> dict:
-    g = item["guess"] or {}
-    if not g.get("category_id") or g.get("unclear"):
-        raise HTTPException(409, {"errors": ["Tally no longer has a clear guess for that row."]})
-    _checked(lambda: _shown(st, item, {}))
-    return {}
-
-
-def _checked(make) -> dict:
-    try:
-        return make()
-    except ValueError as e:
-        raise HTTPException(422, {"errors": [str(e)]})
-
-
-def undo(con, before: dict) -> int:
-    """Takes the card's actions back, newest first (the connector's Undo: refused when something changed since)."""
-    from . import connector_log as log
+def undo(con, before: dict, pid=None) -> int:
+    """Restore the reviewed entries, their sources, bank decisions and the card together."""
+    from . import assistant_store
     from .api_connector import _bank, _undo_answers
-    b = _bank()
-    try:
-        with bank.settling:
-            actions = []
-            for aid in reversed(before.get("actions") or []):
-                action = log.find(con, aid, source="ask")
-                if action is None:
-                    raise HTTPException(409, {"errors": ["An answer is missing. Check the entries in the app."]})
-                if not action["undone_at"]:
-                    actions.append(action)
-            return len(_undo_answers(b, con, actions))
-    finally:
-        b.close()
+
+    with closing(_bank()) as b, bank.settling:
+        actions = [log.find(con, aid, source="ask") for aid in reversed(before["actions"])]
+        if not actions or any(a is None or a["undone_at"] for a in actions):
+            raise names._changed("An answer is missing or already undone.")
+        if all(a["kind"] == "answer" for a in actions):  # older conversations predate shared Check-In receipts
+            count = sum(1 + r["restored"] for r in _undo_answers(b, con, actions))
+            if pid:
+                assistant_store._mark(con, pid, "undone", None)
+            return count
+        with bank_review.writing(b, con):
+            count = 0
+            for a in actions:
+                if a["kind"] != "review":
+                    bank_review.conflict()
+                bank_review.undo(con, a["state"]["operation_id"])
+                log.undone(con, a["id"])
+                count += a["state"]["count"]
+            if pid:
+                assistant_store._mark(con, pid, "undone", None)
+            return count

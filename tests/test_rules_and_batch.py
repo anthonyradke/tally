@@ -51,7 +51,8 @@ def test_crud_priority_and_scope(client, world):
         migrate(con)
         migrate(con)
     one = post(client, RULES, **BASE)
-    assert post(client, RULES, **dict(BASE, pattern="M:SWEETGREEN", what="Salad"))["id"] == one["id"]
+    assert client.post(RULES, json=dict(BASE, pattern="M:SWEETGREEN", what="Salad")).status_code == 409
+    assert client.get(RULES).json()[0]["what"] == "Lunch"
     scoped = post(client, RULES, **BASE, account_id=world["card"], category_id=world["food"], priority=2)
     another = post(client, RULES, **BASE, min_cents=800, priority=2)
     items = client.get(RULES).json()
@@ -140,11 +141,12 @@ def test_history_provenance_undo_and_from_txn(client, world, linked, fake):
     assert preview["ids"] == ids[1:] and preview["kept"] == 1 and preview["samples"][0]["what"] == "Old"
     assert post(client, path + "/preview", include_manual=True)["count"] == 2
     assert client.post(path + "/backfill", json={"ids": ids}).status_code == 409
-    result = post(client, path + "/backfill")
+    result = post(client, path + "/backfill", ids=preview["ids"], plan_hash=preview["plan_hash"])
     assert result["count"] == 1
     assert client.get(f"/api/transactions/{ids[1]}").json()["what"] == "New"
     assert post(client, "/api/names/apply", action="revert", rows=result["before"])["count"] == 1
     assert client.get(f"/api/transactions/{ids[1]}").json()["category_id"] == world["gas"]
+    assert post(client, path + "/preview") == preview
     assert client.put(path, json={"category_id": world["move"]}).is_success
     assert client.post(path + "/backfill", json={"include_manual": True}).status_code == 422
     manual = post(client, "/api/transactions", **txn(world, what="Corner Store"))
@@ -225,7 +227,8 @@ def test_rules_only_and_protected_payments(client, world, linked, fake):
 
 def test_skip_group_and_remember_inflow(client, world, linked, fake):
     feed(client, fake, charge(1), charge(2), charge(3, -13), charge(4, -15))
-    assert post(client, INBOX + "/batch", ids=[1, 2], action="skip") == dict(count=2, rule_id=None, created_ids=[])
+    skipped = post(client, INBOX + "/batch", ids=[1, 2], action="skip")
+    assert skipped.pop("operation_id") and skipped == dict(count=2, rule_id=None, created_ids=[])
     result = post(client, INBOX + "/batch", ids=[3, 4], action="add", category_id=world["pay"],
                   what="Refund", save_rule=True)
     assert result["rule_id"] and not client.get(INBOX).json()

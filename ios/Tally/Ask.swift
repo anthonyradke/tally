@@ -10,15 +10,28 @@ struct Ask: View {
   @State private var job: Job?
   @State private var pending = false
   @State private var history = false
+  @State private var ready = false
+  @State private var checking = false
   @State private var reason: String?
+  @State private var loadingHistory = true
+  @State private var historyRequest = 0
+  @State private var historyError: String?
+  @State private var failedThread: String?
+  @State private var threadError: String?
+  @State private var refreshError: String?
+  @State private var updating = false
+  @State private var followTail = true
+  @State private var scrolling = false
+  private var busy: Bool { pending || updating }
+  private var running: Bool { job?.status == "running" && refreshError == nil }
+  private var canSend: Bool {
+    ready && !busy && job == nil && refreshError == nil && !draft.trimmed.isEmpty
+      && draft.trimmed.unicodeScalars.count <= 4000 && entries.count <= 20
+  }
   @State private var inspect: Entry?
   @State private var task: Task<Void, Never>?
   @State private var flights = Flights()
   @FocusState private var focused: Bool
-  private struct Status: Decodable {
-    let ready: Bool
-    let reason: String?
-  }
   init(entries: [Entry], prompt: String) {
     _entries = State(initialValue: entries)
     _draft = State(initialValue: prompt)
@@ -27,7 +40,7 @@ struct Ask: View {
     Group {
       if history {
         conversationList
-      } else if messages.isEmpty && job == nil {
+      } else if cid == nil {
         starters
       } else {
         discussion
@@ -54,20 +67,38 @@ struct Ask: View {
       .toolbar {
         Close()
         ToolbarItemGroup(placement: .topBarTrailing) {
-          Button("History", systemImage: "clock.arrow.circlepath") {
+          Button(history ? "Back to chat" : "History", systemImage: "clock.arrow.circlepath") {
             history.toggle()
             focused = false
-          }
+            if history { Task { await loadThreads() } }
+          }.disabled(busy)
           Button("New chat", systemImage: "square.and.pencil") { reset() }
+            .disabled(busy || running)
         }
       }.safeAreaInset(edge: .bottom) { if !history { composer } }
       .sheet(item: $inspect) { e in
-        NavigationStack { Detail(entry: e).toolbar { Close() } }.feedback()
+        NavigationStack { Detail(entry: e).toolbar { Close() } }.feedback().privacyCover()
       }
-      .task {
-        await loadThreads()
-        reason = (try? await store.client.get("assistant/status", Status.self))?.reason
-      }.onDisappear { task?.cancel() }
+      .task { await checkStatus() }
+      .task { await loadThreads() }
+      .onDisappear { task?.cancel() }
+  }
+  var historyStatus: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if updating {
+        ProgressView("Opening conversation…")
+      } else if loadingHistory {
+        ProgressView("Loading conversations…")
+      }
+      if let historyError {
+        Text(historyError).foregroundStyle(Color.muted)
+        Button("Retry history") { Task { await loadThreads() } }
+      }
+      if let threadError, let failedThread {
+        Text(threadError).foregroundStyle(Color.muted)
+        Button("Retry opening conversation") { open(failedThread) }.disabled(busy)
+      }
+    }.font(.subheadline)
   }
   var starters: some View {
     ScrollView {
@@ -83,7 +114,7 @@ struct Ask: View {
           Divider()
           starter("What changed since last month?", "chart.line.uptrend.xyaxis")
         }.surface()
-        if let reason { Text(reason).font(.footnote).foregroundStyle(Color.muted) }
+        historyStatus
         if !threads.isEmpty {
           Text("Recent conversations").font(.headline)
           ForEach(threads.prefix(3)) { t in threadButton(t) }
@@ -102,7 +133,7 @@ struct Ask: View {
         Spacer()
         Image(systemName: "arrow.up.left").font(.caption).foregroundStyle(Color.muted)
       }.padding(.vertical, 17)
-    }.buttonStyle(Press())
+    }.buttonStyle(Press()).disabled(!ready || busy || !draft.trimmed.isEmpty)
   }
   var discussion: some View {
     ScrollViewReader { proxy in
@@ -131,9 +162,31 @@ struct Ask: View {
           Color.clear.frame(height: 1).id("end")
         }.padding(20)
       }.scrollDismissesKeyboard(.interactively)
-        .onChange(of: messages.count, initial: true) { _, _ in proxy.scrollTo("end") }
-        .onChange(of: job?.text) { _, _ in proxy.scrollTo("end") }
-    }
+        .onScrollPhaseChange { _, phase, context in
+          scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+          if scrolling { followTail = Self.nearEnd(context.geometry) }
+        }
+        .onScrollGeometryChange(for: Bool.self) { Self.nearEnd($0) } action: { _, near in
+          if scrolling { followTail = near }
+        }
+        .onChange(of: messages.count, initial: true) { _, _ in
+          if followTail && !scrolling { proxy.scrollTo("end", anchor: .bottom) }
+        }
+        .onChange(of: job?.seq) { _, _ in
+          if followTail && !scrolling { proxy.scrollTo("end", anchor: .bottom) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+          if !followTail {
+            Button("Latest", systemImage: "arrow.down") {
+              followTail = true
+              proxy.scrollTo("end", anchor: .bottom)
+            }.buttonStyle(.glass).padding(12)
+          }
+        }
+    }.id(cid)
+  }
+  nonisolated private static func nearEnd(_ geometry: ScrollGeometry) -> Bool {
+    geometry.contentSize.height - geometry.visibleRect.maxY <= 80
   }
   @ViewBuilder func answer(_ text: String, _ error: String?, _ proposals: [Proposal]) -> some View {
     if !text.isEmpty {
@@ -146,20 +199,33 @@ struct Ask: View {
     if let error { Text(error).foregroundStyle(.red) }
     if let cid {
       ForEach(proposals) { card in
-        ProposalView(card: card, cid: cid, flights: flights).disabled(job != nil)
+        ProposalView(card: card, flights: flights, disabled: busy || job != nil || refreshError != nil) {
+          try await submit(card, in: cid)
+        }
       }
     }
   }
   @ViewBuilder func citations(_ items: [Citation]) -> some View {
     ForEach(Array(items.enumerated()), id: \.offset) { _, c in
-      Button(c.what + "  " + money(c.cents)) {
+      Button((c.what.isEmpty ? c.route : c.what) + "  " + money(c.cents)) {
         guard let id = c.id else { return }
         store.attempt { inspect = try await store.client.get("transactions/\(id)", Entry.self) }
       }.font(.caption).buttonStyle(.bordered)
     }
   }
   var composer: some View {
-    VStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: 8) {
+      if checking {
+        ProgressView("Checking Ask…")
+      } else if let reason {
+        retryLine(reason, action: { Task { await checkStatus() } })
+      }
+      if let refreshError, let cid {
+        retryLine(refreshError, action: { open(cid) })
+      }
+      if draft.trimmed.unicodeScalars.count > 4000 || entries.count > 20 {
+        Text("Send up to 4,000 characters and 20 entries at a time.").font(.footnote)
+      }
       if !entries.isEmpty {
         ScrollView(.horizontal, showsIndicators: false) {
           HStack {
@@ -171,35 +237,46 @@ struct Ask: View {
               }.font(.caption.bold()).padding(9).background(Color.elevated, in: Capsule())
             }
           }
-        }
+        }.disabled(pending)
       }
-      HStack(alignment: .bottom) {
-        TextField(
-          "Ask about your money", text: $draft,
-          prompt: Text("Ask about your money").foregroundStyle(Color.muted), axis: .vertical
-        ).lineLimit(1...5).focused(
-          $focused
-        ).padding(.vertical, 11)
-        if let job {
-          Button("Stop", systemImage: "stop.fill") {
-            store.attempt { try await store.client.write("assistant/jobs/\(job.id)/stop") }
-          }.buttonStyle(.glassProminent).tint(.red).labelStyle(.iconOnly)
-        } else {
-          Button("Send", systemImage: "arrow.up", action: send).labelStyle(.iconOnly).font(
-            .headline
-          ).buttonStyle(.glassProminent)
-            .disabled(draft.trimmed.isEmpty || pending || reason != nil)
-        }
+      if ready || !draft.isEmpty || job != nil {
+        input
       }
     }.padding(.leading, 18).padding(.trailing, 9).padding(.vertical, 8)
       .background(Color.surface, in: RoundedRectangle(cornerRadius: 28))
       .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
-      .modifier(AgentRimModifier(active: job?.status == "running" || pending)).padding(14)
+      .modifier(AgentRimModifier(active: running || pending)).padding(14)
+  }
+  func retryLine(_ text: String, action: @escaping () -> Void) -> some View {
+    HStack {
+      Text(text).font(.footnote).foregroundStyle(Color.muted)
+      Spacer()
+      Button("Retry", action: action).buttonStyle(.bordered).disabled(busy)
+    }
+  }
+  var input: some View {
+    HStack(alignment: .bottom) {
+      TextField(
+        "Ask about your money", text: $draft,
+        prompt: Text("Ask about your money").foregroundStyle(Color.muted), axis: .vertical
+      ).lineLimit(1...5).focused($focused).padding(.vertical, 11).disabled(!ready || pending)
+      if let job, job.status == "running" {
+        Button("Stop", systemImage: "stop.fill") {
+          store.attempt { try await store.client.write("assistant/jobs/\(job.id)/stop") }
+        }.buttonStyle(.glassProminent).tint(.red).labelStyle(.iconOnly)
+      } else if pending {
+        ProgressView().frame(width: 44, height: 44).accessibilityLabel("Sending question")
+      } else {
+        Button("Send", systemImage: "arrow.up", action: send)
+          .labelStyle(.iconOnly).font(.headline).buttonStyle(.glassProminent).disabled(!canSend)
+      }
+    }
   }
   var conversationList: some View {
     List {
+      if updating || loadingHistory || historyError != nil || threadError != nil { historyStatus }
       ForEach(threads) { t in
-        threadButton(t).swipeActions {
+        threadButton(t).swipeActions(allowsFullSwipe: false) {
           Button("Delete", role: .destructive) {
             let index = threads.firstIndex { $0.id == t.id } ?? 0
             store.commit("Conversation deleted") { forward in
@@ -207,55 +284,129 @@ struct Ask: View {
                 threads.removeAll { $0.id == t.id }
                 if cid == t.id { reset() }
               } else {
-                threads.insert(t, at: min(index, threads.count))
+                if !threads.contains(where: { $0.id == t.id }) {
+                  threads.insert(t, at: min(index, threads.count))
+                }
               }
             } save: {
               try await store.client.write("assistant/conversations/" + t.id, "DELETE")
             } reverse: {
               try await store.client.write("assistant/conversations/" + t.id + "/restore")
             }
-          }
+          }.disabled(busy || loadingHistory || (cid == t.id && running))
         }
       }
     }.overlay {
-      if threads.isEmpty { ContentUnavailableView("No conversations", systemImage: "bubble.left") }
+      if !updating && !loadingHistory && historyError == nil && threadError == nil && threads.isEmpty {
+        ContentUnavailableView("No conversations", systemImage: "bubble.left")
+      }
     }
   }
   func threadButton(_ t: ThreadInfo) -> some View {
     Button {
-      reset()
-      cid = t.id
-      store.attempt { try await load(t.id) }
+      open(t.id)
     } label: {
-      VStack(alignment: .leading, spacing: 4) {
-        Text(t.title).font(.headline).lineLimit(1)
-        Text(t.preview).font(.footnote).foregroundStyle(Color.muted).lineLimit(2)
-      }
-    }.buttonStyle(.plain)
+      HStack {
+        VStack(alignment: .leading, spacing: 4) {
+          Text(t.title).font(.headline).lineLimit(2)
+          Text(t.preview).font(.footnote).foregroundStyle(Color.muted).lineLimit(2)
+        }
+        Spacer()
+        if t.id == cid {
+          Label(running ? "Answering" : "Current", systemImage: "checkmark.circle.fill")
+            .font(.caption.bold()).foregroundStyle(.tint)
+        }
+      }.contentShape(Rectangle())
+    }.buttonStyle(.plain).disabled(busy || (running && cid != t.id))
   }
   func reset() {
     task?.cancel()
     cid = nil
     messages = []
     job = nil
-    entries = []
-    draft = ""
     history = false
-    pending = false
+    refreshError = nil
+    threadError = nil
+    followTail = true
+    scrolling = false
+  }
+  func checkStatus() async {
+    guard !checking else { return }
+    checking = true
+    defer { checking = false }
+    do {
+      let status = try await store.client.get("assistant/status", AssistantStatus.self)
+      ready = status.ready
+      reason = ready ? nil : status.reason ?? "Ask isn’t configured on this server."
+    } catch {
+      ready = false
+      reason = "Couldn’t check Ask. " + error.localizedDescription
+    }
   }
   func loadThreads() async {
-    threads = (try? await store.client.get("assistant/conversations", [ThreadInfo].self)) ?? []
+    historyRequest += 1
+    let request = historyRequest
+    loadingHistory = true
+    defer { if historyRequest == request { loadingHistory = false } }
+    do {
+      let result = try await store.client.get("assistant/conversations", [ThreadInfo].self)
+      guard request == historyRequest else { return }
+      threads = result
+      historyError = nil
+    } catch {
+      if request == historyRequest && !Task.isCancelled {
+        historyError = "Couldn’t refresh conversations. " + error.localizedDescription
+      }
+    }
   }
-  func load(_ id: String) async throws {
-    let conversation = try await store.client.get(
-      "assistant/conversations/" + id, Conversation.self)
-    guard id == cid else { return }
+  func open(_ id: String) {
+    guard !busy else { return }
+    if running && id == cid { history = false; return }
+    guard !running else { return }
+    updating = true
+    threadError = nil
+    Task {
+      defer { updating = false }
+      do {
+        let conversation = try await fetch(id)
+        task?.cancel()
+        cid = id
+        history = false
+        followTail = true
+        scrolling = false
+        display(conversation)
+      } catch {
+        if id == cid && !history {
+          refreshError = error.localizedDescription
+        } else {
+          failedThread = id
+          threadError = "Couldn’t open conversation. " + error.localizedDescription
+        }
+      }
+    }
+  }
+  func fetch(_ id: String) async throws -> Conversation {
+    try await store.client.get("assistant/conversations/" + id, Conversation.self)
+  }
+  func display(_ conversation: Conversation) {
+    refreshError = nil
     messages = conversation.messages
     job = nil
     if let active = conversation.job { follow(active) }
   }
+  func refreshConversation(_ id: String) async {
+    do {
+      let conversation = try await fetch(id)
+      guard id == cid, !Task.isCancelled else { return }
+      display(conversation)
+    } catch {
+      guard id == cid, !Task.isCancelled else { return }
+      refreshError = "Couldn’t refresh this chat. " + error.localizedDescription
+    }
+  }
   func send() {
-    guard !pending, job == nil, !draft.trimmed.isEmpty else { return }
+    guard canSend else { return }
+    followTail = true
     let text = draft.trimmed
     pending = true
     focused = false
@@ -272,7 +423,11 @@ struct Ask: View {
         cid = result.conversation_id
         messages.append(result.message)
         follow(result.job)
-      } catch { if !Task.isCancelled { store.notice(error.localizedDescription) } }
+      } catch {
+        guard !Task.isCancelled else { return }
+        store.notice(error.localizedDescription)
+        if (error as? Failure)?.status == 501 { await checkStatus() }
+      }
     }
   }
   func follow(_ running: Job) {
@@ -280,17 +435,45 @@ struct Ask: View {
     job = running
     task = Task {
       do {
-        try await store.client.follow(running) { update in if id == cid { job = update } }
+        try await store.client.follow(running) { update in
+          if !Task.isCancelled && id == cid { job = update }
+        }
         try Task.checkCancellation()
-        try await load(id)
+        await refreshConversation(id)
         await loadThreads()
       } catch {
-        if !Task.isCancelled {
-          job = nil
-          store.notice(error.localizedDescription)
-        }
+        guard !Task.isCancelled, id == cid else { return }
+        refreshError = "Answer interrupted. " + error.localizedDescription
       }
     }
+  }
+  func submit(_ card: Proposal, in id: String) async throws -> Int {
+    guard !busy, job == nil, id == cid else { throw Failure("Wait for this chat to update.") }
+    updating = true
+    defer { updating = false }
+    let apply = card.state != "applied"
+    let body = ["conversation_id": id, "proposal_id": card.id]
+    let result: ProposalResult
+    do {
+      let data = try await store.client.write(apply ? "assistant/apply" : "assistant/undo", "POST", body)
+      result = try JSONDecoder().decode(ProposalResult.self, from: data)
+    } catch {
+      await refreshConversation(id)
+      await store.refresh()
+      throw error
+    }
+    // Keep the returned receipt visible even if the follow-up read fails.
+    for i in messages.indices {
+      if let j = messages[i].proposals.firstIndex(where: { $0.id == card.id }) {
+        messages[i].proposals[j] = result.proposal
+      }
+    }
+    let skipped = result.proposal.skipped ?? 0
+    let action = apply ? "Applied" : "Undid"
+    store.notice("\(action) \(result.count)" + (skipped > 0 ? " · \(skipped) skipped" : ""))
+    await refreshConversation(id)
+    await store.refresh()
+    return result.count
   }
 }
 struct WorkLog: View {
@@ -301,13 +484,21 @@ struct WorkLog: View {
   var body: some View {
     DisclosureGroup {
       ForEach(Array(tools.enumerated()), id: \.offset) { _, t in
-        Label(t.label ?? "Thinking", systemImage: t.status == "running" ? "clock" : "checkmark")
-          .font(.footnote)
+        HStack {
+          Label(t.label ?? "Thinking", systemImage: t.symbol)
+          Spacer()
+          Text((t.status ?? "").capitalized)
+        }.font(.footnote).foregroundStyle(t.status == "error" ? Color.red : .primary)
+          .accessibilityElement(children: .combine)
       }
     } label: {
-      let n = tools.filter { $0.kind != "thinking" }.count
-      Text(running ? tools.last?.label ?? "Working…" : "Used \(n) tools in \(seconds)s").font(
-        .subheadline.weight(.medium))
+      let n = tools.filter { !$0.isThinking }.count
+      let duration = n == 0 ? "Thought for \(seconds)s" : "\(n) \(n == 1 ? "tool" : "tools") · \(seconds)s"
+      Text(running ? tools.last?.label ?? "Working…" : duration).font(.subheadline.weight(.medium))
+      if tools.contains(where: { $0.status == "error" || $0.status == "stopped" }) {
+        Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
+          .accessibilityLabel("Some steps didn’t finish")
+      }
     }.padding(12).overlay {
       if running {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: reduced)) { time in
@@ -323,37 +514,80 @@ struct WorkLog: View {
   }
 }
 struct ProposalView: View {
-  @Environment(Store.self) var store
-  var card: Proposal
-  let cid: String
+  let card: Proposal
   let flights: Flights
+  let disabled: Bool
+  let submit: @MainActor () async throws -> Int
   @State private var frame = CGRect.zero
-  @State private var override: Bool?
-  var applied: Bool { override ?? (card.state == "applied") }
+  @State private var expanded = false
+  @Environment(\.dynamicTypeSize) private var size
+  private var applied: Bool { card.state == "applied" }
+  private var rows: [Citation] { card.entries ?? [] }
+  private var complete: Bool { !rows.isEmpty && rows.count == card.proposed }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
+      if applied {
+        let count = card.count ?? rows.count
+        let skipped = card.skipped ?? 0
+        let result = skipped > 0 ? "Applied \(count) of \(card.proposed) · \(skipped) skipped" : "Applied \(count)"
+        Label(result, systemImage: skipped > 0 ? "exclamationmark.circle" : "checkmark.circle.fill")
+          .font(.subheadline.bold()).foregroundStyle(skipped > 0 ? Color.orange : .gain)
+      } else if card.state == "undone" {
+        Label("Undone", systemImage: "arrow.uturn.backward").font(.subheadline.bold())
+      }
       Text(card.title).font(.headline)
-      Text(card.summary).font(.subheadline)
-      if let detail = card.detail, !detail.isEmpty {
+      if !card.summary.isEmpty { Text(card.summary).font(.subheadline) }
+      if card.kind == "answer", rows.count > 1, let target = rows.first {
+        Text("Name and category for \(rows.count - 1) past \(rows.count == 2 ? "entry" : "entries") · \(target.what) · \(target.category ?? "Unknown category")")
+          .font(.footnote).foregroundStyle(Color.muted)
+      } else if let detail = card.detail, !detail.isEmpty, (card.skipped ?? 0) == 0 {
         Text(detail).font(.footnote).foregroundStyle(Color.muted)
       }
-      ForEach(Array((card.entries ?? []).prefix(4).enumerated()), id: \.offset) { _, e in
-        LabeledContent(e.what, value: money(e.cents)).font(.footnote)
+      ForEach(0..<(expanded ? rows.count : min(3, rows.count)), id: \.self) { index in
+        Divider()
+        row(rows[index], at: index)
       }
-      LiftConfirmButton(
-        title: applied ? "Undo" : "Apply", symbol: applied ? "arrow.uturn.backward" : "checkmark"
-      ) {
-        let next = !applied
-        let body = ["conversation_id": cid, "proposal_id": card.id]
-        try await store.client.write(next ? "assistant/apply" : "assistant/undo", "POST", body)
-        override = next
-        if next { flights.launch(frame, .gain) }
-        Task { await store.refresh() }
-      }.onGeometryChange(for: CGRect.self) {
-        $0.frame(in: .global)
-      } action: {
-        frame = $0
+      if rows.count > 3 {
+        Button(expanded ? "Show fewer" : "View all \(rows.count) entries",
+               systemImage: expanded ? "chevron.up" : "chevron.down") {
+          expanded.toggle()
+        }.font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+      }
+      if !applied && !complete {
+        Text("This preview is incomplete. Ask for a new one before applying.")
+          .font(.footnote).foregroundStyle(Color.muted)
+      } else if !applied || card.count != 0 {
+        LiftConfirmButton(
+          title: applied ? "Undo" : "Apply", symbol: applied ? "arrow.uturn.backward" : "checkmark",
+          dim: disabled
+        ) {
+          let applying = !applied
+          let count = try await submit()
+          if applying && count > 0 { flights.launch(frame, .gain) }
+        }.disabled(disabled).onGeometryChange(for: CGRect.self) {
+          $0.frame(in: .global)
+        } action: { frame = $0 }
       }
     }.surface()
+  }
+  func row(_ entry: Citation, at index: Int) -> some View {
+    let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+    return VStack(alignment: .leading, spacing: 4) {
+      if card.isSkipped(index, entry) {
+        Label("Skipped", systemImage: "minus.circle").foregroundStyle(.orange)
+      } else if card.kind == "answer" && rows.count > 1 {
+        Text(index == 0 ? "Bank entry" : "Past entry").foregroundStyle(Color.muted)
+      }
+      layout {
+        Text(entry.what.isEmpty ? entry.category ?? "Transfer" : entry.what)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        Text(money(entry.cents)).monospacedDigit().fixedSize(horizontal: true, vertical: false)
+      }.font(.subheadline.weight(.semibold))
+      Text([entry.date.map { $0.day.label("MMM d, yyyy") }, entry.category,
+            entry.scheduled == true ? "Scheduled" : nil].compactMap { $0 }.joined(separator: " · "))
+        .foregroundStyle(Color.muted)
+      if !entry.route.isEmpty { Text(entry.route).foregroundStyle(Color.muted) }
+    }.font(.footnote).accessibilityElement(children: .combine)
   }
 }

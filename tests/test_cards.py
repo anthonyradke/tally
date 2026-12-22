@@ -58,8 +58,9 @@ def test_glass_preserves_card_color_and_resets_on_delete(client):
         assert client.get("/api/bootstrap").json()["accounts"][0]["color"] == "075344"
     assert client.delete(f"/api/accounts/{aid}").status_code == 204
     assert client.put(url, json={"enabled": True}).status_code == 404
-    assert client.post("/api/accounts", json=account).json()["id"] == aid
-    assert client.get("/api/cards").json()[str(aid)]["glass"] is False
+    new = client.post("/api/accounts", json=account).json()["id"]
+    assert new > aid
+    assert client.get("/api/cards").json()[str(new)]["glass"] is False
 
 
 def test_card_art(client, world):

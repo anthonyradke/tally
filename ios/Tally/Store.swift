@@ -5,6 +5,7 @@ import SwiftUI
 enum Panel: Identifiable {
   case settings
   case edit(Entry?)
+  case quickAdd(Int)
   case ask([Entry], String)
   case check, banks
   case detail(Entry)
@@ -13,6 +14,7 @@ enum Panel: Identifiable {
     switch self {
     case .settings: "settings"
     case .edit: "edit"
+    case .quickAdd: "quickAdd"
     case .ask: "ask"
     case .check: "check"
     case .banks: "banks"
@@ -40,6 +42,10 @@ struct Notice: Identifiable {
   var waiting: [Queued] = []
   var banks = Banks()
   var showSetup = false
+  var reviewError: String?
+  var reviewLoaded = false
+  var reviewBusy = false
+  var syncIssues: [String] = []
   var groups: [ReviewGroup] = []
   var deck: [ReviewGroup] {
     let ids = Set(inbox.map(\.id))
@@ -66,7 +72,7 @@ struct Notice: Identifiable {
     syncLabel = "Syncing"
     syncFailed = false
     await refresh(sync: true)
-    syncLabel = offline || syncFailed ? "Failed" : "Synced"
+    syncLabel = offline || syncFailed ? "Failed" : syncIssues.isEmpty ? "Synced" : "Needs attention"
     try? await Task.sleep(for: .milliseconds(900))
     if syncPulse == id { syncLabel = nil }
   }
@@ -79,10 +85,11 @@ struct Notice: Identifiable {
   var revision = 0
   var switchServer: ((Server) -> Void)?
   @ObservationIgnored let images = NSCache<NSString, UIImage>()
+  @ObservationIgnored private var cacheWrite: Task<Void, Never>?
   @ObservationIgnored private var refreshID = 0
   @ObservationIgnored private var writes = 0
   @ObservationIgnored private var tail: Task<Void, Never>?
-  @ObservationIgnored private var queueReadable = true
+  private(set) var queueReadable = true
   init(_ server: Server) {
     client = Client(server: server)
     let d = Disk(server)
@@ -183,7 +190,14 @@ struct Notice: Identifiable {
     guard !client.server.address.isEmpty, !lock.locked else { return }
     if sync && !syncing {
       syncing = true
-      do { try await client.write("bank/sync") } catch let e as Failure where e.status == 404 {
+      do {
+        let data = try await client.write("bank/sync")
+        let result = try JSONDecoder().decode(SyncResponse.self, from: data)
+        syncIssues = result.issues(items: banks.items)
+        if let first = syncIssues.first { notice(first) }
+      } catch let e as Failure where e.status == 404 {
+        syncFailed = true
+        syncIssues = ["Bank sync is unavailable."]
       } catch {
         syncFailed = true
         notice(error.localizedDescription)
@@ -198,39 +212,74 @@ struct Notice: Identifiable {
       guard key == refreshID else { return }
       async let page = client.get("transactions", Page.self, query: ["limit": "2000"])
       async let cards = try? client.get("cards", [String: CardFace].self)
-      async let status = try? client.get("bank", Banks.self)
+      async let status: Banks? = data.bank_enabled == false ? nil : try? client.get("bank", Banks.self)
       let setup = data.accounts.isEmpty ? try? await client.get("setup", Banks.self) : nil
       let results = try await (page, cards, status)
       guard key == refreshID else { return }
       cache = Cache(ledger: data, entries: results.0.items, faces: results.1 ?? cache.faces)
       offline = false
-      if setup?.needed == true { showSetup = true }
+      if data.accounts.isEmpty && setup == nil {
+        throw Failure("Cannot verify account setup. Reconnect and try again.")
+      }
+      showSetup = setup?.needed == true
       loaded = true
       revision += 1
       let snapshot = cache
       let file = disk
-      Task.detached(priority: .utility) { try? file.write(snapshot, to: "cache.json") }
-      if let bank = results.2 {
+      let older = cacheWrite
+      cacheWrite = Task.detached(priority: .utility) {
+        await older?.value
+        try? file.write(snapshot, to: "cache.json")
+      }
+      if data.bank_enabled == false {
+        banks = Banks()
+        groups = []
+        inbox = []
+        recent = []
+        pending = []
+        reviewError = nil
+        reviewLoaded = true
+        syncIssues = []
+      } else if let bank = results.2 {
         banks = bank
+        if !sync {
+          syncIssues = bank.items.compactMap { item in
+            guard let error = item.error, !error.isEmpty else { return nil }
+            return (item.institution ?? "Bank") + " needs attention: " + error
+          }
+        }
         async let queue = try? client.get("bank/inbox/groups", [ReviewGroup].self)
         async let holds = try? client.get("bank/pending", [BankRow].self)
         async let auto = try? client.get("bank/recent", [BankRow].self)
         let lists = await (queue, holds, auto)
         guard key == refreshID else { return }
+        reviewError = nil
         if let grouped = lists.0 {
+          reviewLoaded = true
           groups = grouped
           inbox = grouped.flatMap(\.rows)
         } else if let legacy = try? await client.get("checkin", [BankRow].self, legacyPath: "bank/inbox") {
           guard key == refreshID else { return }
+          reviewLoaded = true
           groups = []
           inbox = legacy.filter(\.reviewable)
+        } else {
+          guard key == refreshID else { return }
+          reviewError = "Check-In could not refresh. Try again before reviewing."
+        }
+        if lists.1 == nil || lists.2 == nil {
+          reviewError = reviewError ?? "Some bank activity could not refresh."
         }
         pending = lists.1 ?? pending
         recent = lists.2 ?? recent
+      } else {
+        reviewError = "Bank status is unavailable."
+        if sync { syncFailed = true }
       }
     } catch {
       guard key == refreshID, !Task.isCancelled else { return }
       offline = true
+      reviewError = "Bank activity may be out of date."
       if !loaded || error is Failure || error is DecodingError {
         notice(error.localizedDescription)
       }
@@ -263,27 +312,43 @@ struct Notice: Identifiable {
     flushing = true
     defer { flushing = false }
     var attempted = Set<UUID>()
+    var sent = 0
     while let item = waiting.first(where: {
       !attempted.contains($0.id) && ($0.error == nil || retry)
     }) {
+      guard !lock.locked, !Task.isCancelled else { break }
       attempted.insert(item.id)
       do {
         let data = try await client.write("transactions", "POST", item.body)
         let saved = try JSONDecoder().decode(Entry.self, from: data)
         try setQueue(waiting.filter { $0.id != item.id })
         put(saved)
+        sent += 1
       } catch let e as Failure
         where (400..<500).contains(e.status) && ![408, 429].contains(e.status)
       {
+        if e.status == 410 {
+          do { try setQueue(waiting.filter { $0.id != item.id }) }
+          catch { notice("Cannot update waiting entries."); return }
+          notice("Already deleted. Check Recently Deleted to restore it.")
+          continue
+        }
+        if e.status == 401 || e.status == 403 {
+          notice("Check Server & Token. Waiting entries are still on this phone.")
+          break
+        }
         var items = waiting
         if let i = items.firstIndex(where: { $0.id == item.id }) { items[i].error = e.message }
-        try? setQueue(items)
+        do { try setQueue(items) } catch { notice("Cannot update waiting entries."); return }
         notice("Entry needs attention in Settings. " + e.message)
       } catch {
         offline = true
         notice("Saved on this phone. Tally will retry automatically.")
         return
       }
+    }
+    if sent > 0 && waiting.isEmpty && toast?.undo == nil {
+      notice(sent == 1 ? "Transaction saved" : "\(sent) transactions saved")
     }
     if !attempted.isEmpty { await refresh() }
   }
@@ -305,69 +370,42 @@ struct Notice: Identifiable {
     } save: { [client] in
       deleted = try await client.decode(
         client.request("transactions/\(e.id)", "DELETE"), Entry.self)
-      if let auto {
-        do { try await client.write("bank/inbox/\(auto.id)/ignore") } catch {
-          try await client.write("transactions/restore", "POST", ["rows": [deleted.body]])
-          throw error
-        }
-      }
+      // The bank reconciliation pass preserves the original link when an
+      // automatic entry is deleted, including both legs of a transfer.
     } reverse: { [client] in
       try await client.write("transactions/restore", "POST", ["rows": [deleted.body]])
-      if let auto {
-        try await client.write("bank/txns/\(auto.id)/reset")
-        try await client.write(
-          "bank/inbox/\(auto.id)/pair", "POST", ["txn_id": e.id, "how": "auto"])
-      }
     }
   }
-  func edit(_ old: Entry, to new: Entry, others: [Int], remember: Bool = false) {
-    var before: Data?
-    let ids = Set(others)
-    let originals = Dictionary(
-      uniqueKeysWithValues: entries.filter { ids.contains($0.id) }.map { ($0.id, $0) })
-    let changes = old.changes(to: new, for: others)
-    commit("Transaction updated") { [self] forward in
-      let chosen = forward ? new : old
-      put(chosen)
-      guard !ids.isEmpty else { return }
-      cache.entries = entries.map { original in
-        guard ids.contains(original.id) else { return original }
-        var e = original
-        if forward {
-          if old.what != new.what { e.what = new.what }
-          if old.category_id != new.category_id { e.category_id = new.category_id }
-        } else if let saved = originals[original.id] {
-          e.what = saved.what
-          e.category_id = saved.category_id
-        }
-        return e
-      }
-    } save: { [client] in
-      try await client.write("transactions/\(old.id)", "PUT", new.body)
-      if !others.isEmpty && changes.count > 1 {
-        do {
-          before = try await client.write(
-            "names/apply", "POST",
-            changes)
-        } catch {
-          try await client.write("transactions/\(old.id)", "PUT", old.body)
-          throw error
-        }
-      }
-      if remember {
-        do {
-          try await client.write("rules/from-txn/\(old.id)", "POST",
-            ["what": new.what, "category_id": new.category_id])
-        } catch {
-          try await client.revertNames(before)
-          try await client.write("transactions/\(old.id)", "PUT", old.body)
-          throw error
-        }
-      }
-    } reverse: { [client] in
-      try await client.write("transactions/\(old.id)", "PUT", old.body)
-      try await client.revertNames(before)
+  @discardableResult
+  func edit(_ old: Entry, to new: Entry, others: [Int], remember: Bool = false) async throws -> Entry {
+    struct EditResult: Decodable {
+      let entry: Entry
+      let count: Int
+      let undo: String
     }
+    var body = new.body
+    body["others"] = others.filter { $0 != old.id }
+    body["remember"] = remember
+    if let revision = old.revision {
+      body["expected_revision"] = revision
+    } else {
+      body["expected_cents"] = old.amount
+      body["expected_split_group"] = old.split_group as Any
+    }
+    await tail?.value
+    refreshID += 1
+    let data = try await client.write("transactions/\(old.id)/edit", "POST", body)
+    let result = try JSONDecoder().decode(EditResult.self, from: data)
+    put(result.entry)
+    await refresh()
+    notice(result.count == 1 ? "Transaction updated" : "\(result.count) transactions updated") { [self] in
+      attempt { [self] in
+        try await client.write("transactions/\(old.id)/undo-edit", "POST", ["undo": result.undo])
+        await refresh()
+        notice("Edit undone")
+      }
+    }
+    return result.entry
   }
   func hide(_ name: String) {
     let q = ["name": name]
@@ -386,6 +424,20 @@ extension Client {
       let before = response["before"]
     {
       try await write("names/apply", "POST", ["action": "revert", "rows": before])
+    }
+  }
+}
+
+struct SyncResponse: Decodable {
+  struct Outcome: Decodable {
+    var error, message: String?
+  }
+  let synced: [String: Outcome]
+  func issues(items: [BankItem]) -> [String] {
+    synced.keys.sorted().compactMap { key in
+      guard let outcome = synced[key], let code = outcome.error, !code.isEmpty else { return nil }
+      let item = items.first { String($0.id) == key }
+      return (item?.institution ?? "Bank") + ": " + (outcome.message ?? code)
     }
   }
 }

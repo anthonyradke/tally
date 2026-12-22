@@ -458,6 +458,10 @@ def test_a_bank_added_to_a_this_month_ledger_starts_this_month(client, fake, mon
     fake.push(added=[prow("old", "acc-2", 7.00, "2026-03-03", "SQ *OLD SHOP"),
                      prow("new", "acc-2", 8.00, "2026-09-25", "SQ *NEW SHOP")])
     assert client.post("/api/bank/sandbox/connect").status_code == 201
+    assert [x["raw"] for x in client.get("/api/bank/inbox").json()] == ["SQ *THING"]
+    [choice] = client.get("/api/bank").json()["ask"]
+    assert choice["mask"] == "9999"
+    assert client.put(f"/api/bank/accounts/{choice['id']}", json={"create": True}).is_success
     assert sorted(b["raw"] for b in client.get("/api/bank/inbox").json()) == ["SQ *NEW SHOP", "SQ *THING"]
 
 

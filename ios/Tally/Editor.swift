@@ -1,191 +1,381 @@
 import SwiftUI
 
+// Keep a separate route per segment. An automatic transfer always comes from one
+// posted transaction, never from the position of an account in the wallet.
+struct EntryRoute {
+  var category = 0
+  var from = 0
+  var to = 0
+  var choseFrom = false
+  var choseTo = false
+  var choseCategory = false
+
+  static func defaults(
+    flow: Int, ledger: Ledger, recent: [Entry], category: Int? = nil, source: Int? = nil
+  ) -> EntryRoute {
+    let accounts = ledger.accounts.filter(\.active)
+    let cash = accounts.filter { $0.kind == "cash" && !$0.name.localizedCaseInsensitiveContains("owes me") }
+    let categories = ledger.categories.filter { $0.active && $0.flow == flow }
+    let byID = Dictionary(uniqueKeysWithValues: categories.map { ($0.id, $0) })
+    let fallback = cash.first?.id ?? 0
+    if flow == 2 {
+      let kinds = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0.kind) })
+      if let match = recent.first(where: { e in
+        guard let c = byID[e.category_id], category == nil || category == c.id,
+          e.split_group == nil, e.amount > 0, let from = e.from_id,
+          let kind = kinds[from], kind == "cash" || kind == "card", source == nil || source == from
+        else { return false }
+        if let to = e.to_id {
+          guard from != to, let destination = kinds[to] else { return false }
+          if c.name.localizedCaseInsensitiveContains("card payment") {
+            return kind == "cash" && destination == "card"
+          }
+          if c.type == "Loan" { return destination == "loan" }
+          if c.type == "Saving" { return destination == "cash" || destination == "investment" }
+          return destination == "cash" || destination == "card"
+        }
+        return c.type != "Transfer"
+      }) {
+        return EntryRoute(category: match.category_id, from: match.from_id ?? 0, to: match.to_id ?? 0)
+      }
+      return EntryRoute(category: category ?? categories.first?.id ?? 0, from: source ?? fallback)
+    }
+    let match = recent.first { byID[$0.category_id] != nil }
+    let account = flow == 1 ? match?.to_id : match?.from_id
+    let id = cash.first { $0.id == account }?.id ?? fallback
+    return EntryRoute(
+      category: match?.category_id ?? categories.first?.id ?? 0,
+      from: flow == 0 ? id : 0, to: flow == 1 ? id : 0)
+  }
+}
+
 struct Editor: View {
   @Environment(Store.self) var store
   @Environment(\.dismiss) var dismiss
-  let entry: Entry?
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  var entry: Entry? = nil
+  var queuedID: UUID?
+  var saved: ((Entry) -> Void)?
+  var initialCents: Int = 0
+  @State private var original: Entry?
   @State private var name = ""
   @State private var note = ""
   @State private var digits = DecimalPad()
-  var amount: Int { digits.cents }
   @State private var flow = 0
   @State private var refund = false
-  @State private var category = 0
-  @State private var from = 0
-  @State private var to = 0
+  @State private var route = EntryRoute()
+  @State private var routes: [Int: EntryRoute] = [:]
   @State private var date = Date.now
   @State private var same: Similar?
   @State private var remember = false
   @State private var all = false
   @State private var shake = 0
   @State private var initialized = false
-  @FocusState private var focused: Bool
-  var chosen: Category? { store.ledger.category(category) }
-  var matches: [Entry] {
+  @State private var saving = false
+  @State private var failure: String?
+  @State private var submitting = false
+  private enum Field { case merchant, note }
+  @FocusState private var focused: Field?
+
+  private var chosen: Category? { store.ledger.category(route.category) }
+  private var isRefund: Bool { flow == 0 && refund }
+  private var today: Date {
+    store.offline || store.revision == 0 ? .now : store.ledger.today.day
+  }
+  private var matches: [Entry] {
     var seen = Set<String>()
-    return store.posted.filter { e in
-      !e.what.isEmpty && (name.isEmpty || e.what.localizedCaseInsensitiveContains(name))
-        && seen.insert(e.what.lowercased()).inserted
-        && store.ledger.category(e.category_id)?.flow == flow
-    }.prefix(6).map { $0 }
+    var suggestions: [Entry] = []
+    for e in store.posted {
+      guard !e.what.isEmpty, name.isEmpty || e.what.localizedCaseInsensitiveContains(name),
+        let c = store.ledger.category(e.category_id), c.flow == flow, c.active,
+        seen.insert(e.what.lowercased()).inserted else { continue }
+      suggestions.append(e)
+      if suggestions.count == 6 { break }
+    }
+    return suggestions
+  }
+  private var filingChanged: Bool {
+    guard let original, queuedID == nil else { return false }
+    return route.category != original.category_id || name.trimmed != original.what
+  }
+  private var validation: String? {
+    if digits.cents > 1_000_000_000_000 { return "The maximum amount is $10,000,000,000." }
+    if name.trimmed.unicodeScalars.count > 200 { return "Use at most 200 characters for the name." }
+    if note.trimmed.unicodeScalars.count > 2000 { return "Use at most 2,000 characters for the note." }
+    let start = store.ledger.start
+    if date.key < start && (queuedID != nil || date.key != original?.date) {
+      return "Choose a date on or after \(start.day.label("MMM d, yyyy"))."
+    }
+    let future = today.adding(.year, 10)
+    let last = future.adding(.day, min(0, 28 - Date.gregorian.component(.day, from: future)))
+    if date.key > last.key { return "Choose a date by \(last.label("MMM d, yyyy"))." }
+    guard let chosen, chosen.flow == flow else { return "Choose a category." }
+    if flow != 1 && store.ledger.account(route.from) == nil { return "Choose a source account." }
+    if flow == 1 || chosen.type == "Transfer" || (flow == 2 && route.to != 0) {
+      if store.ledger.account(route.to) == nil { return "Choose a destination account." }
+    }
+    if flow == 2 && route.from == route.to { return "Choose two different accounts." }
+    return nil
   }
   var body: some View {
     ScrollView {
-      VStack(spacing: 14) {
-        Segments(
-          ["Expense", "Income", "Transfer"],
-          Binding(
-            get: { flow },
-            set: {
-              flow = $0
-              defaults()
-            }))
-        Amount(value: amount, size: 58).frame(height: 76)
-          .modifier(Shake(count: CGFloat(shake))).animation(.linear(duration: 0.32), value: shake)
-          .onTapGesture { focused = false }
-        HStack {
-          Image(systemName: "storefront").foregroundStyle(Color.muted)
-          TextField(
-            "Merchant or name", text: $name,
-            prompt: Text("Merchant or name").foregroundStyle(Color.muted)
-          ).focused($focused).submitLabel(.done)
-          if flow == 0 {
-            Button(refund ? "Refund ✓" : "Refund") { refund.toggle() }.font(
-              .footnote.weight(.semibold)
-            ).buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 7)
-              .foregroundStyle(refund ? Color.ocean : Color.muted)
-              .background(refund ? Color.ocean.opacity(0.14) : Color.elevated, in: Capsule())
-          }
-        }.surface(12, radius: 19)
-        if focused && !matches.isEmpty {
-          ScrollView(.horizontal, showsIndicators: false) {
-            HStack {
-              ForEach(matches) { e in
-                Button(e.what) {
-                  name = e.what
-                  category = e.category_id
-                  from = e.from_id ?? 0
-                  to = e.to_id ?? 0
-                  focused = false
-                }
-                .buttonStyle(.bordered).lineLimit(1)
-              }
-            }
-          }
+      VStack(spacing: 12) {
+        Segments(["Expense", "Income", "Transfer"], Binding(get: { flow }, set: switchFlow))
+        Text((isRefund ? "+" : "") + digits.display)
+          .font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
+          .lineLimit(1).minimumScaleFactor(0.42).frame(height: 68)
+          .foregroundStyle(isRefund ? Color.gain : Color.primary)
+          .modifier(Shake(count: reduce ? 0 : CGFloat(shake)))
+          .animation(reduce ? nil : .linear(duration: 0.32), value: shake)
+          .onTapGesture { focused = nil }
+        merchant
+        details
+        if flow == 2, chosen?.name.localizedCaseInsensitiveContains("card payment") == true,
+          let destination = store.ledger.account(route.to), destination.kind != "card" {
+          Label("This payment goes to \(destination.name). Choose a card to reduce its balance.",
+            systemImage: "exclamationmark.triangle")
+            .font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
         }
-        VStack(spacing: 5) {
-          HStack {
-            CategoryPicker(category: $category, flow: flow)
-            Spacer()
-            DatePicker("Date", selection: $date, displayedComponents: .date).labelsHidden()
-          }
-          Divider()
-          HStack {
-            if flow != 1 { AccountPicker(title: "From", id: $from) }
-            if flow == 2 {
-              Spacer()
-              Image(systemName: "arrow.right").foregroundStyle(Color.muted)
-              Spacer()
-            }
-            if flow != 0 {
-              AccountPicker(title: "To", id: $to, optional: flow == 2 && chosen?.type != "Transfer")
-            }
-            if flow != 2 {
-              Spacer()
-              TextField("Note", text: $note, prompt: Text("Note").foregroundStyle(Color.muted))
-                .multilineTextAlignment(.trailing).focused($focused)
-            }
-          }.frame(minHeight: 36)
-          if flow == 2 {
-            TextField("Note", text: $note, prompt: Text("Note").foregroundStyle(Color.muted))
-              .focused($focused)
-          }
-        }.surface(14, radius: 20)
-        if let entry, category != entry.category_id || name != entry.what {
-          VStack(spacing: 8) {
-            if let same, same.count > 0 {
-              Toggle("Also update \(same.count) other entries", isOn: $all)
-            }
-            if flow != 2 { Toggle("Remember for future", isOn: $remember) }
-          }.font(.subheadline).surface(14, radius: 20)
+        if filingChanged { filing }
+        if let message = validation ?? failure {
+          Label(message, systemImage: "exclamationmark.circle")
+            .font(.footnote).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
         }
       }.padding(.horizontal, 18).padding(.top, 8)
     }.scrollDismissesKeyboard(.interactively)
-      .safeAreaInset(edge: .bottom) {
-        VStack(spacing: 10) {
-          if !focused { Keypad(digits: $digits, shake: $shake) }
-          // This bar follows the keyboard safe area, including interactive dismissal.
-          HStack(spacing: 12) {
-            LiftConfirmButton(
-              title: entry == nil ? "Add Transaction" : "Save",
-              symbol: entry == nil ? "plus" : "checkmark", dim: amount == 0,
-              finished: { dismiss() },
-              action: save)
-            if focused {
-              Button("Done") { focused = false }.buttonStyle(.glass).controlSize(.large)
-                .accessibilityIdentifier("entryKeyboardDone")
-            }
-          }
-        }.padding(.horizontal, 18).padding(.vertical, 8).background(Color.canvas)
-      }.screen().navigationTitle(entry == nil ? "New Transaction" : "Edit Transaction")
+      .safeAreaInset(edge: .bottom) { controls }
+      .screen().navigationTitle(entry == nil ? "New Transaction" : queuedID == nil ? "Edit Transaction" : "Edit Waiting Entry")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { Close() }
+      .toolbar { if !saving { Close() } }
+      .disabled(saving || !initialized)
+      .interactiveDismissDisabled(saving)
       .sensoryFeedback(.error, trigger: shake)
+      .onChange(of: filingChanged) { _, changed in
+        if !changed { all = false; remember = false }
+      }
       .task {
-        guard !initialized else { return }
-        initialized = true
-        if let entry {
-          name = entry.what
-          note = entry.note
-          digits = DecimalPad(cents: abs(entry.amount))
-          refund = entry.amount < 0
-          category = entry.category_id
-          flow = chosen?.flow ?? 0
-          from = entry.from_id ?? 0
-          to = entry.to_id ?? 0
-          date = entry.date.day
-          same = try? await store.client.get("names/same/\(entry.id)", Similar.self)
-        } else {
-          date = store.ledger.today.day
-          defaults()
+        if !initialized {
+          if let entry {
+            original = entry
+            name = entry.what
+            note = entry.note
+            digits = DecimalPad(cents: abs(entry.amount))
+            flow = store.ledger.category(entry.category_id)?.flow ?? 0
+            refund = flow == 0 && entry.amount < 0
+            route = EntryRoute(category: entry.category_id, from: entry.from_id ?? 0,
+              to: entry.to_id ?? 0, choseFrom: entry.from_id != nil, choseTo: entry.to_id != nil,
+              choseCategory: true)
+            date = entry.date.day
+          } else {
+            digits = DecimalPad(cents: initialCents)
+            date = today
+            route = EntryRoute.defaults(flow: flow, ledger: store.ledger, recent: store.posted)
+          }
+          initialized = true
+        }
+        if let original, queuedID == nil, same == nil {
+          same = try? await store.client.get("names/same/\(original.id)", Similar.self)
         }
       }
   }
-  func defaults() {
-    let active = store.ledger.accounts.filter(\.active)
-    if !active.contains(where: { $0.id == from }) { from = active.first?.id ?? 0 }
-    to = active.first { flow == 1 || $0.id != from }?.id ?? 0
-    let cats = store.ledger.categories.filter { $0.active && $0.flow == flow }
-    let recent = store.posted.first { e in cats.contains { $0.id == e.category_id } }
-    category = recent?.category_id ?? cats.first?.id ?? 0
-    refund = false
+
+  @ViewBuilder private var merchant: some View {
+    HStack {
+      Image(systemName: "storefront").foregroundStyle(Color.muted)
+      TextField("Merchant or name", text: $name)
+        .focused($focused, equals: .merchant).submitLabel(.done)
+      if flow == 0 {
+        Button {
+          refund.toggle()
+        } label: {
+          Label("Refund", systemImage: refund ? "checkmark.circle.fill" : "arrow.uturn.backward")
+            .font(.footnote.weight(.semibold)).padding(.horizontal, 10).frame(minHeight: 36)
+            .foregroundStyle(refund ? Color.gain : Color.muted)
+            .background(refund ? Color.gain.opacity(0.14) : Color.elevated, in: Capsule())
+        }.buttonStyle(.plain).accessibilityAddTraits(refund ? .isSelected : [])
+      }
+    }.surface(10, radius: 19)
+    if focused == .merchant {
+      let suggestions = matches
+      if !suggestions.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack {
+            ForEach(suggestions) { e in
+              Button(e.what) {
+                name = e.what
+                if !route.choseCategory && original == nil { chooseCategory(e.category_id) }
+                focused = nil
+              }.buttonStyle(.bordered).lineLimit(1)
+            }
+          }
+        }
+      }
+    }
   }
-  func save() async throws {
-    guard amount > 0 else {
+
+  private var details: some View {
+    VStack(spacing: 8) {
+      HStack {
+        CategoryPicker(category: Binding(get: { route.category }, set: chooseCategory), flow: flow)
+        Spacer()
+        DatePicker("Date", selection: $date, displayedComponents: .date).labelsHidden()
+      }
+      Divider()
+      if flow == 2 {
+        HStack(spacing: 6) { accountFields }
+        Divider()
+        noteField
+      } else {
+        HStack {
+          accountFields
+          Spacer()
+          noteField.multilineTextAlignment(.trailing)
+        }
+      }
+    }.surface(14, radius: 20)
+  }
+
+  private var noteField: some View {
+    TextField("Note", text: $note).focused($focused, equals: .note).submitLabel(.done)
+  }
+
+  @ViewBuilder private var accountFields: some View {
+    if flow != 1 {
+      AccountPicker(title: isRefund ? "Refund to" : "From", id: Binding(
+        get: { route.from },
+        set: { id in
+          route.from = id
+          route.choseFrom = true
+          if flow == 2 && route.to == id {
+            route.to = 0
+            route.choseTo = false
+          }
+        }), showTitle: flow == 2)
+    }
+    if flow == 2 {
+      Spacer()
+      Image(systemName: "arrow.right").foregroundStyle(Color.muted)
+      Spacer()
+    }
+    if flow != 0 {
+      AccountPicker(title: "To", id: Binding(
+        get: { route.to }, set: { route.to = $0; route.choseTo = true }),
+        optional: flow == 2 && chosen?.type != "Transfer", showTitle: flow == 2,
+        excluding: flow == 2 ? route.from : nil)
+    }
+  }
+
+  private var filing: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if let same, same.count > 0 {
+        if same.count == same.ids.count && same.count <= 5000 {
+          Toggle("Also update \(same.count) other entries", isOn: $all)
+        } else {
+          Text("Too many matches to update together. Only this entry will change.").font(.footnote)
+        }
+      }
+      if flow != 2 {
+        Toggle("Automatically file future matches", isOn: $remember)
+        if remember {
+          Text("This saves a rule for this merchant and can replace an existing match.")
+            .font(.footnote).foregroundStyle(Color.muted)
+        }
+      }
+    }.font(.subheadline).surface(14, radius: 20)
+  }
+
+  private var controls: some View {
+    VStack(spacing: 10) {
+      if focused == nil { Keypad(digits: $digits, shake: $shake) }
+      HStack(spacing: 12) {
+        LiftConfirmButton(
+          title: entry == nil ? "Add Transaction" : queuedID == nil ? "Save" : "Save & Retry",
+          symbol: entry == nil ? "plus" : "checkmark", dim: digits.cents == 0 || validation != nil,
+          finished: { dismiss() }, action: save)
+          .overlay(alignment: .trailing) {
+            if submitting { ProgressView().tint(.white).padding(.trailing, 18) }
+          }
+        if focused != nil {
+          Button("Done") { focused = nil }.buttonStyle(.glass).controlSize(.large)
+            .accessibilityIdentifier("entryKeyboardDone")
+        }
+      }
+    }.padding(.horizontal, 18).padding(.vertical, 8).background(Color.canvas)
+  }
+
+  private func switchFlow(_ next: Int) {
+    guard next != flow else { return }
+    routes[flow] = route
+    let source = routes[0].flatMap { $0.choseFrom ? $0.from : nil }
+    route = routes[next] ?? EntryRoute.defaults(
+      flow: next, ledger: store.ledger, recent: store.posted, source: next == 2 ? source : nil)
+    if next == 2 && source != nil { route.choseFrom = true }
+    flow = next
+    remember = false
+    all = false
+  }
+
+  private func chooseCategory(_ id: Int) {
+    route.choseCategory = true
+    guard route.category != id else { return }
+    route.category = id
+    if flow == 2 && !route.choseTo {
+      let suggestion = EntryRoute.defaults(
+        flow: flow, ledger: store.ledger, recent: store.posted, category: id,
+        source: route.choseFrom ? route.from : nil)
+      if !route.choseFrom { route.from = suggestion.from }
+      route.to = suggestion.to
+    }
+  }
+
+  private func save() async throws {
+    guard digits.cents > 0 else {
       shake += 1
       throw Failure("Enter an amount.")
     }
-    guard let chosen, chosen.flow == flow else { throw Failure("Choose a category.") }
-    let source = flow == 1 || from == 0 ? nil : from
-    let target = flow == 0 || to == 0 ? nil : to
-    guard flow == 1 || source != nil, !(flow == 1 || chosen.type == "Transfer") || target != nil,
-      source != target
-    else { throw Failure("Check the source and destination accounts.") }
-    var e = entry ?? Entry(id: 0, date: date.key, what: "", category_id: category, amount: amount)
+    if let validation { throw Failure(validation) }
+    var e = original ?? Entry(id: 0, date: date.key, what: "", category_id: route.category, amount: digits.cents)
     e.what = name.trimmed
     e.note = note.trimmed
     e.date = date.key
-    e.category_id = category
-    e.amount = refund ? -amount : amount
-    e.from_id = source
-    e.to_id = target
-    if let entry {
-      store.edit(entry, to: e, others: all ? same?.ids ?? [] : [],
-        remember: remember && flow != 2 && (entry.what != e.what || entry.category_id != e.category_id))
-    } else {
-      try store.enqueue(e)
+    e.category_id = route.category
+    e.amount = isRefund ? -digits.cents : digits.cents
+    e.from_id = flow == 1 ? nil : route.from
+    e.to_id = flow == 0 || route.to == 0 ? nil : route.to
+    saving = true
+    failure = nil
+    do {
+      if let queuedID {
+        var queue = store.waiting
+        guard !store.flushing, let index = queue.firstIndex(where: { $0.id == queuedID }),
+          queue[index].entry == original, queue[index].error != nil
+        else { throw Failure("This entry is sending or has changed. Check Waiting to Send.") }
+        queue[index].entry = e
+        queue[index].error = nil
+        try store.setQueue(queue)
+        Task { await store.flush() }
+      } else if let original {
+        let others = all && filingChanged ? same?.ids ?? [] : []
+        submitting = true
+        defer { submitting = false }
+        let confirmed = try await store.edit(original, to: e, others: others,
+          remember: remember && flow != 2 && filingChanged)
+        saved?(confirmed)
+      } else {
+        try store.enqueue(e)
+      }
+      focused = nil
+    } catch {
+      saving = false
+      if let problem = error as? Failure {
+        failure = problem.status == 409
+          ? "This entry changed. Your draft is still here. Reopen the transaction to review the latest version."
+          : problem.localizedDescription
+      } else {
+        failure = "Couldn’t confirm the save. Your draft is still here. Check your connection and retry."
+      }
+      throw error
     }
-    focused = false
   }
 }
 struct CategoryPicker: View {
@@ -217,19 +407,26 @@ struct AccountPicker: View {
   var title: String
   @Binding var id: Int
   var optional = false
+  var showTitle = false
+  var excluding: Int?
   var body: some View {
     Menu {
       if optional { Button("None") { id = 0 } }
-      ForEach(store.ledger.accounts.filter { $0.active || $0.id == id }) { a in
+      ForEach(store.ledger.accounts.filter { ($0.active || $0.id == id) && $0.id != excluding }) { a in
         Button(a.name, systemImage: a.id == id ? "checkmark" : "creditcard") { id = a.id }
       }
     } label: {
       HStack(spacing: 5) {
         Image(systemName: "creditcard")
-        Text(store.ledger.account(id)?.name ?? title).lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+          if showTitle { Text(title).font(.caption).foregroundStyle(Color.muted) }
+          Text(store.ledger.account(id)?.name ?? (optional ? "None" : showTitle ? "Choose" : title))
+            .lineLimit(showTitle ? 2 : 1)
+        }
         Image(systemName: "chevron.down").font(.caption2)
       }.font(.subheadline.weight(.medium))
-    }.accessibilityLabel(title + " account")
+    }.frame(minHeight: 36).accessibilityLabel(title + " account")
+      .accessibilityValue(store.ledger.account(id)?.name ?? (optional ? "None" : "Choose"))
   }
 }
 struct Shake: GeometryEffect {
@@ -245,6 +442,11 @@ struct Shake: GeometryEffect {
 struct DecimalPad {
   private(set) var text = ""
   var cents: Int { parseCents(text) ?? 0 }
+  var display: String {
+    let dollars = String(money(cents).dropLast(3))
+    if let dot = text.firstIndex(of: ".") { return dollars + String(text[dot...]) }
+    return text.isEmpty ? "$0.00" : dollars
+  }
   init(cents: Int = 0) {
     if cents > 0 {
       text = String(cents / 100)

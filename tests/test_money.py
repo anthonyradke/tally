@@ -83,7 +83,7 @@ def ledger(draw):
         to = None
         if t_rule == "required" or (t_rule == "optional" and draw(st.booleans())):
             to = draw(st.sampled_from(to_choices))
-        amount = draw(st.integers(-50_000, 500_000).filter(bool))
+        amount = draw(st.integers(-50_000 if cat.type == 'Spending' else 1, 500_000).filter(bool))
         day = draw(st.dates(min_value=START, max_value=date(2028, 3, 31)))
         t = Txn(i + 1, day, f"row {i}", cat.id, frm, to, amount)
         assert validate(t, cat.type, {a.id: a for a in ACCTS}) == []

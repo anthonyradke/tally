@@ -17,7 +17,7 @@ from collections import Counter
 from typing import Iterable, Optional
 
 from .bank_names import JARGON, WHY, alike, norm, tidy, towns, vocabulary, weak
-from .names import NAMED, dismissed, label, linked, move_name
+from .names import NAMED, digest, dismissed, label, linked, move_name, snapshots
 from .provenance import by_owner
 
 MAX_NAMES = 8  # a group with more names than this is several merchants joined by accident: left out
@@ -33,7 +33,11 @@ def cleanup(con, bcon, st) -> list[dict]:
     names, covered = _names(st, named, by_key, rows, places)
     out = names + _weak(st, named, rows, places, vocab, covered) + _split(st, named, by_key, rows)
     skip = dismissed(con)
-    return [s for s in _leave_yours(out, by_owner(con, bcon)) if s["id"] not in skip][:LIMIT]
+    suggestions = [s for s in _leave_yours(out, by_owner(con, bcon)) if s["id"] not in skip][:LIMIT]
+    states = snapshots(con, {i for s in suggestions for i in s["ids"]})
+    for s in suggestions:
+        s["plan_hash"] = digest(["cleanup", s, [states[i] for i in s["ids"]]])
+    return suggestions
 
 
 def _leave_yours(items: list[dict], yours: set[int]) -> list[dict]:

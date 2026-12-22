@@ -17,6 +17,8 @@ from .api_connector_updates import router as connector_updates
 from .api_bank import _on, inbox, hook as bank_hook, router as bank_router, sync_loop
 from .api_logos import cards as cards_router, router as logos_router
 from .api_names import cleanup, router as names_router
+from .api_planning import router as planning_router
+from .api_wallet import router as wallet_router
 from .api_rules import router as rules_router
 from .api_setup import router as setup_router
 from .api_deleted import purge, router as deleted_router
@@ -103,7 +105,7 @@ async def _login(request: Request, call_next):
 
 for r in (api_router, ops_router, admin_router, recurring_router, files_router, deleted_router, bank_router,
           setup_router, logos_router, bank_hook, cards_router, names_router, rules_router, assistant_router,
-          connector_router, connector_fix, connector_updates):
+          planning_router, wallet_router, connector_router, connector_fix, connector_updates):
     app.include_router(r)
 
 
@@ -146,11 +148,12 @@ def _csv(rows, name):
 @app.get("/export/log.csv")
 def export_log(con: Con):
     st = service.load(con)
-    rows = [["Date", "What it was", "Category", "From account", "To account", "Amount", "Month", "Type"]]
+    rows = [["Date", "What it was", "Category", "From account", "To account", "Amount", "Month", "Type", "Status"]]
     for t in sorted(st.txns, key=lambda t: (t.date, t.id)):
         c = st.cat[t.category_id]
         rows.append([t.date, t.what, c.name, st.acct[t.from_id].name if t.from_id else "",
-                     st.acct[t.to_id].name if t.to_id else "", t.amount / 100, month_of(t.date), c.type])
+                     st.acct[t.to_id].name if t.to_id else "", t.amount / 100, month_of(t.date), c.type,
+                     "Scheduled" if t.date > st.today else "Posted"])
     return _csv(rows, "log.csv")
 
 

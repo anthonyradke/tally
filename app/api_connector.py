@@ -14,7 +14,7 @@ counted, not undoable) and the error is logged. After an answer, the same pairin
 runs (api_bank._settle: on a ledger kept from the banks it may add other sure rows); Undo doesn't reverse that pass."""
 from __future__ import annotations
 import logging
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from . import api_bank, bank, bank_unclear, connector_log as log, connector_read as read, names, owes, plaid, service
@@ -133,14 +133,10 @@ def _loan(con, st, item, r, name: Optional[str], ref: Any, lent_ref: Any) -> dic
 
 
 def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, lent_ref: Any = None,
-            dry_run: bool = False, expect: Optional[str] = None, *, build: Optional[Callable] = None,
-            limit: bool = True) -> dict:
-    """`build(con, st, item, r)`: Ask's answers (assistant_checkin.py) bring the check-in body themselves, made under
-    this lock from the row as it is now; `limit=False` there, since the owner answers in the app."""
+            dry_run: bool = False, expect: Optional[str] = None) -> dict:
     with bank.settling, con:
         if not dry_run:
             con.execute("BEGIN IMMEDIATE")
-        if not dry_run and limit:  # a dry run writes nothing and isn't an answer: only the request limit counts it
             log.purge(con)
             if log.answers_last_hour(con) >= log.ANSWERS_PER_HOUR:
                 raise HTTPException(429, {"errors": ["That's the limit of 60 answers an hour. Try again later."]},
@@ -155,12 +151,7 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
         ids: list[int] = []
         r = api_bank._bank_row(b, bid)
         cat = None
-        if build is not None:
-            over = build(con, st, item, r)
-            ids = list((item.get("same") or {}).get("ids") or []) if same_all else []
-            if ids:
-                names.check(st, ids, over.get("what") or g.get("what"), over.get("category_id", g.get("category_id")))
-        elif lent_ref is not None:
+        if lent_ref is not None:
             if same_all:
                 bad("same_for_all doesn't go with lent_to.")
             over = _loan(con, st, item, r, name, ref, lent_ref)
@@ -181,7 +172,8 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
             if ids:
                 names.check(st, ids, name, cat.id)  # the checks apply makes, before anything is written
         plan_cat = over.get("category_id", cat.id if cat is not None else None)
-        plan = log.plan_hash(bid, {**over, "category_id": plan_cat},
+        plan = log.plan_hash(bid, {**over, "category_id": plan_cat, "row": dict(r), "account": item["account_id"],
+                                   "pair": g.get("pair_id"), "past": names.snapshots(con, ids)},
                              ids, item["amount"], log.last_touching(con, ids, bid))
         if dry_run:
             return _dry(st, bid, over, ids, plan, cat)
@@ -193,9 +185,9 @@ def _answer(b, con, bid: int, name: Optional[str], ref: Any, same_all: bool, len
             made = _full(con, [tid])[0]
             before = names.apply(con, ids, made["what"], made["category_id"], commit=False, identify=True)["before"] if ids else []
             rows = _linked(b, tid)
-            state = {"txn_id": tid, "row_id": bid, "entry": made, "bank_rows": rows, "before": before,
-                     "after": {"what": made["what"], "category_id": made["category_id"]}, "plan_hash": plan}
-            aid = log.record(con, "answer", state, "ask" if build is not None else "connector")
+            state = {"version": names.snapshots(con, [tid])[tid]["version"], "txn_id": tid, "row_id": bid,
+                     "entry": made, "bank_rows": rows, "before": before, "plan_hash": plan}
+            aid = log.record(con, "answer", state)
             con.commit()
         except BaseException:
             con.rollback()
@@ -283,20 +275,10 @@ def _validate_undo(b, con, a: dict) -> None:
         raise changed  # an answer whose bank side never saved
     tid = s["txn_id"]
     cur = _full(con, [tid])
-    if not cur or cur[0] != s["entry"]:
+    if (not cur or cur[0] != s["entry"] or _linked(b, tid) != s["bank_rows"]
+            or ("version" in s and names.snapshots(con, [tid])[tid]["version"] != s["version"])):
         raise changed
-    for bid in s["bank_rows"]:
-        r = b.execute("SELECT status, txn_id FROM txns WHERE id=?", (bid,)).fetchone()
-        if r is None or r["status"] != "linked" or r["txn_id"] != tid:
-            raise changed
-    before = s["before"]
-    if before:
-        marks = ",".join("?" * len(before))
-        now = {r["id"]: (r["what"], r["category_id"]) for r in con.execute(
-            f"SELECT id, what, category_id FROM transactions WHERE id IN ({marks})", [x["id"] for x in before])}
-        want = (s["after"]["what"], s["after"]["category_id"])
-        if any(now.get(x["id"]) != want for x in before):
-            raise changed
+    # names.revert checks every previous entry against its applied snapshot in this transaction.
 
 
 def _undo_answers(b, con, actions: list[dict]) -> list[dict]:
@@ -315,6 +297,7 @@ def _undo_answers(b, con, actions: list[dict]) -> list[dict]:
             log.undone(con, action["id"])
             for bid in state["bank_rows"]:
                 api_bank.unlink(b, bid)
+                b.execute("UPDATE txns SET how='review' WHERE id=?", (bid,))
             results.append({"action_id": action["id"], "entry_id": tid, "entry_removed": True,
                             "restored": restored, "back_in_checkin": state["bank_rows"]})
         con.commit()

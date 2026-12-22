@@ -1,7 +1,30 @@
 import SwiftUI
 
-/// One stable drawing surface for balance history, stacked columns and the
-/// two cumulative curves. Selection is a data index, independent of width.
+/// Drawing, taps and scrubbing use the same domain, including empty calendar slots.
+struct PlotAxis {
+  let count: Int
+  let columns: Bool
+  let width: CGFloat
+
+  var step: CGFloat { max(1, width - 14) / CGFloat(max(1, columns ? count : count - 1)) }
+  func x(_ i: Int) -> CGFloat { 7 + step * (CGFloat(i) + (columns ? 0.5 : 0)) }
+  func index(_ x: CGFloat) -> Int {
+    let position = (x - 7) / step
+    return min(count - 1, max(0, Int(columns ? floor(position) : position.rounded())))
+  }
+}
+
+extension Category {
+  func chartColor(_ scheme: ColorScheme) -> Color {
+    scheme == .light ? pigment.color.mix(with: .black, by: 0.28) : pigment.color
+  }
+}
+
+private struct Inspection: Equatable {
+  var horizontal: Bool?
+  var index: Int?
+}
+
 struct Plot: View {
   var values: [Int]
   var previous: [Int] = []
@@ -13,154 +36,203 @@ struct Plot: View {
   @Binding var selected: Int?
   var pick: ((Int) -> Void)?
   var page: ((Int) -> Void)?
-  @Environment(\.colorScheme) var scheme
+  var metric = "Balance"
+  var pointLabels: [String] = []
+  var firstIndex = 0
+  var reference: Int?
+  var priorLabel = "Previous period"
+  var interactive = true
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
   @AppStorage("accent") var accent = 0
+  @GestureState private var inspection = Inspection()
+
+  private var count: Int { max(values.count, labels.count, previous.count, 1) }
+  private var gutter: CGFloat { minimumZero && !columns ? 54 : 0 }
+  private var mean: Int? { reference ?? (average && !values.isEmpty ? values.mean : nil) }
+  private func valid(_ i: Int) -> Bool { i >= firstIndex && values.indices.contains(i) }
+
   var body: some View {
-    let count = max(values.count, labels.count, previous.count, 1)
-    let color = Color.accents[accent]
     GeometryReader { geo in
-      Canvas { ctx, size in
-        let w = size.width - 14
-        let h = size.height - 33
-        let list = values + previous
-        let hi = Double(list.max() ?? 0)
-        let lo = Double(min(minimumZero ? 0 : Int.max, list.min() ?? 0))
-        let span = max(1, hi - lo)
-        let top = hi + span * 0.06
-        let bottom = lo - (minimumZero ? 0 : span * 0.07)
-        let step = w / CGFloat(max(1, columns ? count : count - 1))
-        func x(_ i: Int) -> CGFloat { 7 + step * (CGFloat(i) + (columns ? 0.5 : 0)) }
-        func y(_ v: Int) -> CGFloat { 6 + h * (top - Double(v)) / max(1, top - bottom) }
-        func rule(_ a: CGPoint, _ b: CGPoint, _ c: Color, _ dash: [CGFloat] = []) {
-          var p = Path()
-          p.move(to: a)
-          p.addLine(to: b)
-          ctx.stroke(p, with: .color(c), style: StrokeStyle(lineWidth: 1, dash: dash))
-        }
-        for j in 0...3 {
-          let yy = 6 + h * Double(j) / 3
-          rule(.init(x: 7, y: yy), .init(x: w + 7, y: yy), .hairline, j == 3 ? [] : [3, 4])
-        }
-        for (i, label) in labels.enumerated() where !label.isEmpty {
-          let anchor: UnitPoint =
-            columns ? .center : i == 0 ? .leading : i == count - 1 ? .trailing : .center
-          let title = Text(label).font(.caption2.weight(.medium)).foregroundStyle(Color.muted)
-          if columns && label.count > 2 {
-            let width = max(1, step - 4)
-            let measured = ctx.resolve(title).measure(in: CGSize(width: 1000, height: 30))
-            let scale = max(0.78, min(1, width / max(1, measured.width)))
-            var axis = ctx
-            axis.translateBy(x: x(i), y: size.height - 12)
-            axis.scaleBy(x: scale, y: scale)
-            if measured.width * scale <= width + 0.01 {
-              axis.draw(title, at: .zero, anchor: .center)
-            } else {
-              axis.draw(title, in: CGRect(x: -width / scale / 2, y: -10 / scale,
-                                          width: width / scale, height: 22 / scale))
-            }
-          } else {
-            ctx.draw(title, at: .init(x: x(i), y: size.height - 9), anchor: anchor)
-          }
-        }
-        func dots(_ i: Int, _ v: Int, _ c: Color) {
-          let pt = CGPoint(x: x(i), y: y(v))
-          for (r, fill) in [(6.0, Color.surface), (4.1, c)] {
-            ctx.fill(
-              Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
-              with: .color(fill))
-          }
-        }
-        func curve(_ series: [Int], _ prior: Bool) {
-          guard !series.isEmpty else { return }
-          var p = Path()
-          for (i, v) in series.enumerated() {
-            let pt = CGPoint(x: x(i), y: y(v))
-            if i == 0 {
-              p.move(to: pt)
-            } else {
-              let mid = pt.x - step * 0.5
-              p.addCurve(
-                to: pt, control1: .init(x: mid, y: y(series[i - 1])),
-                control2: .init(x: mid, y: pt.y))
-            }
-          }
-          if !prior {
-            var area = p
-            area.addLine(to: .init(x: x(series.count - 1), y: h + 6))
-            area.addLine(to: .init(x: x(0), y: h + 6))
-            area.closeSubpath()
-            ctx.fill(
-              area,
-              with: .linearGradient(
-                Gradient(colors: [color.opacity(0.21), color.opacity(0)]), startPoint: .zero,
-                endPoint: .init(x: 0, y: h + 6)))
-          }
-          ctx.stroke(
-            p, with: .color(prior ? .secondary.opacity(0.75) : color),
-            style: StrokeStyle(
-              lineWidth: prior ? 1.7 : 3, lineCap: .round, lineJoin: .round,
-              dash: prior ? [4, 5] : []))
-        }
-        if columns {
-          let width = min(38, step * 0.66)
-          for (i, v) in values.enumerated() {
-            let rect = CGRect(
-              x: x(i) - width / 2, y: min(y(v), y(0)), width: width,
-              height: max(2, abs(y(0) - y(v))))
-            let shape = Path(roundedRect: rect, cornerRadius: min(width * 0.28, 6))
-            var layer = ctx
-            layer.clip(to: shape)
-            layer.opacity = selected == nil || selected == i ? 1 : 0.38
-            layer.fill(shape, with: .color(v == 0 ? .secondary.opacity(0.22) : color))
-            if stacks.indices.contains(i) {
-              var total = 0
-              for s in stacks[i] where s.value > 0 {
-                let a = y(total)
-                total += s.value
-                layer.fill(
-                  Path(CGRect(x: rect.minX, y: y(total), width: width, height: a - y(total))),
-                  with: .color(s.category.pigment.color))
-              }
-            }
-          }
-          if average {
-            let pos = y(values.mean)
-            rule(.init(x: 0, y: pos), .init(x: w + 14, y: pos), .primary.opacity(0.66), [5, 4])
-          }
-        } else {
-          curve(previous, true)
-          curve(values, false)
-          if let i = selected {
-            rule(.init(x: x(i), y: 0), .init(x: x(i), y: h + 6), .secondary)
-            if previous.indices.contains(i) { dots(i, previous[i], .secondary) }
-          }
-          let i = selected ?? (values.count - 1)
-          if values.indices.contains(i) { dots(i, values[i], color) }
-        }
-      }.contentShape(Rectangle())
-        .gesture(
-          DragGesture(minimumDistance: 0).onChanged { event in
-            let f = (event.location.x - 7) / max(1, geo.size.width - 14)
-            let i = columns ? Int(f * CGFloat(count)) : Int((f * CGFloat(count - 1)).rounded())
-            selected = min(max(i, 0), max(0, values.count - 1))
-          }.onEnded { event in
-            if let page, abs(event.translation.width) > 65, abs(event.velocity.width) > 240 {
-              page(event.translation.width < 0 ? 1 : -1)
-              selected = nil
-            } else if let selected {
-              pick?(selected)
-            }
-          })
-    }.sensoryFeedback(.selection, trigger: selected)
-      .accessibilityElement().accessibilityLabel("Chart")
-      .accessibilityValue(
-        money(
-          selected.flatMap { values.indices.contains($0) ? values[$0] : nil } ?? values.last ?? 0)
-      )
-      .accessibilityAdjustableAction { dir in
-        selected = max(
-          0, min(values.count - 1, (selected ?? values.count - 1) + (dir == .increment ? 1 : -1)))
+      let axis = PlotAxis(count: count, columns: columns, width: geo.size.width - gutter)
+      Canvas { context, size in
+        draw(&context, size, axis)
       }
+      .contentShape(Rectangle())
+      .onTapGesture { point in
+        let i = axis.index(point.x)
+        guard interactive, point.x <= axis.width, valid(i) else { return }
+        selected = i
+        pick?(i)
+      }
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 14).updating($inspection) { event, state, _ in
+          if state.horizontal == nil {
+            state.horizontal = abs(event.translation.width) > 1.25 * abs(event.translation.height)
+          }
+          if state.horizontal == true { state.index = axis.index(event.location.x) }
+        }
+      )
+      .onChange(of: inspection.index) { _, index in
+        guard interactive, let index, valid(index) else { return }
+        selected = index
+      }
+    }
+    .allowsHitTesting(interactive)
+    .sensoryFeedback(.selection, trigger: selected)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(metric)
+    .accessibilityValue(readout)
+    .accessibilityAdjustableAction { direction in
+      let next = (selected ?? values.count - 1) + (direction == .increment ? 1 : -1)
+      if interactive && valid(next) { selected = next }
+    }
+    .accessibilityHidden(!interactive || values.count <= firstIndex)
+  }
+
+  private var readout: String {
+    let i = selected ?? values.count - 1
+    guard valid(i) else { return "No data" }
+    let label = pointLabels.indices.contains(i) ? pointLabels[i] : labels.indices.contains(i) ? labels[i] : ""
+    var parts = [label, money(values[i]), "\(i - firstIndex + 1) of \(values.count - firstIndex)"]
+    if stacks.indices.contains(i) {
+      let refunds = stacks[i].reduce(0) { $0 - min(0, $1.value) }
+      if refunds > 0 {
+        parts.append(money(values[i] + refunds) + " purchases, " + money(refunds) + " refunds")
+      }
+    }
+    if previous.indices.contains(i) { parts.append(priorLabel + " " + money(previous[i])) }
+    if let mean { parts.append("Average " + money(mean)) }
+    return parts.joined(separator: ", ")
+  }
+
+  private func draw(_ ctx: inout GraphicsContext, _ size: CGSize, _ axis: PlotAxis) {
+    let color = TallyTheme.at(accent).tint
+    let height = max(1, size.height - 38)
+    let right = max(7, axis.width - 7)
+    var bounds = values + previous
+    if let mean { bounds.append(mean) }
+    for stack in stacks {
+      bounds.append(stack.reduce(0) { $0 + max(0, $1.value) })
+      bounds.append(stack.reduce(0) { $0 + min(0, $1.value) })
+    }
+    if minimumZero { bounds.append(0) }
+    let peak = bounds.max() ?? 0
+    let trough = bounds.min() ?? 0
+    let high = Double(peak)
+    let low = Double(trough)
+    let padding = minimumZero ? 0.0 : max(1, (high - low) * 0.07)
+    let top = high + padding + (high == low && minimumZero ? 1 : 0)
+    let bottom = low - padding
+    func y(_ value: Int) -> CGFloat { 10 + height * (top - Double(value)) / (top - bottom) }
+    func x(_ i: Int) -> CGFloat { axis.x(i) }
+    func rule(_ a: CGPoint, _ b: CGPoint, _ c: Color, _ dash: [CGFloat] = []) {
+      var p = Path()
+      p.move(to: a)
+      p.addLine(to: b)
+      ctx.stroke(p, with: .color(c), style: StrokeStyle(lineWidth: 1, dash: dash))
+    }
+    let grid = contrast == .increased ? Color.muted.opacity(0.55) : Color.hairline
+    for j in 0...2 {
+      let yy = 10 + height * CGFloat(j) / 2
+      rule(.init(x: 7, y: yy), .init(x: right, y: yy), grid, [3, 4])
+    }
+    if bottom <= 0, top >= 0 {
+      rule(.init(x: 7, y: y(0)), .init(x: right, y: y(0)), .muted)
+    }
+    if gutter > 0 {
+      for (index, value) in [0, peak, trough].enumerated() where index == 0 || abs(y(value) - y(0)) > 18 {
+        let dollars = abs(Double(value)) / 100
+        let label = dollars < 1 && dollars != 0 ? money(value)
+          : (value < 0 ? "−$" : "$") + dollars.formatted(.number.notation(.compactName).precision(.fractionLength(0)))
+        let title = Text(label).font(.system(size: 11).monospacedDigit()).foregroundStyle(Color.muted)
+        ctx.draw(title, at: .init(x: size.width, y: y(value)), anchor: .trailing)
+      }
+    }
+    var lastEdge: CGFloat = -1
+    for (i, label) in labels.enumerated() where !label.isEmpty {
+      let title = Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Color.muted)
+      let width = ctx.resolve(title).measure(in: CGSize(width: 1000, height: 24)).width
+      let center = max(width / 2, min(axis.width - width / 2, x(i)))
+      guard center - width / 2 >= lastEdge else { continue }
+      ctx.draw(title, at: .init(x: center, y: size.height - 10))
+      lastEdge = center + width / 2 + 4
+    }
+    func dot(_ i: Int, _ v: Int, _ c: Color) {
+      for (r, fill) in [(6.0, Color.surface), (4.0, c)] {
+        let frame = CGRect(x: x(i) - r, y: y(v) - r, width: 2 * r, height: 2 * r)
+        ctx.fill(Path(ellipseIn: frame), with: .color(fill))
+      }
+    }
+    func curve(_ series: [Int], prior: Bool) {
+      let start = prior ? 0 : firstIndex
+      guard series.indices.contains(start) else { return }
+      var p = Path()
+      p.move(to: CGPoint(x: x(start), y: y(series[start])))
+      for i in (start + 1)..<series.count {
+        let mid = x(i) - axis.step * 0.5
+        p.addCurve(to: CGPoint(x: x(i), y: y(series[i])),
+                   control1: .init(x: mid, y: y(series[i - 1])), control2: .init(x: mid, y: y(series[i])))
+      }
+      if !prior {
+        let base = minimumZero ? y(0) : height + 10
+        var area = p
+        area.addLine(to: .init(x: x(series.count - 1), y: base))
+        area.addLine(to: .init(x: x(start), y: base))
+        area.closeSubpath()
+        ctx.fill(area, with: .linearGradient(
+          Gradient(colors: [color.opacity(0.19), color.opacity(0.04)]),
+          startPoint: .zero, endPoint: .init(x: 0, y: height + 10)))
+      }
+      ctx.stroke(p, with: .color(prior ? .muted : color),
+                 style: StrokeStyle(lineWidth: prior ? 1.8 : 3, lineCap: .round, dash: prior ? [4, 5] : []))
+    }
+    if columns {
+      let width = min(40, axis.step * 0.66)
+      for (i, v) in values.enumerated() where valid(i) {
+        let stack = stacks.indices.contains(i) ? stacks[i] : []
+        let selectedHere = selected == i
+        let opacity = selected == nil || selectedHere ? 1.0 : 0.55
+        func bar(_ a: Int, _ b: Int, _ fill: Color) {
+          guard a != b else { return }
+          let rect = CGRect(x: x(i) - width / 2, y: min(y(a), y(b)), width: width, height: abs(y(a) - y(b)))
+          let radius = stack.count > 1 ? 0 : min(5, width / 4, rect.height / 2)
+          ctx.fill(Path(roundedRect: rect, cornerRadius: radius), with: .color(fill.opacity(opacity)))
+        }
+        if stack.isEmpty {
+          bar(0, v, color)
+        } else {
+          var positive = 0, negative = 0
+          for share in stack {
+            let a = share.value > 0 ? positive : negative
+            bar(a, a + share.value, share.category.chartColor(scheme))
+            if share.value > 0 { positive += share.value } else { negative += share.value }
+          }
+        }
+        if selectedHere || v == 0 {
+          let r: CGFloat = selectedHere ? 4 : 2
+          let marker = CGRect(x: x(i) - r, y: y(v) - r, width: 2 * r, height: 2 * r)
+          ctx.fill(Path(ellipseIn: marker), with: .color(selectedHere ? .primary : .muted))
+          if selectedHere { ctx.stroke(Path(ellipseIn: marker), with: .color(.surface), lineWidth: 1.5) }
+        }
+      }
+      if let mean {
+        rule(.init(x: 7, y: y(mean)), .init(x: right, y: y(mean)), .primary.opacity(0.8), [5, 4])
+      }
+    } else {
+      curve(previous, prior: true)
+      curve(values, prior: false)
+      if minimumZero, values.count < count, let last = values.indices.last, valid(last) {
+        rule(.init(x: x(last), y: 6), .init(x: x(last), y: height + 10), color.opacity(0.6), [2, 4])
+        if selected != nil { dot(last, values[last], color) }
+      }
+      if let i = selected, valid(i) {
+        rule(.init(x: x(i), y: 6), .init(x: x(i), y: height + 10), .muted)
+        if previous.indices.contains(i) { dot(i, previous[i], .muted) }
+      }
+      let i = selected ?? (values.count - 1)
+      if valid(i) { dot(i, values[i], color) }
+    }
   }
 }
 
@@ -168,48 +240,27 @@ struct StepperTitle: View {
   var title: String
   var back = true
   var next: Bool
+  var today: (() -> Void)?
   var move: (Int) -> Void
+  @Environment(\.dynamicTypeSize) private var typeSize
+
   var body: some View {
-    HStack {
-      Text(title).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
-      Spacer()
-      ForEach([-1, 1], id: \.self) { n in
-        Button(n < 0 ? "Previous" : "Next", systemImage: n < 0 ? "chevron.left" : "chevron.right") {
-          move(n)
+    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 0))
+    layout {
+      Text(title).font(.headline).frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityAddTraits(.isHeader)
+      HStack(spacing: 0) {
+        if let today {
+          Button("Today", action: today).font(.subheadline.bold()).frame(minWidth: 44, minHeight: 44)
         }
-        .labelStyle(.iconOnly).font(.subheadline.bold()).frame(width: 36, height: 36)
-        .disabled(n < 0 ? !back : !next)
+        ForEach([-1, 1], id: \.self) { n in
+          Button { move(n) } label: {
+            Image(systemName: n < 0 ? "chevron.left" : "chevron.right")
+              .font(.subheadline.bold()).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+          }.accessibilityLabel(n < 0 ? "Previous" : "Next")
+            .disabled(n < 0 ? !back : !next)
+        }
       }
     }
-  }
-}
-
-struct CurvedArcScrubber: View {
-  let count: Int
-  @Binding var selection: Int?
-  var body: some View {
-    GeometryReader { geo in
-      Canvas { ctx, size in
-        for i in 0..<count {
-          let u = Double(i) / Double(max(1, count - 1))
-          let x = 6 + u * (size.width - 12)
-          let y = 13 - 6 * sin(u * .pi)
-          let active = i == selection
-          let h = active ? 11.0 : i % 5 == 0 ? 7.0 : 4.0
-          var tick = Path()
-          tick.move(to: CGPoint(x: x, y: y))
-          tick.addLine(to: CGPoint(x: x + (u - 0.5) * h * 0.55, y: y + h))
-          ctx.stroke(
-            tick, with: .color(active ? .ocean : .muted.opacity(0.52)),
-            style: .init(lineWidth: active ? 3 : 1.5, lineCap: .round))
-        }
-      }.contentShape(Rectangle())
-        .gesture(
-          DragGesture(minimumDistance: 0).onChanged { drag in
-            guard count > 0 else { return }
-            let fraction = (drag.location.x - 6) / max(1, geo.size.width - 12)
-            selection = max(0, min(count - 1, Int((fraction * CGFloat(count - 1)).rounded())))
-          })
-    }.frame(height: 27).accessibilityHidden(true)
   }
 }

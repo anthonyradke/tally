@@ -130,7 +130,8 @@ def test_log_export_round_trips(client, world):
     client.put(f"/api/accounts/{world['card']}", json={"name": "Card", "kind": "card", "active": False})  # hidden
     rows = _rows(client, "/export/log.csv")
     head, body = rows[0], rows[1:]
-    assert head == ["Date", "What it was", "Category", "From account", "To account", "Amount", "Month", "Type"]
+    today = client.get("/api/bootstrap").json()["today"]
+    assert head == ["Date", "What it was", "Category", "From account", "To account", "Amount", "Month", "Type", "Status"]
     api_rows = client.get("/api/transactions?sort=date&dir=asc").json()["items"]
     names = {a["id"]: a["name"] for a in client.get("/api/admin").json()["accounts"]}
     cats = {c["id"]: c["name"] for c in client.get("/api/admin").json()["categories"]}
@@ -140,6 +141,7 @@ def test_log_export_round_trips(client, world):
         assert line[0] == t["date"] and line[1] == shown and line[2] == cats[t["category_id"]]
         assert line[3] == (names[t["from_id"]] if t["from_id"] else "") and line[4] == (names[t["to_id"]] if t["to_id"] else "")
         assert cents(line[5]) == t["amount"]  # dollars in the file, exact to the cent
+        assert line[8] == ("Scheduled" if t["date"] > today else "Posted")
         assert line[6] == t["date"][:8] + "01"
 
 

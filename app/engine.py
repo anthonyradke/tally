@@ -128,6 +128,8 @@ def validate(t: Txn, cat_type: str, accounts: dict[int, Account]) -> list[str]:
     errs = []
     if t.amount == 0:
         errs.append("Amount can't be zero.")
+    if t.amount < 0 and cat_type != "Spending":
+        errs.append("Only spending refunds can be negative. Use a positive amount and check From and To.")
     f_rule, t_rule = SHAPES[cat_type]
     hint = SHAPE_HINT[cat_type]
     if f_rule == "required" and not t.from_id:

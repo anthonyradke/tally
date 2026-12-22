@@ -7,8 +7,8 @@ from datetime import date
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
-from . import db
-from .api import Con
+from . import bank, db, names
+from .api import Body, Con
 from .engine import KINDS, SHAPE_HINT, TYPES, Txn, month_of, validate
 from .inputs import bad, body, day, flag, ids, money, month, number, opt_id, opt_text, text, whole
 
@@ -58,6 +58,8 @@ def _opt_int(v, what: str = "Account"):
 
 
 def _upsert(con, table: str, fields: dict, id: Optional[int]) -> int:
+    if id is None and table in ("accounts", "categories"):
+        fields = {"id": db.next_id(con, table), **fields}
     cols = list(fields)
     try:
         if id:
@@ -83,6 +85,8 @@ def _get(con, table: str, id: int) -> dict:
 def _delete(con, table: str, id: int, before=None):
     """`before` runs in the same transaction first (clearing what may go with the row), so a refused delete keeps it."""
     try:
+        if table in ("accounts", "categories"):
+            db.reserve_ids(con, table)
         if before:
             before()
         con.execute(f"DELETE FROM {table} WHERE id=?", (id,))
@@ -134,7 +138,7 @@ def admin(con: Con):
             "budgets": rows("SELECT * FROM budgets ORDER BY month"),
             "skips": [dict(r) for r in con.execute("SELECT * FROM recurring_skips WHERE date > ? ORDER BY date",
                                                    (date.today().isoformat(),))],
-            "settings": {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}}
+            "settings": db.public_settings(con)}
 
 
 # ---------- accounts ----------
@@ -170,18 +174,35 @@ async def create_account(request: Request, con: Con):
     return _get(con, "accounts", id)
 
 
+def _require_unmapped(id):
+    b = names.bank_db()
+    try:
+        if b is not None and b.execute("SELECT 1 FROM accounts WHERE tally_account_id=?", (id,)).fetchone():
+            raise HTTPException(409, {"errors": ["Disconnect this account from its bank before deleting it or changing its type."]})
+    finally:
+        if b is not None:
+            b.close()
+
+
 @router.put("/accounts/{id}")
-async def update_account(id: int, request: Request, con: Con):
+def update_account(id: int, b: Body, con: Con):
+    f = _account_fields(b)
+    with bank.settling, con:
+        con.execute("BEGIN IMMEDIATE")
+        return _update_account(id, f, con)
+
+
+def _update_account(id, f, con):
     old = _get(con, "accounts", id)
-    f = _account_fields(await body(request))
     _same_name(con, "accounts", f["name"], id)
+    if f["kind"] != old["kind"]:
+        _require_unmapped(id)
     if f["kind"] != old["kind"] and (n := _uses(con, id)):
         # Cash and cards count the same rows in opposite directions, and investments and loans don't count rows at
         # all, so every balance would silently change. Like a category's type, refuse while anything uses it.
         raise HTTPException(409, {"errors": [f"{old['name']} has {n}, so its type can't change. Make a new "
                                              f"account instead, and switch this one's Active off."]})
     _upsert(con, "accounts", f, id)
-    con.commit()
     return _get(con, "accounts", id)
 
 
@@ -205,12 +226,14 @@ async def card_glass(id: int, request: Request, con: Con):
 @router.delete("/accounts/{id}", status_code=204)
 def delete_account(id: int, con: Con):
     # Saved reconciliations are a log of checks, not entries: they go with the account (they used to block it forever).
-    # So does its card picture: ids are reused, and the next account made would have shown it. The receipts sweep
-    # removes the file once nothing points at it. There is no Undo for an account delete.
+    # The receipts sweep removes the card picture once nothing points at it.
     def before():
         con.execute("DELETE FROM reconciliations WHERE account_id=?", (id,))
-        con.execute("DELETE FROM settings WHERE key IN (?,?)", (f"card_art:{id}", f"card_glass:{id}"))
-    return _delete(con, "accounts", id, before)
+        con.execute("DELETE FROM settings WHERE key IN (?,?,?)",
+                    (f"card_art:{id}", f"card_glass:{id}", f"internal:wallet:{id}"))
+    with bank.settling:
+        _require_unmapped(id)
+        return _delete(con, "accounts", id, before)
 
 
 # ---------- categories ----------
@@ -248,9 +271,9 @@ def _misfits(con, id: int, new_type: str) -> list[str]:
     if old["type"] == new_type:
         return []
     accounts = {a.id: a for a in db.load_accounts(con, active_only=False)}
-    fits = lambda r: not validate(Txn(None, date.today(), "", id, r[0], r[1], 1), new_type, accounts)
-    rows = con.execute("SELECT from_account_id, to_account_id FROM transactions WHERE category_id=?", (id,)).fetchall()
-    plans = con.execute("SELECT from_account_id, to_account_id FROM recurring WHERE category_id=?", (id,)).fetchall()
+    fits = lambda r: not validate(Txn(None, date.today(), "", id, r[0], r[1], r[2]), new_type, accounts)
+    rows = con.execute("SELECT from_account_id, to_account_id, amount FROM transactions WHERE category_id=?", (id,)).fetchall()
+    plans = con.execute("SELECT from_account_id, to_account_id, amount FROM recurring WHERE category_id=?", (id,)).fetchall()
     n, m = sum(not fits(r) for r in rows), sum(not fits(r) for r in plans)
     if not n and not m:
         return []
@@ -261,8 +284,9 @@ def _misfits(con, id: int, new_type: str) -> list[str]:
 
 
 @router.put("/categories/{id}")
-async def update_category(id: int, request: Request, con: Con):
-    f = _category_fields(await body(request))
+def update_category(id: int, b: Body, con: Con):
+    f = _category_fields(b)
+    con.execute("BEGIN IMMEDIATE")
     _same_name(con, "categories", f["name"], id)
     if errs := _misfits(con, id, f["type"]):
         raise HTTPException(409, {"errors": errs})
@@ -411,4 +435,4 @@ async def put_settings(request: Request, con: Con):
             raise HTTPException(422, {"errors": [f"{k} must be text."]})
         db.set_setting(con, k, str(v))
     con.commit()
-    return {r["key"]: r["value"] for r in con.execute("SELECT * FROM settings")}
+    return db.public_settings(con)

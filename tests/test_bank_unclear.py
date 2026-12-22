@@ -147,7 +147,7 @@ def test_history_offers_the_past_ones_and_bank_shorthand_becomes_the_transfer(cl
     fake.push(added=[prow("y", "acc-chk", 100.0, "2026-09-20", "ACH PMT")])
     client.post("/api/bank/sync")
     g = _box(client)["ACH PMT"]["guess"]
-    assert g["what"] == "Ach Pmt" and g["unclear"]["reason"] == "The name is bank shorthand."
+    assert g["what"] == "Ach Pmt" and g["unclear"]["kind"] == "move" and g["pair_id"] is None
     assert g["suggest"] == "Credit Card Payment"
 
 

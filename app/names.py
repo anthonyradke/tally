@@ -3,14 +3,17 @@ and the suggestions dismissed from the Cleanup list (cleanup.py).
 
 A merchant is recognised by its bank rows' keys (bank_names.keys): two entries are from the same merchant when bank
 rows paired with them share a key. Entries typed by hand have no bank row, so the same name in the same category
-counts as well. Nothing here is stored except the suggestions you dismiss (`name_dismissed`, migrate.py)."""
+counts as well. Dismissals live in name_dismissed and bulk Undo receipts in connector_actions."""
 from __future__ import annotations
+import hashlib
+import json
 import os
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 from fastapi import HTTPException
 
-from . import bank, provenance, service
+from . import bank, connector_log, provenance, service
 from .bank_names import keys, weak
 from .engine import validate
 from .inputs import bad, opt_id, text, whole
@@ -94,7 +97,7 @@ def check(st, raw_ids, what, category_id) -> tuple[list, Optional[str], object]:
     proposals use it on a read-only connection)."""
     if not isinstance(raw_ids, list) or not raw_ids:
         bad("Pick some entries.")
-    want = {whole(i, "id") for i in raw_ids[:5000]}
+    want = {whole(i, "id") for i in raw_ids}
     name = text(what, "Name") if what is not None else None
     if what is not None and not name:
         bad("Type a name.")
@@ -106,6 +109,8 @@ def check(st, raw_ids, what, category_id) -> tuple[list, Optional[str], object]:
     rows = [t for t in st.txns if t.id in want]
     if not rows:
         raise HTTPException(404, {"errors": ["Those entries are gone. Pull to refresh."]})
+    if len(rows) != len(want):
+        raise _changed("Some entries are gone. Review the list again.")
     if c is not None:
         errs = sorted({e for t in rows for e in validate(replace(t, category_id=c.id), c.type, st.acct)})
         if errs:
@@ -114,63 +119,125 @@ def check(st, raw_ids, what, category_id) -> tuple[list, Optional[str], object]:
     return rows, name, c
 
 
+def _changed(msg: str = "An entry changed. Review the entries again.") -> HTTPException:
+    return HTTPException(409, {"errors": [msg]})
+
+
+def digest(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def snapshots(con, ids) -> dict:
+    """Full row fingerprints for previews and Undo, plus exact provenance (including absence)."""
+    result = {}
+    ids = list(ids)
+    for start in range(0, len(ids), 500):
+        part = ids[start:start + 500]
+        marks = ",".join("?" * len(part))
+        for r in con.execute("SELECT t.*, s.source, s.at FROM transactions t "
+                             f"LEFT JOIN entry_source s ON s.txn_id=t.id WHERE t.id IN ({marks})", part):
+            result[r["id"]] = {"version": digest(dict(r)), "source": [r["source"], r["at"]] if r["source"] else None}
+    return result
+
+
 def apply(con, raw_ids, what, category_id, commit: bool = True, identify: bool = False) -> dict:
-    """Give every entry in `raw_ids` the name `what` and/or the category `category_id`, in one transaction (checked
-    first by `check`). Returns `before` (each row's name and category as they were) for `revert`; `identify` adds
-    each old category's name and type, which a strict `revert` needs to tell it is still the same category (the
-    connector's answers and fixes). `commit=False` leaves the commit to the caller (the connector commits once)."""
+    """Capture each old value and its provenance and fingerprint the result in the same transaction."""
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
     st = service.load(con)
     rows, name, c = check(st, raw_ids, what, category_id)
-    before = [{"id": t.id, "what": t.what, "category_id": t.category_id} for t in rows]
-    if identify:
-        for x in before:
-            x.update(category_name=st.cat[x["category_id"]].name, category_type=st.cat[x["category_id"]].type)
+    ids = [t.id for t in rows]
+    old = snapshots(con, ids)
+    before = []
     for t in rows:
+        cat = st.cat[t.category_id]
+        before.append({"id": t.id, "what": t.what, "category_id": t.category_id, "category_name": cat.name,
+                       "category_type": cat.type, "source": old[t.id]["source"],
+                       "rename": name is not None, "move": c is not None})
         con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?",
                     (name if name is not None else t.what, c.id if c is not None else t.category_id, t.id))
-    provenance.mark(con, [t.id for t in rows], provenance.OWNER)
+    provenance.mark(con, ids, provenance.OWNER)
+    after = snapshots(con, ids)
+    for x in before:
+        x["applied"] = after[x["id"]]["version"]
     if commit:
         con.commit()
     return {"ok": True, "count": len(rows), "before": before}
 
 
-def _changed(msg: str = "It changed since (in the app or the bank). Undo it in the app.") -> HTTPException:
-    return HTTPException(409, {"errors": [msg]})
-
-
 def revert(con, raw, commit: bool = True, strict: bool = False) -> dict:
-    """Undo for `apply`: each row's name and category back as `before` had them. A row deleted since, or edited so
-    that its old category no longer fits, is left as it is. `commit=False` leaves the commit to the caller.
-
-    `strict` (the connector's Undo of an answer or a fix): all or nothing. Every row must still be there and its old
-    category must be the very same category (same id, name and type, so a deleted category whose id was handed to a
-    new one is refused) and still fit; otherwise 409 and nothing is written. Every row is then written, or the
-    whole transaction is rolled back with a 409; `count` is the number actually restored."""
+    """Undo server snapshots as a group, restoring only touched fields and their original ownership."""
     if not isinstance(raw, list) or not raw or not all(isinstance(x, dict) for x in raw):
         bad("rows must be a list.")
+    if not con.in_transaction:
+        con.execute("BEGIN IMMEDIATE")
     st = service.load(con)
     entries = {t.id: t for t in st.txns}
+    strict = strict or any("applied" in x for x in raw)
+    current = snapshots(con, [whole(x.get("id"), "id") for x in raw])
     todo = []
     for x in raw:
         t = entries.get(whole(x.get("id"), "id"))
         c = st.cat.get(whole(x.get("category_id"), "Category"))
-        if strict and ("category_name" not in x or "category_type" not in x):
-            raise _changed("That was saved before Tally checked categories on Undo. Undo it in the app.")
-        fits = t is not None and c is not None and not validate(replace(t, category_id=c.id), c.type, st.acct)
-        if fits and strict:
-            fits = x["category_name"] == c.name and x["category_type"] == c.type
-        if not fits:
+        if strict:
+            if "applied" not in x:
+                raise _changed("That was saved before Tally checked Undo. Review it in the app.")
+            if not t or current[t.id]["version"] != x["applied"] or not c or (
+                    c.name != x["category_name"] or c.type != x["category_type"]):
+                raise _changed()
+        if not t or not c or validate(replace(t, category_id=c.id), c.type, st.acct):
             if strict:
                 raise _changed()
             continue
-        todo.append((text(x.get("what"), "Name"), c.id, t.id))
-    n = sum(con.execute("UPDATE transactions SET what=?, category_id=? WHERE id=?", row).rowcount for row in todo)
-    if strict and n != len(raw):
-        con.rollback()
-        raise _changed()
+        todo.append(x)
+    for x in todo:
+        fields = {}
+        if x.get("rename", True):
+            fields["what"] = x["what"]
+        if x.get("move", True):
+            fields["category_id"] = x["category_id"]
+        sql = "UPDATE transactions SET " + ",".join(k + "=?" for k in fields) + " WHERE id=?"
+        if con.execute(sql, (*fields.values(), x["id"])).rowcount != 1:
+            con.rollback()
+            raise _changed()
+        if "source" in x:
+            if x["source"] is None:
+                con.execute("DELETE FROM entry_source WHERE txn_id=?", (x["id"],))
+            else:
+                con.execute("INSERT OR REPLACE INTO entry_source(txn_id,source,at) VALUES(?,?,?)",
+                            (x["id"], *x["source"]))
     if commit:
         con.commit()
-    return {"ok": True, "count": n}
+    return {"ok": True, "count": len(todo)}
+
+
+def _receipt_rows(before, aid):
+    return [{"id": x["id"], "what": x["what"], "category_id": x["category_id"], "action_id": aid} for x in before]
+
+
+def receipt(con, ids, what, category_id) -> dict:
+    """Keep the Undo authority on the server. Clients echo the before array as usual."""
+    result = apply(con, ids, what, category_id, commit=False)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=connector_log.KEEP_DAYS)
+    con.execute("DELETE FROM connector_actions WHERE source='names' AND created_at < ?",
+                (cutoff.isoformat(timespec="seconds"),))
+    aid = connector_log.record(con, "names", result, source="names")
+    return {**result, "before": _receipt_rows(result["before"], aid), "action_id": aid}
+
+
+def undo_receipt(con, rows):
+    if not isinstance(rows, list) or not rows or not all(isinstance(x, dict) for x in rows):
+        bad("rows must be a list.")
+    aid = rows[0].get("action_id")
+    action = connector_log.find(con, aid, source="names") if isinstance(aid, str) else None
+    if not action or action["undone_at"]:
+        raise _changed("This Undo is unavailable or already used.")
+    before = action["state"]["before"]
+    if rows != _receipt_rows(before, aid):
+        raise _changed()
+    result = revert(con, before, commit=False, strict=True)
+    connector_log.undone(con, aid)
+    return result
 
 
 # ---------- the Cleanup list ----------
