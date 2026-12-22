@@ -23,11 +23,19 @@ struct TallyTheme {
     .init("Blossom", .adaptive(0xaf2166, 0xff81bc), 0xfff3f8, 0x0f050a, 0x21121a, 0x2d1924),
     .init("Forest", .adaptive(0x19653e, 0x4bd38a), 0xf2f7f3, 0x030a06, 0x0f1a13, 0x17261c),
     .init("Midnight", .adaptive(0x795413, 0xe8c26a), 0xf7f5f0, 0x05060d, 0x11131f, 0x1a1d2c),
+    .init("Glacier", .adaptive(0x006681, 0x54ecff), 0xedfbff, 0x02121b, 0x07212e, 0x103343),
+    .init("Laser", .adaptive(0xb11160, 0xff65aa), 0xfff2f8, 0x0b0315, 0x200d2e, 0x34193e),
+    .init("Orchid", .adaptive(0x722ab8, 0xd397ff), 0xf8f3ff, 0x0f061b, 0x221335, 0x361d50),
+    .init("Lagoon", .adaptive(0x006957, 0x3efad2), 0xedfaf7, 0x021315, 0x082627, 0x103533),
+    .init("Ember", .adaptive(0xb52919, 0xff735b), 0xfff3ed, 0x150605, 0x2a1410, 0x412019),
+    .init("Volt", .adaptive(0x466500, 0xc8ff41), 0xf6faed, 0x090d03, 0x161e10, 0x253018),
+    .init("Indigo", .adaptive(0x383bb3, 0x909bff), 0xf5f6ff, 0x05061c, 0x141634, 0x222652),
+    .init("Ink", .adaptive(0x242626, 0xf1f2f5), 0xf6f6f6, 0x000000, 0x151515, 0x292929),
   ]
   static func at(_ index: Int) -> Self { all.indices.contains(index) ? all[index] : all[0] }
   static var current: Self { at(UserDefaults.standard.integer(forKey: "accent")) }
 }
-private struct ThemePicker: View {
+struct ThemePicker: View {
   @Binding var accent: Int
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -447,6 +455,7 @@ struct SettingsView: View {
       Text("Appearance").font(.title3.bold())
       ThemeLandscape(look: look, tint: TallyTheme.at(accent).tint)
       CelestialThemeToggle(look: $look)
+      StudioLink()
       ThemePicker(accent: $accent)
       Divider()
       Icons()

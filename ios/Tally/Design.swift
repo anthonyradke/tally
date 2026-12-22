@@ -76,15 +76,10 @@ extension Category {
 }
 extension View {
   func surface(_ inset: CGFloat = 18, radius: CGFloat = 26) -> some View {
-    padding(inset).background(
-      Color.surface, in: RoundedRectangle(cornerRadius: radius, style: .continuous)
-    )
-    .overlay(
-      RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(
-        Color.hairline, lineWidth: 0.7))
+    modifier(StudioPanel(inset: inset, radius: radius))
   }
   func screen() -> some View {
-    scrollContentBackground(.hidden).background(Color.canvas.ignoresSafeArea())
+    scrollContentBackground(.hidden).background { StudioSky() }
   }
   func page(_ title: String) -> some View { modifier(PageChrome(title: title)) }
   func feedback() -> some View { modifier(Banner()) }
@@ -156,6 +151,8 @@ struct Banner: ViewModifier {
   }
 }
 struct Amount: View {
+  @AppStorage("numberFace") private var face = CardLook.Ink.round
+  @AppStorage("fineCents") private var small = true
   var value: Int
   @Environment(\.dynamicTypeSize) private var textSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -165,13 +162,13 @@ struct Amount: View {
     let size = self.size * (textSize.isAccessibilitySize ? 1.25 : textSize >= .xxLarge ? 1.1 : 1)
     let s = money(value, plus: plus)
     var string = AttributedString(s)
-    if size >= 30, let range = string.range(of: String(s.suffix(3)), options: .backwards) {
-      string[range].font = .system(size: size * 0.66, weight: .semibold, design: .rounded)
+    if small, size >= 30, let range = string.range(of: String(s.suffix(3)), options: .backwards) {
+      string[range].font = .system(size: size * 0.66, weight: .semibold, design: face.design)
         .monospacedDigit()
       string[range].foregroundColor = .muted
     }
     return Text(string).font(
-      .system(size: size, weight: size >= 30 ? .bold : .semibold, design: .rounded)
+      .system(size: size, weight: size >= 30 ? .bold : .semibold, design: face.design)
     )
     .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
     .contentTransition(.numericText(value: Double(value))).animation(
@@ -223,10 +220,11 @@ struct Segments: View {
   }
 }
 struct Press: ButtonStyle {
+  @AppStorage("pressDepth") private var depth = 0.03
   var scale: CGFloat = 0.97
   @Environment(\.accessibilityReduceMotion) var reduce
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.scaleEffect(configuration.isPressed && !reduce ? scale : 1).animation(
+    configuration.label.scaleEffect(configuration.isPressed && !reduce ? (scale == 0.97 ? 1 - depth : scale) : 1).animation(
       .snappy(duration: 0.2), value: configuration.isPressed)
   }
 }
@@ -302,13 +300,14 @@ struct RemoteImage<Fallback: View>: View {
   }
 }
 struct Logo: View {
+  @AppStorage("merchantStyle") private var logos = 0
   @Environment(Store.self) var store
   var name: String
   var category: Category?
   var account: Int?
   var size: CGFloat = 40
   @ViewBuilder private var placeholder: some View {
-    if category == nil, account == nil, let initial = name.first {
+    if category == nil || logos == 2, account == nil, let initial = name.first {
       let hue = name.lowercased().utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
       let paint = Pigment(hue: Double(hue))
       Text(String(initial).uppercased()).font(.system(size: size * 0.49, weight: .bold, design: .rounded))
@@ -320,7 +319,7 @@ struct Logo: View {
   }
   var body: some View {
     Group {
-      if store.hiddenLogos.contains(name) {
+      if store.hiddenLogos.contains(name) || (account == nil && logos != 0) {
         placeholder
       } else {
         let useSlug =

@@ -34,6 +34,7 @@ struct Notice: Identifiable {
 }
 @MainActor @Observable final class Store {
   let client: Client
+  let cards: CardBook
   let disk: Disk
   var cache: Cache
   var ledger: Ledger { cache.ledger }
@@ -61,7 +62,7 @@ struct Notice: Identifiable {
   var recent: [BankRow] = []
   var reviewCount: Int { inbox.count + (banks.ask?.count ?? 0) }
   var panel: Panel?
-  var tab = 0
+  var tab = min(3, max(0, UserDefaults.standard.integer(forKey: "startTab")))
   var toast: Notice?
   var offline = false
   var loaded = false
@@ -96,6 +97,7 @@ struct Notice: Identifiable {
   private(set) var queueReadable = true
   init(_ server: Server) {
     client = Client(server: server)
+    cards = CardBook(space: server.space)
     let d = Disk(server)
     disk = d
     let cached = try? d.read("cache.json", as: Cache.self)

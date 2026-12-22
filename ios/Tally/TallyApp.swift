@@ -18,6 +18,7 @@ struct Root: View {
   @Environment(Store.self) var store
   @Environment(\.scenePhase) var phase
   @Environment(\.accessibilityReduceMotion) var reduced
+  @AppStorage("minimizeBar") private var minimize = true
   @State private var hasOpened = false
   @State private var curtain = SceneCurtain()
   @State private var pendingLink: URL?
@@ -77,7 +78,7 @@ struct Root: View {
           Tab("Accounts", systemImage: "wallet.bifold.fill", value: 3) {
             NavigationStack { Wallet() }
           }
-        }.tabBarMinimizeBehavior(.onScrollDown)
+        }.tabBarMinimizeBehavior(minimize ? .onScrollDown : .never)
           .safeAreaInset(edge: .top, spacing: 0) {
             if store.offline || !store.waiting.isEmpty {
               Button {

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WalletLight: View {
+  @AppStorage("studioMotion") private var motionEnabled = true
   let finish: WalletFinish
   @Environment(Store.self) private var store
   @State private var motion = WalletTilt()
@@ -24,7 +25,7 @@ struct WalletLight: View {
       let intersection = bounds.intersection(viewport)
       return intersection.height > bounds.height / 2 && intersection.width > bounds.width / 2
     } action: { visible = $0 }
-    .onChange(of: visible && phase == .active && !reduce && store.panel == nil && store.tab == 3,
+    .onChange(of: visible && phase == .active && motionEnabled && !reduce && store.panel == nil && store.tab == 3,
               initial: true) { _, enabled in
       motion.enable(enabled)
     }
@@ -125,6 +126,7 @@ struct FoilFinish: View {
 }
 
 struct GoldFinish: View {
+  @AppStorage("studioMotion") private var motionEnabled = true
   let focused: Bool
   @Environment(\.accessibilityReduceMotion) private var reduce
   @State private var swept = false
@@ -139,7 +141,7 @@ struct GoldFinish: View {
       EllipticalGradient(
         colors: [.clear, .white.opacity(0.3), .clear, .black.opacity(0.29)],
         center: UnitPoint(x: 0.24, y: 0.98), endRadiusFraction: 0.83)
-      if focused && !reduce {
+      if focused && !reduce && motionEnabled {
         GeometryReader { geo in
           LinearGradient(
             colors: [.clear, .white.opacity(0.46), .clear],

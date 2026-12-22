@@ -5,6 +5,7 @@ import SwiftUI
   private var monitor: Task<Void, Never>?
 
   func begin(client: Client, key: String, connections: Int) {
+    guard Bundle.main.object(forInfoDictionaryKey: "NSSupportsLiveActivities") as? Bool == true else { return }
     monitor = Task.detached {
       do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
       guard !Task.isCancelled, ActivityAuthorizationInfo().areActivitiesEnabled,

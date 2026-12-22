@@ -59,7 +59,8 @@ struct Wallet: View {
   @Environment(Store.self) var store
   @Namespace private var zoom
   @State private var detail: Account?
-  @State private var expanded = false
+  @AppStorage("stackGap") private var gap = 78.0
+  @AppStorage("walletExpanded") private var expanded = false
   @State private var index: Int?
   @State private var ordering = false
   @State private var wallet = WalletState()
@@ -163,7 +164,7 @@ struct Wallet: View {
 
   private var stack: some View {
     let open = expanded || type.isAccessibilitySize
-    let step: CGFloat = open ? 208 : type > .large ? 92 : 78
+    let step: CGFloat = open ? 208 : max(gap, type > .large ? 92 : 78)
     return ZStack(alignment: .top) {
       ForEach(Array(deck.enumerated()), id: \.element.id) { i, a in
         Button { self.open(a) } label: {
@@ -439,65 +440,86 @@ struct Card: View {
   var inDeck = false
   var focused = false
   var canFlip = false
+  var preview: CardLook?
   var body: some View {
     let face = store.cache.faces[String(account.id)]
     let value = store.ledger.current?.balances[String(account.id)]
     let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
     let savings = face?.subtype == "savings" || account.savings
+    let custom = preview ?? store.cards.looks[account.id]
+    let mark = custom?.glyph ?? ""
+    let icon = mark.isEmpty ? (savings ? "banknote.fill" : account.glyph) : mark
     let finish: WalletFinish = face?.art == nil ? WalletFinish(face) : .brushed
     let base = finish.tint(for: account, face: face)
     ZStack {
-      switch finish {
-      case .foil, .glass:
-        if focused {
-          WalletLight(finish: finish)
-        } else if finish == .foil {
-          FoilFinish(tilt: .zero)
-        } else {
-          GlassFinish(tilt: .zero)
+      if let custom {
+        LivePrint(look: custom, focused: focused, preview: preview != nil)
+        if custom.watermark {
+          Image(systemName: icon).font(.system(size: 129, weight: .black))
+            .foregroundStyle(.white.opacity(0.26)).rotationEffect(.degrees(-16))
+            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 35).accessibilityHidden(true)
         }
-      case .gold:
-        GoldFinish(focused: focused)
-      case .brushed:
-        LinearGradient(
-          colors: [base, base.mix(with: .black, by: 0.48), base],
-          startPoint: .topLeading, endPoint: .bottomTrailing
-        )
-        .brushed(0.86)
-      }
-      if let art = face?.art {
-        GeometryReader { g in
-          RemoteImage(path: "receipts/" + art) { Color.clear }
-            .frame(width: g.size.width, height: g.size.height)
+        LinearGradient(colors: [.black.opacity(0.68), .black.opacity(0.04), .black.opacity(0.60)],
+                       startPoint: .top, endPoint: .bottom)
+      } else {
+        switch finish {
+        case .foil, .glass:
+          if focused {
+            WalletLight(finish: finish)
+          } else if finish == .foil {
+            FoilFinish(tilt: .zero)
+          } else {
+            GlassFinish(tilt: .zero)
+          }
+        case .gold:
+          GoldFinish(focused: focused)
+        case .brushed:
+          LinearGradient(
+            colors: [base, base.mix(with: .black, by: 0.48), base],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+          )
+          .brushed(0.86)
         }
-        LinearGradient(
-          colors: [.black.opacity(0.82), .clear, .black.opacity(0.58)], startPoint: .top,
-          endPoint: .bottom)
+        if let art = face?.art {
+          GeometryReader { g in
+            RemoteImage(path: "receipts/" + art) { Color.clear }
+              .frame(width: g.size.width, height: g.size.height)
+          }
+          LinearGradient(
+            colors: [.black.opacity(0.82), .clear, .black.opacity(0.58)], startPoint: .top,
+            endPoint: .bottom)
+        }
       }
       VStack(alignment: .leading, spacing: 6) {
         HStack(spacing: 11) {
-          Image(systemName: savings ? "banknote.fill" : account.glyph)
+          Image(systemName: icon)
             .font(.title3).frame(width: 39, height: 39)
             .background(.white.opacity(0.13), in: Circle())
             .overlay(Circle().strokeBorder(.white.opacity(0.23)))
           VStack(alignment: .leading, spacing: 3) {
             Text(account.name).font(.headline).lineLimit(1).minimumScaleFactor(0.67)
-            Text(face?.institution ?? account.bank ?? account.kind.capitalized)
-              .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.83)).lineLimit(1)
+            if custom?.institution != false {
+              Text(face?.institution ?? account.bank ?? account.kind.capitalized)
+                .font(.caption.weight(.medium)).foregroundStyle(.white.opacity(0.83)).lineLimit(1)
+            }
           }
           Spacer(minLength: 0)
-          Text(value.map { account.debt && $0 > 0 ? "\(money($0)) owed" : account.display($0) } ?? "—").font(
-            .system(.subheadline, design: .rounded, weight: .semibold)
-          )
-          .monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
-          .padding(.vertical, 8).padding(.horizontal, 11)
-          .background(.black.opacity(0.22), in: Capsule()).overlay(
-            Capsule().strokeBorder(.white.opacity(0.15)))
+          if custom?.balance != false {
+            Text(value.map { account.debt && $0 > 0 ? "\(money($0)) owed" : account.display($0) } ?? "—").font(
+              .system(.subheadline, design: custom?.ink.design ?? .rounded, weight: .semibold)
+            )
+            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.72)
+            .padding(.vertical, 8).padding(.horizontal, 11)
+            .background(.black.opacity(0.22), in: Capsule()).overlay(
+              Capsule().strokeBorder(.white.opacity(0.15)))
+          }
         }
         Spacer()
         HStack {
-          Text(face?.mask.map { "••••  " + $0 } ?? (face?.subtype ?? account.kind).capitalized)
-            .font(.subheadline.monospacedDigit().weight(.medium))
+          if custom?.mask != false {
+            Text(face?.mask.map { "••••  " + $0 } ?? (face?.subtype ?? account.kind).capitalized)
+              .font(.subheadline.monospacedDigit().weight(.medium))
+          }
           Spacer()
           if inDeck { Image(systemName: "chevron.right").font(.caption.bold()) }
           if canFlip {
@@ -505,7 +527,7 @@ struct Card: View {
               .font(.caption.bold()).padding(8).background(.black.opacity(0.4), in: Capsule())
           }
         }.opacity(0.87)
-      }.padding(18).foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 1, y: 1)
+      }.fontDesign(custom?.ink.design).padding(18).foregroundStyle(.white).shadow(color: .black.opacity(0.4), radius: 1, y: 1)
     }.dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(height: compact ? 150 : 192).clipShape(shape)
       .overlay(
         shape.strokeBorder(
@@ -514,6 +536,12 @@ struct Card: View {
             startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
       )
       .overlay(shape.inset(by: 2).strokeBorder(.black.opacity(0.19), lineWidth: 0.6))
+      .overlay {
+        if let custom, custom.rim {
+          shape.strokeBorder(AngularGradient(colors: [custom.first, .white, custom.last, .mint, .pink, custom.first],
+                                             center: .center), lineWidth: 1.7)
+        }
+      }
       .shadow(color: .black.opacity(0.34), radius: 9, y: -2)
   }
 }
@@ -859,6 +887,7 @@ private struct WalletHero: View {
       .accessibilityHint(reversed ? "Show the card front" : "Show the manual statement")
       .accessibilityIdentifier("wallet-flip-\(account.id)")
       .onChange(of: focused) { _, active in if !active { reversed = false } }
+      .onChange(of: store.cards.looks[account.id]) { _, _ in reversed = false }
       .onChange(of: store.cache.faces[String(account.id)]?.finish) { _, _ in reversed = false }
       .sensoryFeedback(.selection, trigger: reversed)
     } else {
@@ -870,8 +899,12 @@ private struct WalletHero: View {
     let overdue = terms.due.map { $0 < store.ledger.today } ?? false
     let shape = RoundedRectangle(cornerRadius: 24)
     return ZStack {
-      LinearGradient(colors: [Color(rgb: 0x1F465F), Color(rgb: 0x352656)],
-                     startPoint: .topLeading, endPoint: .bottomTrailing)
+      if let look = store.cards.looks[account.id] {
+        CardPrint(look: look, phase: 1.5)
+      } else {
+        LinearGradient(colors: [Color(rgb: 0x1F465F), Color(rgb: 0x352656)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+      }
       WalletEngraving().opacity(0.75)
       VStack(alignment: .leading, spacing: 8) {
         HStack {
@@ -978,7 +1011,7 @@ private struct WalletPages: View {
         HStack(spacing: 7) {
           ForEach(cards) { account in
             let face = store.cache.faces[String(account.id)]
-            let tone = WalletFinish(face).tint(for: account, face: face)
+            let tone = store.cards.looks[account.id]?.first ?? WalletFinish(face).tint(for: account, face: face)
             let active = selected == account.id
             let source = reduced || unfolded ? nil : origins[account.id]
             Button {
@@ -1038,6 +1071,7 @@ private struct AccountDetail: View {
   @State private var retry = 0
   @State private var partial = false
   @State private var editing = false
+  @State private var studio: Account?
   private var key: String { String(account.id) }
 
   var body: some View {
@@ -1094,14 +1128,13 @@ private struct AccountDetail: View {
     }.coordinateSpace(name: "walletViewport")
       .listStyle(.plain).screen().navigationTitle(account.name).navigationBarTitleDisplayMode(.inline)
       .toolbar {
-        if let face = store.cache.faces[key], face.art == nil, face.glass != nil {
-          ToolbarItem(placement: .topBarTrailing) {
-            Menu("Card finish", systemImage: "paintpalette") {
-              finishPicker(face, id: key).pickerStyle(.inline)
-            }
-            .accessibilityValue(WalletFinish(face).rawValue)
-          }
+        ToolbarItem(placement: .topBarTrailing) {
+          Button("Card Studio", systemImage: "paintpalette.fill") { studio = account }
+            .accessibilityIdentifier("cardStudio")
         }
+      }
+      .sheet(item: $studio) { card in
+        CardStudio(account: card, initial: store.cards.looks[card.id]).privacyCover()
       }
       .task(id: store.revision) { await wallet.load(store.client) }
       .task(id: [account.id, store.revision, retry]) {
@@ -1206,15 +1239,20 @@ private struct AccountDetail: View {
     let face = store.cache.faces[key]
     let id = key
     return Group {
-      if let face, face.art == nil, face.glass != nil { finishPicker(face, id: id) }
-      PhotosPicker(selection: $item, matching: .images) {
-        Label("Card Picture", systemImage: "photo")
-      }
-      if face?.art != nil {
-        Button("Remove Picture", role: .destructive) {
-          store.attempt {
-            try await store.client.write("accounts/\(id)/art", "DELETE")
-            await store.refresh()
+      Button("Card Studio", systemImage: "paintpalette.fill") { studio = account }
+      if store.cards.looks[account.id] != nil {
+        Button("Use original picture or finish") { store.cards.set(nil, for: account.id) }
+      } else {
+        if let face, face.art == nil, face.glass != nil { finishPicker(face, id: id) }
+        PhotosPicker(selection: $item, matching: .images) {
+          Label("Card Picture", systemImage: "photo")
+        }
+        if face?.art != nil {
+          Button("Remove Picture", role: .destructive) {
+            store.attempt {
+              try await store.client.write("accounts/\(id)/art", "DELETE")
+              await store.refresh()
+            }
           }
         }
       }

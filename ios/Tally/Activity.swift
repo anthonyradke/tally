@@ -103,6 +103,7 @@ private struct MerchantDetail: View {
 }
 
 struct EntryRow: View {
+  @AppStorage("activitySpacing") private var spacing = 11.0
   @Environment(Store.self) var store
   var entry: Entry
   var account: Account?
@@ -135,7 +136,7 @@ struct EntryRow: View {
       }
       Spacer(minLength: 4)
       LedgerAmount(amount: entry.amount, flow: category?.flow, accountValue: account.map { entry.signed(for: $0) })
-    }.padding(.vertical, 11).contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }.padding(.vertical, spacing).contentShape(Rectangle()).accessibilityElement(children: .combine)
   }
 }
 struct EntryLink: View {
@@ -938,9 +939,11 @@ struct Detail: View {
             }
           }
           Logo(name: e.what, category: category, size: 72)
+            .background { MerchantHalo(color: category?.pigment.color ?? .ocean) }
             .opacity(visit?.moving == true ? 0 : 1)
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { visit?.header = $0 }
             .onChange(of: e, initial: true) { _, latest in visit?.entry = latest }
+            .padding(.vertical, 12)
           Text(e.what.isEmpty ? category?.name ?? "Transaction" : e.what).font(.title2.bold())
           LedgerAmount(amount: e.amount, flow: category?.flow, size: 46)
           facts(e, category)
@@ -997,15 +1000,24 @@ struct Detail: View {
     let refund = category?.flow == 0 && e.amount < 0
     return VStack(spacing: 14) {
       LabeledContent("Date", value: e.date.day.label("MMM d, yyyy"))
-      if let category { LabeledContent("Category", value: category.name) }
+      if let category {
+        LabeledContent("Category") {
+          HStack(spacing: 7) {
+            Badge(category: category, size: 25)
+            Text(category.name)
+          }
+        }
+      }
       if let a = store.ledger.account(e.from_id) {
         LabeledContent(refund ? "Refund to" : "From", value: a.name)
       }
       if let a = store.ledger.account(e.to_id) { LabeledContent("To", value: a.name) }
       if !e.note.isEmpty { LabeledContent("Note", value: e.note) }
       if !e.tags.isEmpty { Text(e.tags.map { "#" + $0 }.joined(separator: " ")) }
+      Divider()
       Button(e.receipt == nil ? "Add Receipt" : "Show Receipt", systemImage: "doc") { receipt = e }
-    }.surface()
+        .frame(minHeight: 44)
+    }.modifier(EntryPaper(tint: category?.pigment.color ?? .ocean))
   }
 
   private func update(_ e: Entry) {

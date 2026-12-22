@@ -162,6 +162,9 @@ private enum PlanTab: String, Identifiable {
 }
 
 struct PlanningPreview: View {
+  @AppStorage("billCount") private var count = 3
+  @AppStorage("billDates") private var dates = true
+  @State private var day: String?
   @Environment(Store.self) private var store
   @Environment(\.scenePhase) private var phase
   @State private var model = PlanModel()
@@ -184,7 +187,16 @@ struct PlanningPreview: View {
         if plan.upcoming.isEmpty {
           Text("No bills due in the next year.").font(.subheadline).foregroundStyle(Color.muted)
         }
-        ForEach(plan.upcoming.prefix(3)) { bill in
+        let upcoming = plan.upcoming
+        let filter = dates && upcoming.contains(where: { $0.date == day }) ? day : nil
+        if dates && !upcoming.isEmpty {
+          UpcomingDates(items: upcoming, selection: $day)
+        }
+        if let filter {
+          Button("All upcoming bills", systemImage: "arrow.uturn.backward") { day = nil }
+            .font(.footnote.bold()).accessibilityValue(filter)
+        }
+        ForEach(filter == nil ? Array(upcoming.prefix(count)) : upcoming.filter { $0.date == filter }) { bill in
           Button { detail = bill } label: { PlanRow(bill: bill, today: plan.today) }.buttonStyle(Press())
         }
         Divider()
@@ -1187,8 +1199,7 @@ private struct BudgetPlan: View {
                 } else { Text("Set limit").foregroundStyle(Color.ocean) }
               }
               if let amount = limit.amount {
-                ProgressView(value: min(1, max(0, Double(limit.spent) / Double(max(1, amount)))))
-                  .tint(limit.spent > amount ? Color.red : Color.ocean)
+                BudgetMeter(limit: limit, amount: amount)
               }
               Text(caption(limit)).font(.footnote).foregroundStyle(Color.muted)
             }.padding(.vertical, 4).contentShape(Rectangle())

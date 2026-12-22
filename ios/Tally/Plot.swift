@@ -26,6 +26,11 @@ private struct Inspection: Equatable {
 }
 
 struct Plot: View {
+  @AppStorage("chartLine") private var lineStyle = 0
+  @AppStorage("chartWeight") private var weight = 3.0
+  @AppStorage("chartFill") private var shading = 0.23
+  @AppStorage("chartPoints") private var dots = false
+  @AppStorage("chartHaptics") private var haptics = true
   var values: [Int]
   var previous: [Int] = []
   var labels: [String]
@@ -79,7 +84,7 @@ struct Plot: View {
       }
     }
     .allowsHitTesting(interactive)
-    .sensoryFeedback(.selection, trigger: selected)
+    .sensoryFeedback(.selection, trigger: selected) { _, _ in haptics }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(metric)
     .accessibilityValue(readout)
@@ -170,6 +175,11 @@ struct Plot: View {
       var p = Path()
       p.move(to: CGPoint(x: x(start), y: y(series[start])))
       for i in (start + 1)..<series.count {
+        if lineStyle != 0 {
+          if lineStyle == 2 { p.addLine(to: .init(x: x(i), y: y(series[i - 1]))) }
+          p.addLine(to: .init(x: x(i), y: y(series[i])))
+          continue
+        }
         let mid = x(i) - axis.step * 0.5
         p.addCurve(to: CGPoint(x: x(i), y: y(series[i])),
                    control1: .init(x: mid, y: y(series[i - 1])), control2: .init(x: mid, y: y(series[i])))
@@ -181,11 +191,16 @@ struct Plot: View {
         area.addLine(to: .init(x: x(start), y: base))
         area.closeSubpath()
         ctx.fill(area, with: .linearGradient(
-          Gradient(colors: [color.opacity(0.19), color.opacity(0.04)]),
+          Gradient(colors: [color.opacity(shading), color.opacity(shading * 0.12)]),
           startPoint: .zero, endPoint: .init(x: 0, y: height + 10)))
       }
+      if !prior && dots {
+        for i in start..<series.count {
+          ctx.fill(Path(ellipseIn: CGRect(x: x(i)-3, y: y(series[i])-3, width: 6, height: 6)), with: .color(color))
+        }
+      }
       ctx.stroke(p, with: .color(prior ? .muted : color),
-                 style: StrokeStyle(lineWidth: prior ? 1.8 : 3, lineCap: .round, dash: prior ? [4, 5] : []))
+                 style: StrokeStyle(lineWidth: prior ? 1.8 : weight, lineCap: .round, lineJoin: .round, dash: prior ? [4, 5] : []))
     }
     if columns {
       let width = min(40, axis.step * 0.66)

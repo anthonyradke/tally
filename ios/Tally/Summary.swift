@@ -141,7 +141,9 @@ struct SpendingSeries {
 
 struct Summary: View {
   @Environment(Store.self) var store
-  @State private var period = Period.month.rawValue
+  @AppStorage("latestCount") private var latestCount = 6
+  @AppStorage("startPeriod") private var startPeriod = 2
+  @State private var period = (UserDefaults.standard.object(forKey: "startPeriod") as? Int) ?? 2
   @State private var anchor: Date?
   @State private var pin: Int?
   @State private var story = false
@@ -187,18 +189,20 @@ struct Summary: View {
         if series.range.contains(ledger.today) {
           PlanningPreview()
           if ticker { Ticker() }
-          HStack {
-            Text("Latest Activity").font(.title3.bold())
-            Spacer()
-            Button("All Activity") { store.tab = 1 }.font(.subheadline.weight(.medium))
-              .frame(minHeight: 44)
-          }
-          VStack(spacing: 0) {
-            ForEach(store.posted.prefix(6)) { entry in
-              EntryLink(entry: entry)
-              Divider().padding(.leading, 54)
+          if latestCount > 0 {
+            HStack {
+              Text("Latest Activity").font(.title3.bold())
+              Spacer()
+              Button("All Activity") { store.tab = 1 }.font(.subheadline.weight(.medium))
+                .frame(minHeight: 44)
             }
-            if store.posted.isEmpty { Text("No transactions yet").foregroundStyle(Color.muted) }
+            VStack(spacing: 0) {
+              ForEach(store.posted.prefix(latestCount)) { entry in
+                EntryLink(entry: entry)
+                Divider().padding(.leading, 54)
+              }
+              if store.posted.isEmpty { Text("No transactions yet").foregroundStyle(Color.muted) }
+            }
           }
         } else {
           NavigationLink {
@@ -211,6 +215,7 @@ struct Summary: View {
         }
       }.padding(.horizontal, 16).padding(.vertical, 8)
     }.refreshable { await store.refreshWithStatus() }.page("Summary")
+      .onChange(of: startPeriod) { _, p in period = p; anchor = nil }
       .onChange(of: period) { _, _ in pin = nil }
       .onChange(of: store.revision) { _, _ in pin = nil }
       .overlay(alignment: .top) { SyncPill() }

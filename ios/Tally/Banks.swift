@@ -566,6 +566,7 @@ struct CheckIn: View {
     .disabled(store.reviewBusy)
     .safeAreaInset(edge: .bottom) { confirmation }
     .environment(actions)
+    .modifier(ReviewProgress(ids: issue == nil && store.reviewLoaded ? Set(rows.map(\.id)) : []))
     .navigationTitle(store.ledger.account(accountID)?.name ?? "Bank Check-In")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
