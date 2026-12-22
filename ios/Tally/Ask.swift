@@ -368,7 +368,7 @@ struct Ask: View {
             .font(.caption.bold()).foregroundStyle(.tint)
         }
       }.contentShape(Rectangle())
-    }.buttonStyle(.plain).disabled(busy || (running && cid != t.id))
+    }.buttonStyle(Press()).disabled(busy || (running && cid != t.id))
   }
   func reset() {
     task?.cancel()
@@ -605,7 +605,7 @@ struct ProposalView: View {
         Image(systemName: "chevron.down").font(.caption.bold()).foregroundStyle(Color.muted)
           .rotationEffect(.degrees(expanded ? 180 : 0))
       }.frame(minHeight: 44).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }.buttonStyle(Press()).accessibilityValue(expanded ? "Expanded" : "Collapsed")
       .accessibilityHint("Show or hide receipt details")
   }
 

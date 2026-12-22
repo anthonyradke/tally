@@ -166,7 +166,7 @@ struct SplitMergeView: View {
         Text(person.name).font(.subheadline.bold())
       }.padding(.leading, 5).padding(.trailing, 14).frame(minHeight: 46)
         .background(Color.elevated, in: Capsule())
-    }.buttonStyle(.plain).accessibilityLabel("Add \(person.name)")
+    }.buttonStyle(Press()).accessibilityLabel("Add \(person.name)")
       .draggable(SplitDrag(session: dragSession, id: id)) { SplitInitial(share: person, size: 46) }
   }
 

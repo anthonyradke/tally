@@ -76,7 +76,7 @@ struct TransferDial: View {
           .rotationEffect(.degrees(reduce ? 0 : Double(flips) * 180))
           .font(.subheadline.bold()).frame(width: 44, height: 44)
           .background(.thinMaterial, in: Circle())
-      }.buttonStyle(.plain).disabled(!canSwap).opacity(canSwap ? 1 : 0.38)
+      }.buttonStyle(Press()).disabled(!canSwap).opacity(canSwap ? 1 : 0.38)
         .accessibilityLabel("Swap accounts").padding(.trailing, 10).padding(.top, 26)
         .sensoryFeedback(.selection, trigger: flips)
     }

@@ -365,7 +365,7 @@ struct Onboarding: View {
                 Text(accountTitle(i)).font(.caption).foregroundStyle(Color.muted)
                 if let amount = cards[i].balance { Text(money(amount)).font(.subheadline.monospacedDigit()) }
               }.frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(.plain).accessibilityHint("Edit name and finish")
+            }.buttonStyle(Press()).accessibilityHint("Edit name and finish")
             Toggle("Track " + cards[i].name + " " + accountTitle(i), isOn: $cards[i].tracked)
               .labelsHidden()
           }

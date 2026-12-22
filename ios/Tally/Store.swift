@@ -90,6 +90,32 @@ struct Notice: Identifiable {
   var revision = 0
   var switchServer: ((Server) -> Void)?
   @ObservationIgnored let images = NSCache<NSString, UIImage>()
+  @ObservationIgnored private var imageLoads: [String: Task<UIImage?, Never>] = [:]
+  @ObservationIgnored private let logoMisses = NSCache<NSString, NSDate>()
+
+  // Calendar, date strip and agenda can request the same merchant in a single frame.
+  func image(_ key: String, path: String, query: [String: String]) async -> UIImage? {
+    let cacheKey = key as NSString
+    if let hit = images.object(forKey: cacheKey) { return hit }
+    if let retry = logoMisses.object(forKey: cacheKey), retry.timeIntervalSinceNow > 0 { return nil }
+    if let pending = imageLoads[key] { return await pending.value }
+    guard let request = try? client.request(path, query: query) else { return nil }
+    let load = Task<UIImage?, Never> { [client, logoMisses] in
+      do {
+        let data = try await client.send(request)
+        return UIImage(data: data)
+      } catch let failure as Failure where failure.status == 404 && path.hasPrefix("logo") {
+        logoMisses.setObject(NSDate(timeIntervalSinceNow: 120), forKey: cacheKey)
+      } catch { }
+      return nil
+    }
+    imageLoads[key] = load
+    let result = await load.value
+    imageLoads[key] = nil
+    if let result { images.setObject(result, forKey: cacheKey) }
+    return result
+  }
+
   @ObservationIgnored private var cacheWrite: Task<Void, Never>?
   @ObservationIgnored private var refreshID = 0
   @ObservationIgnored private var writes = 0
@@ -110,6 +136,7 @@ struct Notice: Identifiable {
       notice("Can’t read waiting entries. Unlock your device and reopen Tally.")
     }
     images.countLimit = 120
+    logoMisses.countLimit = 240
   }
   func unlock() async {
     guard lock.locked, !authenticating else { return }
@@ -421,7 +448,7 @@ struct Notice: Identifiable {
   func hide(_ name: String) {
     let q = ["name": name]
     commit("Logo hidden") { [self] yes in
-      if yes { hiddenLogos.insert(name) } else { hiddenLogos.remove(name) }
+      if yes { hiddenLogos.insert(name) } else { hiddenLogos.remove(name); logoMisses.removeAllObjects() }
     } save: { [client] in
       try await client.write("logo", "DELETE", query: q)
     } reverse: { [client] in

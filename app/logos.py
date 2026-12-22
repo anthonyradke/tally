@@ -29,7 +29,7 @@ import uuid
 import weakref
 from pathlib import Path
 from typing import Callable, Optional, Union
-from .logo_color import brand_color, washes  # noqa: F401 (washes: for api_logos)
+from .logo_color import blank_image, brand_color, washes  # noqa: F401 (washes: for api_logos)
 
 MISS_DAYS = 30
 WAIT_SECONDS = 600  # after a failure that says nothing about the logo (timeout, 429, 5xx, offline)
@@ -48,6 +48,9 @@ DOMAINS = {
     "amex": "americanexpress.com", "american express": "americanexpress.com", "wells": "wellsfargo.com",
     "wells fargo": "wellsfargo.com", "schwab": "schwab.com", "charles schwab": "schwab.com", "x": "x.com",
     "x money": "x.com", "steam": "steampowered.com", "xcel": "xcelenergy.com", "vasa": "vasafitness.com",
+    "costco": "costco.com", "tesla": "tesla.com", "chase": "chase.com", "netflix": "netflix.com", "disney+": "disneyplus.com",
+    "youtube premium": "youtube.com", "google one": "one.google.com", "amazon prime": "amazon.com",
+    "apple music": "apple.com", "apple tv+": "apple.com", "icloud+": "icloud.com",
     "apple": "apple.com", "icloud": "apple.com", "app store": "apple.com", "walmart": "walmart.com",
     "whole foods": "wholefoodsmarket.com", "whole foods market": "wholefoodsmarket.com", "home depot": "homedepot.com",
     "apple cash": "apple.com", "cash app": "cash.app", "h&m": "hm.com",
@@ -60,7 +63,9 @@ PREFIXES = {
     "amzn": "amazon.com", "amzn mktp": "amazon.com", "amazon mktp": "amazon.com", "wm supercenter": "walmart.com",
     "walmart supercenter": "walmart.com", "wal-mart": "walmart.com", "wholefds": "wholefoodsmarket.com",
     "costco whse": "costco.com", "uber trip": "uber.com", "uber eats": "uber.com", "apple com bill": "apple.com",
-    "spotify": "spotify.com", "shell oil": "shell.com", "tesla supercharger": "tesla.com", "7-eleven": "7-eleven.com",
+    "spotify": "spotify.com", "shell oil": "shell.com", "tesla supercharger": "tesla.com",
+    "tesla insurance": "tesla.com", "tesla ins": "tesla.com", "tesla subscription": "tesla.com",
+    "tesla accessories": "tesla.com", "tesla motors": "tesla.com", "tesla charging": "tesla.com", "7-eleven": "7-eleven.com",
     "7 eleven": "7-eleven.com", "7eleven": "7-eleven.com",
 }
 TLDS = set("com net org co io app us me tv ai gov edu shop store ca uk de".split())
@@ -99,6 +104,26 @@ def _site(word: str) -> Optional[str]:
     return w if re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", w) and w.rsplit(".", 1)[1] in TLDS else None
 
 
+def brand_site(name: str) -> Optional[str]:
+    """Only explicit merchant names and known service descriptors can override a guessed site."""
+    n = norm(name)
+    if n in DOMAINS:
+        return DOMAINS[n]
+    for prefix in sorted(PREFIXES, key=len, reverse=True):
+        if n == prefix or n.startswith(prefix + " "):
+            return PREFIXES[prefix]
+    words = n.split()
+    if len(words) > 1 and all(w in DESCRIBES for w in words[1:]):
+        return DOMAINS.get(words[0])
+    return None
+
+
+def preferred_site(name: str) -> Optional[str]:
+    """Known aliases where provider images or guessed domains returned unrelated artwork."""
+    site = brand_site(name)
+    return site if site in {"tesla.com", "costco.com"} else None
+
+
 def domains_for(name: str) -> list[str]:
     """Websites a name could be, best first; none for a word that only describes."""
     n = norm(name)
@@ -115,11 +140,8 @@ def domains_for(name: str) -> list[str]:
     for w in WALLETS:  # "Venmo to Pat", "Zelle from Jon": the logo is the wallet's
         if n == w or n.startswith(w + " "):
             return [DOMAINS.get(w, _slug(w) + ".com")]
-    if n in DOMAINS:
-        return [DOMAINS[n]]
-    for k in sorted(PREFIXES, key=len, reverse=True):
-        if n == k or n.startswith(k + " "):
-            return [PREFIXES[k]]
+    if known := brand_site(n):
+        return [known]
     if all(w in GENERIC for w in words) or len(_slug(n)) < 3:
         return []
     out = [_slug(n) + ".com"]
@@ -223,6 +245,9 @@ def from_domain(domain: str) -> Optional[bytes]:
 
 
 def _path(kind: str, ident: str, ext: str) -> Path:
+    # Retire guesses when a verified alias is added. Keep explicit hides keyed by the original name.
+    if kind == "name" and ext != "hidden" and (site := preferred_site(ident)) and ident + ".com" != site:
+        ident = f"{site}|{ident}"
     return folder() / f"{kind}-{hashlib.sha1(ident.encode()).hexdigest()[:20]}.{ext}"
 
 
@@ -321,7 +346,7 @@ def resolve(kind: str, ident: str, sources: Union[Sources, Callable[[], Sources]
                     if time.monotonic() >= _until.t:
                         break
                     continue
-                if data:
+                if data and not (kind == "name" and blank_image(data)):
                     return store(kind, ident, data)
         finally:
             _until.t = None

@@ -77,7 +77,7 @@ struct ReceiptDestination: View {
                     .foregroundStyle(Color.muted).font(.footnote).padding(.bottom, 6)
                 }
               }
-            }.buttonStyle(.plain)
+            }.buttonStyle(Press())
           }
           if page.items.isEmpty {
             ContentUnavailableView("No transactions found", systemImage: "magnifyingglass",

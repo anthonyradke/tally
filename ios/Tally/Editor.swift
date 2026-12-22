@@ -220,7 +220,7 @@ struct Editor: View {
             .font(.footnote.weight(.semibold)).padding(.horizontal, 10).frame(minHeight: 36)
             .foregroundStyle(refund ? Color.gain : Color.muted)
             .background(refund ? Color.gain.opacity(0.14) : Color.elevated, in: Capsule())
-        }.buttonStyle(.plain).accessibilityAddTraits(refund ? .isSelected : [])
+        }.buttonStyle(Press()).accessibilityAddTraits(refund ? .isSelected : [])
       }
     }.surface(10, radius: 19)
     if focused == .merchant {

@@ -185,6 +185,7 @@ struct Summary: View {
               .foregroundStyle(Color.muted).padding(.vertical)
           }
         }.surface(15, radius: 26)
+          .modifier(SpringArrival(trigger: title(series)))
         ReviewStatus(range: series.range)
         if series.range.contains(ledger.today) {
           PlanningPreview()
@@ -260,7 +261,7 @@ struct Summary: View {
       values: series.values, previous: series.previous, labels: series.labels,
       columns: !isMonth, stacks: series.stacks, selected: $pin,
       metric: isMonth ? "Cumulative net spending" : "Net spending",
-      pointLabels: series.points, firstIndex: series.firstIndex, priorLabel: series.priorName
+      pointLabels: series.points, firstIndex: series.firstIndex, priorLabel: series.priorName, illuminated: true
     ).frame(height: 148).padding(.top, 4)
       .overlay {
         if series.values.isEmpty { Text("No spending").foregroundStyle(Color.muted) }
@@ -411,7 +412,7 @@ struct CashFlow: View {
         Button { expanded.toggle() } label: {
           term(label, result, result < 0 ? Color.adaptive(0xAB3430, 0xFFA58E) : .gain, stacked: stack)
         }.accessibilityHint("How this is calculated")
-      }.buttonStyle(.plain)
+      }.buttonStyle(Press())
       if expanded {
         Text("Income minus net spending. Loan payments, savings and transfers are excluded.")
           .font(.footnote).foregroundStyle(Color.muted).padding(.vertical, 6)

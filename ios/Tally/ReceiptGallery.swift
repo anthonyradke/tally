@@ -112,7 +112,7 @@ private struct ReceiptMonth: View {
           Spacer()
           Image(systemName: expanded ? "chevron.up" : "chevron.down").foregroundStyle(Color.muted)
         }.contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+      }.buttonStyle(Press()).accessibilityValue(expanded ? "Expanded" : "Collapsed")
       if expanded {
         LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
           ForEach(month.records) { row in
@@ -125,7 +125,7 @@ private struct ReceiptMonth: View {
                 Text(row.what.isEmpty ? "Transaction" : row.what).font(.subheadline.bold()).lineLimit(2)
                 Text(row.date.day.label("MMM d")).font(.footnote).foregroundStyle(Color.muted)
               }.frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(.plain)
+            }.buttonStyle(Press())
               .accessibilityElement(children: .combine)
               .accessibilityHint("Open transaction")
               .accessibilityIdentifier("receipt-entry-\(row.id)")

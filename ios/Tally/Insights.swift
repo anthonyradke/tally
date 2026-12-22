@@ -152,7 +152,7 @@ struct Insights: View {
       } label: {
         explore("Transfer paths · " + month.day.label("MMM"), "arrow.left.arrow.right")
       }
-    }.buttonStyle(.plain).surface(14)
+    }.buttonStyle(Press()).surface(14)
     if flow == 1 { ReviewStatus(range: series.range, incomeOnly: true) }
     if current, flow == 0, let highlights {
       HighlightRows(highlights: highlights, today: ledger.today)
@@ -250,7 +250,7 @@ private struct Mix: View {
                 Spacer(minLength: 2)
                 Text(part.share(of: total)).font(.caption.bold().monospacedDigit())
               }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(selected == part.id ? .isSelected : [])
+            }.buttonStyle(Press()).accessibilityAddTraits(selected == part.id ? .isSelected : [])
           }
         }
       }
@@ -353,7 +353,7 @@ private struct CategoryLine: View {
       }.frame(minHeight: 48).contentShape(Rectangle())
       if selectable {
         Button { selected = active ? nil : part.id } label: { label }
-          .buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+          .buttonStyle(Press()).accessibilityAddTraits(active ? .isSelected : [])
           .accessibilityHint("Highlight this category in the chart")
         NavigationLink {
           CategoryDetail(category: part.category, month: month)
@@ -366,7 +366,7 @@ private struct CategoryLine: View {
         } label: {
           label
           Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
-        }.buttonStyle(.plain)
+        }.buttonStyle(Press())
       }
     }
   }

@@ -122,7 +122,7 @@ struct CheckInImports: View {
           ForEach(items) { item in
             Button { selected = item } label: {
               ImportLine(item: item)
-            }.buttonStyle(.plain).disabled(loading)
+            }.buttonStyle(Press()).disabled(loading)
           }
         }
       }.screen()

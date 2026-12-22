@@ -76,6 +76,21 @@ def _png_pixels(data: bytes) -> Optional[tuple[int, int, list[tuple[int, int, in
     return w, h, out
 
 
+def blank_image(data: bytes) -> bool:
+    """Reject blank monochrome placeholders while retaining usable solid brand colors."""
+    try:
+        decoded = _png_pixels(data)
+    except (IndexError, ValueError, OverflowError):
+        return False
+    if not decoded:
+        return False
+    pixels = decoded[2]
+    if not pixels or all(px[3] == 0 for px in pixels):
+        return True
+    r, g, b, _ = pixels[0]
+    return r == g == b and all(px == pixels[0] for px in pixels)
+
+
 def brand_color(data: bytes) -> Optional[str]:
     """The color a logo is mostly drawn in, as #RRGGBB: the strongest hue among its opaque pixels, skipping white
     and grays. A logo in black alone is black; one with no ink to speak of has none."""

@@ -110,7 +110,7 @@ private struct TransferStrip: View {
               .font(.caption.bold()).foregroundStyle(path.matched ? Color.gain : .muted)
           }
         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      }.buttonStyle(Press())
         .accessibilityLabel(spoken)
         .accessibilityValue(open ? "Expanded" : "Collapsed")
       VStack(spacing: 1) {

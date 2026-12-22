@@ -4,32 +4,32 @@ private extension Plan.Bill {
   var isMatched: Bool { remaining == 0 && (!links.isEmpty || cleared == true) }
 }
 
-private struct PlanMark: View {
+struct BillIcons: View {
+  let rows: [Plan.Bill]
+  var size: CGFloat = 21
   @Environment(\.accessibilityReduceMotion) private var reduce
-  let bill: Plan.Bill
-  @State private var matched: Bool
-
-  init(bill: Plan.Bill) {
-    self.bill = bill
-    _matched = State(initialValue: bill.isMatched)
-  }
 
   var body: some View {
-    ZStack {
-      Circle().fill(bill.skip == true ? Color.muted.opacity(0.4) : Color.ocean)
-        .frame(width: 6, height: 6).scaleEffect(matched && !reduce ? 0.2 : 1).opacity(matched ? 0 : 1)
-      Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Color.gain)
-        .scaleEffect(matched || reduce ? 1 : 0.3).opacity(matched ? 1 : 0)
-    }.frame(width: 10, height: 12)
-      .task(id: bill.isMatched) {
-        // Let the calendar return from the payment picker before resolving the dot.
-        if !reduce && !matched && bill.isMatched {
-          do { try await Task.sleep(for: .milliseconds(210)) } catch { return }
-        }
-        matched = bill.isMatched
+    HStack(spacing: -size * 0.2) {
+      ForEach(rows.prefix(2)) { bill in
+        Logo(name: bill.name, category: nil, size: size)
+          .opacity(bill.skip == true ? 0.38 : 1)
+          .overlay(Circle().strokeBorder(Color.surface, lineWidth: 0.8))
+          .overlay(alignment: .bottomTrailing) {
+            if bill.isMatched || bill.paid == true {
+              Image(systemName: "checkmark.circle.fill").symbolRenderingMode(.palette)
+                .foregroundStyle(.white, Color.gain)
+                .font(.system(size: size * 0.5, weight: .heavy))
+                .transition(.scale.combined(with: .opacity))
+            }
+          }.animation(reduce ? nil : .spring(duration: 0.42, bounce: 0.28), value: bill.status)
       }
-      .animation(reduce ? nil : .spring(duration: 0.43, bounce: 0.3), value: matched)
-      .accessibilityHidden(true)
+      if rows.count > 2 {
+        Text("+\(rows.count - 2)").font(.system(size: 9, weight: .bold, design: .rounded))
+          .minimumScaleFactor(0.6).lineLimit(1).frame(width: 16, height: 16)
+          .background(Color.elevated, in: Circle()).offset(y: -4)
+      }
+    }.frame(height: size).accessibilityHidden(true)
   }
 }
 
@@ -90,15 +90,14 @@ struct BillCalendar: View {
           }
         }
         let end = start.adding(.day, 7).key
-        let touchingWeek = pressed.map { $0 >= start.key && $0 < end } ?? false
-        let preview = touchingWeek ? pressed : pinned
-        if let preview, preview >= start.key, preview < end,
+        if let preview = pinned, preview >= start.key, preview < end,
           let rows = days[preview], !rows.isEmpty {
           dayPreview(preview, rows)
             .transition(reduce ? .identity : .scale(scale: 0.95, anchor: .top).combined(with: .opacity))
         }
       }
-    }.animation(reduce ? nil : .snappy(duration: 0.24), value: pressed ?? pinned)
+    }.animation(reduce ? nil : .snappy(duration: 0.24), value: pinned)
+      .animation(reduce ? nil : .spring(duration: 0.29, bounce: 0.22), value: pressed)
       .onChange(of: selection) { _, new in if pinned != new { pinned = nil } }
       .sensoryFeedback(.selection, trigger: pinned)
   }
@@ -112,17 +111,16 @@ struct BillCalendar: View {
     } label: {
       VStack(spacing: 2) {
         Text(String(number)).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.6)
-        HStack(spacing: 0) {
-          ForEach(rows.prefix(2)) { bill in PlanMark(bill: bill).id(bill.id) }
-          if rows.count > 2 { Text("+").font(.system(size: 10, weight: .bold)) }
-        }.frame(height: 12)
-      }.frame(maxWidth: .infinity, minHeight: 44)
+        BillIcons(rows: rows, size: rows.count > 2 ? 16 : rows.count == 2 ? 19 : 22)
+          .frame(width: 0, height: 22)
+          .scaleEffect(pressed == date && !reduce ? 1.14 : 1)
+      }.frame(maxWidth: .infinity, minHeight: 49)
         .background(highlighted ? Color.ocean.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 12))
         .contentShape(Rectangle())
     }.buttonStyle(PlanDayPress(date: date, pressed: $pressed))
       .disabled(date < plan.start || date > plan.end)
       .accessibilityLabel(date.day.label("MMMM d") + ", \(rows.count) bills")
-      .accessibilityValue(rows.map(\.status).joined(separator: ", "))
+      .accessibilityValue(rows.map { $0.name + ", " + $0.status }.joined(separator: ", "))
       .accessibilityAddTraits(selection == date ? .isSelected : [])
   }
 
@@ -142,7 +140,7 @@ struct BillCalendar: View {
           BillDetail(model: model, id: bill.id)
         } label: {
           HStack {
-            PlanMark(bill: bill)
+            BillIcons(rows: [bill], size: 31)
             VStack(alignment: .leading) {
               Text(bill.name).font(.subheadline.weight(.medium))
               Text(bill.status).foregroundStyle(Color.muted)

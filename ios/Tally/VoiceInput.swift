@@ -329,9 +329,7 @@ struct VoiceWaveform: View {
         voice.meter.level(at: now - 0.035 - Double(i) * 0.014)
       }
       Canvas { context, size in
-        let palette: [Color] = [
-          .cyan, .blue, .indigo, .purple, .pink, .orange, .yellow, .mint, .cyan,
-        ]
+        let palette = LightSpectrum.colors
         let spectrum = GraphicsContext.Shading.linearGradient(
           Gradient(colors: palette), startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
         let pitch = 3.5

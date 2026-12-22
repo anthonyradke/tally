@@ -2,6 +2,32 @@ import XCTest
 @testable import Tally
 
 final class StudioTests: XCTestCase {
+  @MainActor func testBillFallbackUsesWholeWords() {
+    XCTAssertEqual(BillSymbol.icon("Home Insurance"), "shield.fill")
+    XCTAssertEqual(BillSymbol.icon("Rent"), "house.fill")
+    XCTAssertEqual(BillSymbol.icon("Water & Sewer"), "drop.fill")
+    XCTAssertNil(BillSymbol.icon("Current"))
+    XCTAssertNil(BillSymbol.icon("Cardinal"))
+  }
+
+  @MainActor func testCardSpeedAndFocusPreservePhase() {
+    let start = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    var phase = CardPhase()
+    phase.setRate(0.5, at: start)
+    phase.setRate(1.2, at: start.addingTimeInterval(4))
+    XCTAssertEqual(phase.angle(at: start.addingTimeInterval(4)), 2)
+    phase.setRate(0, at: start.addingTimeInterval(9))
+    XCTAssertEqual(phase.angle(at: start.addingTimeInterval(90)), 8)
+    phase.setRate(1, at: start.addingTimeInterval(90))
+    XCTAssertEqual(phase.angle(at: start.addingTimeInterval(91)), 9)
+  }
+
+  @MainActor func testLightSpectrumLoops() throws {
+    let wheel = LightSpectrum.colors
+    XCTAssertGreaterThan(wheel.count, 40)
+    XCTAssertEqual(try XCTUnwrap(wheel.first), try XCTUnwrap(wheel.last))
+  }
+
   @MainActor func testLooksAreLocalToAccountAndServer() throws {
     let suite = UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

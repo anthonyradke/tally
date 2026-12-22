@@ -228,7 +228,7 @@ struct SplitReceipt: View {
       }.padding().frame(maxWidth: .infinity)
         .background(.tint.opacity(ready ? 0.18 : 0.06), in: RoundedRectangle(cornerRadius: 24))
         .contentShape(Rectangle())
-    }.buttonStyle(.plain).padding(.horizontal).padding(.bottom, 6)
+    }.buttonStyle(Press()).padding(.horizontal).padding(.bottom, 6)
       .accessibilityLabel("Preview redacted receipt for sharing")
       .sensoryFeedback(.selection, trigger: ready) { _, armed in armed }
   }

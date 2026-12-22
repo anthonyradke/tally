@@ -176,7 +176,7 @@ private struct InsightMatches: View {
       ForEach(matching.prefix(visible)) { entry in
         Button { store.panel = .detail(entry) } label: {
           EntryRow(entry: entry, showDate: flow == nil)
-        }.buttonStyle(.plain)
+        }.buttonStyle(Press())
       }
       if matching.count > visible {
         Button("Show more · \(visible) of \(matching.count)") { visible += 20 }.frame(minHeight: 44)

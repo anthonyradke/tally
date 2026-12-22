@@ -30,26 +30,15 @@ struct StudioPanel: ViewModifier {
 struct StudioSky: View {
   @AppStorage("studioBackdrop") private var style = 1
   @AppStorage("accent") private var accent = 0
-  @AppStorage("studioMotion") private var motion = true
-  @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.colorScheme) private var scheme
-  @State private var open = false
   var body: some View {
     let theme = TallyTheme.at(accent)
     ZStack {
       theme.canvas
       if style != 0 {
-        EllipticalGradient(colors: [theme.tint.opacity(scheme == .dark ? 0.23 : 0.14), .clear],
-          center: UnitPoint(x: open ? 0.84 : 0.54, y: 0.02), endRadiusFraction: 0.54)
-        if style == 2 {
-          EllipticalGradient(colors: [Color.purple.opacity(0.18), .clear],
-            center: UnitPoint(x: 0.04, y: open ? 0.3 : 0.5), endRadiusFraction: 0.43)
-          EllipticalGradient(colors: [Color.mint.opacity(0.14), .clear],
-            center: .bottomTrailing, endRadiusFraction: 0.49)
-        }
+        LightField(tint: theme.tint, vivid: style == 2, dark: scheme == .dark)
       }
     }.ignoresSafeArea().allowsHitTesting(false)
-      .onAppear { withAnimation(reduced || !motion ? nil : .easeOut(duration: 0.94)) { open = true } }
   }
 }
 
@@ -100,12 +89,8 @@ struct UpcomingDates: View {
             VStack(spacing: 3) {
               Text(date.label("MMM")).font(.caption.weight(.medium))
               Text(date.label("d")).font(.title3.bold().monospacedDigit())
-              HStack(spacing: 2) {
-                ForEach(0..<min(count, 4), id: \.self) { _ in
-                  Circle().fill(.tint).frame(width: 4, height: 4)
-                }
-              }.frame(height: 6)
-            }.foregroundStyle(.primary).frame(minWidth: 47, minHeight: 68)
+              BillIcons(rows: byDay[key] ?? [], size: 20)
+            }.foregroundStyle(.primary).frame(minWidth: 55, minHeight: 77)
               .background {
                 if chosen {
                   RoundedRectangle(cornerRadius: 17).fill(Color.ocean.opacity(0.22))

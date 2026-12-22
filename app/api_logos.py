@@ -154,6 +154,8 @@ def _sources(con, name: Optional[str], account: Optional[int], item: Optional[in
     def by_name():
         words = logos.norm(name or "").split()
         person = bool(words) and all(w in _people(con) or w in logos.GENERIC for w in words)
+        if not person and (site := logos.preferred_site(name or "")):
+            return [("domain", site)]
         return _bank_sources(con, name or "") + ([] if person else [("domain", d) for d in logos.domains_for(name or "")])
     return by_name
 

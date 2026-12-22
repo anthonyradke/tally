@@ -97,16 +97,15 @@ struct SyncPill: View {
 private struct SpectrumRim: View {
   var radius: CGFloat
   var subtle = false
+  @AppStorage("studioMotion") private var motion = true
   @Environment(\.accessibilityReduceMotion) private var reduce
 
   var body: some View {
-    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduce)) { clock in
-      let period = subtle ? 6.0 : 3.2
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: reduce || !motion)) { clock in
+      let period = subtle ? 8.0 : 5.2
       let phase = clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
       let light = AngularGradient(
-        colors: [
-          .cyan, .white, .blue, .indigo, .purple, .pink, .orange, .pink, .indigo, .blue, .cyan,
-        ], center: .center, angle: .degrees(reduce ? 0 : phase * 360 / period))
+        colors: LightSpectrum.colors, center: .center, angle: .degrees(reduce || !motion ? 0 : phase * 360 / period))
       let shape = RoundedRectangle(cornerRadius: radius)
       shape.strokeBorder(light, lineWidth: subtle ? 1.2 : 2)
         .background {
@@ -625,7 +624,7 @@ struct CelestialThemeToggle: View {
               PixelSky(moon: option == 2, selected: selected)
               Text(option == 1 ? "Light" : "Dark").font(.subheadline.bold())
             }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Capsule())
-          }.buttonStyle(.plain).accessibilityAddTraits(look == option ? .isSelected : [])
+          }.buttonStyle(Press()).accessibilityAddTraits(look == option ? .isSelected : [])
         }
       }.background {
         GeometryReader { geo in

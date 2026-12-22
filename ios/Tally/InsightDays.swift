@@ -129,7 +129,7 @@ struct InsightStat: View {
           .modifier(InsightFace(angle: back || reduce ? 0 : -180))
           .opacity(!back && reduce ? 0 : 1)
       }.contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(Press())
       .accessibilityLabel(label)
       .accessibilityValue(back ? calculation + (detailed ? "" : ", same-day credits combined") : money(net))
       .accessibilityHint(back ? "Show total" : "Show daily chart and calculation")

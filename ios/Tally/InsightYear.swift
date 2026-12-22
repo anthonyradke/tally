@@ -104,7 +104,7 @@ private struct InsightYearGrid: View {
             Amount(value: day.spending, size: 21)
             Image(systemName: "chevron.right").font(.caption.bold())
           }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityHint("Open this day’s spending")
+        }.buttonStyle(Press()).accessibilityHint("Open this day’s spending")
         comparisons(week, other)
       } else {
         Text("No tracked days this year").foregroundStyle(Color.muted)

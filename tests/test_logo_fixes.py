@@ -24,6 +24,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40
     ("Walmart", ["walmart.com"]),
     ("WHOLEFDS MKT 10234", ["wholefoodsmarket.com"]),
     ("Whole Foods", ["wholefoodsmarket.com"]),
+    ("Costco Gas", ["costco.com"]),
     ("Costco Whse #0482", ["costco.com"]),
     ("UBER *TRIP HELP.UBER.COM", ["uber.com"]),
     ("Uber Eats", ["uber.com"]),
@@ -34,6 +35,13 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40
     ("H&M", ["hm.com"]),
     ("Spotify USA", ["spotify.com"]),
     ("Shell Oil 5544", ["shell.com"]),
+    ("Tesla Insurance #324", ["tesla.com"]),
+    ("TESLA INS PREM", ["tesla.com"]),
+    ("Tesla Accessories Refund", ["tesla.com"]),
+    ("Tesla Street Cafe", ["teslastreetcafe.com"]),
+    ("Apple Music", ["apple.com"]),
+    ("Amazon Prime", ["amazon.com"]),
+    ("Chase CC payment", ["chase.com"]),
     ("Tesla Supercharger", ["tesla.com"]),
     ("7-Eleven", ["7-eleven.com"]),
     ("Chipotle", ["chipotle.com"]),
@@ -49,6 +57,28 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40
 ])
 def test_name_guesses(name, want):
     assert logos.domains_for(name) == want
+
+
+def test_corrected_logo_ignores_stale_guess_and_respects_hide(client, monkeypatch):
+    monkeypatch.setenv("LOGO_DEV_KEY", "pk_test")
+    monkeypatch.setattr(logos, "_get", lambda url: PNG if "tesla.com" in url else None)
+    monkeypatch.setattr(api_logos, "_bank_sources", lambda *_: [("domain", "wrong.example")])
+    with monkeypatch.context() as old:
+        old.setattr(logos, "brand_site", lambda _: None)
+        logos.store("name", "tesla insurance", b"stale")
+    q = {"name": "Tesla Insurance"}
+    assert client.get("/api/logo", params=q).content == PNG
+    assert client.delete("/api/logo", params=q).status_code == 204
+    assert client.get("/api/logo", params=q).status_code == 404
+    assert client.get("/api/logo", params={"name": "Tesla"}).content == PNG
+
+
+def test_blank_merchant_image_falls_through_to_next_source(monkeypatch):
+    blank = png(12, 12, lambda x, y: (0, 0, 0, 255))
+    mark = png(12, 12, lambda x, y: (x * 18, 0, 0, 255))
+    monkeypatch.setattr(logos, "_get", lambda url: blank if url == "blank" else mark)
+    result = logos.resolve("name", "market", [("url", "blank"), ("url", "mark")])
+    assert result.read_bytes() == mark
 
 
 def test_only_a_real_answer_is_a_miss(monkeypatch):

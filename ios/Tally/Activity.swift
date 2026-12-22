@@ -186,7 +186,7 @@ struct EntryLink: View {
           if !rect.isEmpty { visit?.source = rect }
         }
       }
-    }.buttonStyle(.plain)
+    }.buttonStyle(Press())
       .accessibilityIdentifier("ledger-entry-\(entry.id)")
       .onGeometryChange(for: CGRect.self) {
         $0.frame(in: .global)
@@ -388,7 +388,7 @@ private struct ErasableFilter: View {
       Text(label).lineLimit(1).padding(.leading, 12).frame(maxWidth: .infinity, alignment: .leading)
       Button(action: clear) {
         Image(systemName: "xmark.circle.fill").frame(width: height, height: height).contentShape(Rectangle())
-      }.buttonStyle(.plain)
+      }.buttonStyle(Press())
     }
     .font(.subheadline.weight(.medium)).foregroundStyle(.tint)
     .background(.tint.opacity(0.12), in: Capsule())
@@ -1070,7 +1070,7 @@ struct Detail: View {
             Detail(entry: e)
           } label: {
             EntryRow(entry: e)
-          }.buttonStyle(.plain)
+          }.buttonStyle(Press())
         }
       }
     }

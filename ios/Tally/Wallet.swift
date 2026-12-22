@@ -211,7 +211,7 @@ struct Wallet: View {
             } else { Text("—") }
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(Color.muted)
           }
-        }.buttonStyle(.plain)
+        }.buttonStyle(Press())
       }
     }
   }
@@ -536,12 +536,6 @@ struct Card: View {
             startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
       )
       .overlay(shape.inset(by: 2).strokeBorder(.black.opacity(0.19), lineWidth: 0.6))
-      .overlay {
-        if let custom, custom.rim {
-          shape.strokeBorder(AngularGradient(colors: [custom.first, .white, custom.last, .mint, .pink, custom.first],
-                                             center: .center), lineWidth: 1.7)
-        }
-      }
       .shadow(color: .black.opacity(0.34), radius: 9, y: -2)
   }
 }
@@ -883,7 +877,7 @@ private struct WalletHero: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 24))
       }
-      .buttonStyle(.plain)
+      .buttonStyle(Press())
       .accessibilityHint(reversed ? "Show the card front" : "Show the manual statement")
       .accessibilityIdentifier("wallet-flip-\(account.id)")
       .onChange(of: focused) { _, active in if !active { reversed = false } }
@@ -1027,7 +1021,7 @@ private struct WalletPages: View {
                 .white.opacity(active ? 0.76 : 0.15), lineWidth: active ? 2 : 1))
               .opacity(active ? 1 : 0.8)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(Press())
             .accessibilityLabel(account.name).accessibilityAddTraits(active ? .isSelected : [])
             .accessibilityIdentifier("wallet-tab-\(account.id)")
             .visualEffect { view, proxy in

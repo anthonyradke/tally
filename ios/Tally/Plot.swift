@@ -47,6 +47,7 @@ struct Plot: View {
   var reference: Int?
   var priorLabel = "Previous period"
   var interactive = true
+  var illuminated = false
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @AppStorage("accent") var accent = 0
@@ -62,6 +63,14 @@ struct Plot: View {
       let axis = PlotAxis(count: count, columns: columns, width: geo.size.width - gutter)
       Canvas { context, size in
         draw(&context, size, axis)
+      }
+      .overlay {
+        if illuminated, !columns, let last = values.indices.last, valid(last) {
+          let scale = verticalScale(geo.size)
+          let line = trace(values, start: firstIndex, axis: axis, y: scale.y)
+          let point = CGPoint(x: axis.x(last), y: scale.y(values[last]))
+          TraceLight(path: line, point: point, color: TallyTheme.at(accent).tint, inspecting: selected != nil)
+        }
       }
       .contentShape(Rectangle())
       .onTapGesture { point in
@@ -111,10 +120,8 @@ struct Plot: View {
     return parts.joined(separator: ", ")
   }
 
-  private func draw(_ ctx: inout GraphicsContext, _ size: CGSize, _ axis: PlotAxis) {
-    let color = TallyTheme.at(accent).tint
+  private func verticalScale(_ size: CGSize) -> (bounds: (Int, Int, Double, Double), y: (Int) -> CGFloat) {
     let height = max(1, size.height - 38)
-    let right = max(7, axis.width - 7)
     var bounds = values + previous
     if let mean { bounds.append(mean) }
     for stack in stacks {
@@ -129,7 +136,35 @@ struct Plot: View {
     let padding = minimumZero ? 0.0 : max(1, (high - low) * 0.07)
     let top = high + padding + (high == low && minimumZero ? 1 : 0)
     let bottom = low - padding
-    func y(_ value: Int) -> CGFloat { 10 + height * (top - Double(value)) / (top - bottom) }
+    return ((peak, trough, top, bottom), { value in
+      10 + height * (top - Double(value)) / (top - bottom)
+    })
+  }
+
+  private func trace(_ series: [Int], start: Int, axis: PlotAxis, y: (Int) -> CGFloat) -> Path {
+    func x(_ i: Int) -> CGFloat { axis.x(i) }
+    var p = Path()
+    p.move(to: CGPoint(x: x(start), y: y(series[start])))
+    for i in (start + 1)..<series.count {
+      if lineStyle != 0 {
+        if lineStyle == 2 { p.addLine(to: .init(x: x(i), y: y(series[i - 1]))) }
+        p.addLine(to: .init(x: x(i), y: y(series[i])))
+        continue
+      }
+      let mid = x(i) - axis.step * 0.5
+      p.addCurve(to: CGPoint(x: x(i), y: y(series[i])),
+                 control1: .init(x: mid, y: y(series[i - 1])), control2: .init(x: mid, y: y(series[i])))
+    }
+    return p
+  }
+
+  private func draw(_ ctx: inout GraphicsContext, _ size: CGSize, _ axis: PlotAxis) {
+    let color = TallyTheme.at(accent).tint
+    let height = max(1, size.height - 38)
+    let right = max(7, axis.width - 7)
+    let scale = verticalScale(size)
+    let (peak, trough, top, bottom) = scale.bounds
+    func y(_ value: Int) -> CGFloat { scale.y(value) }
     func x(_ i: Int) -> CGFloat { axis.x(i) }
     func rule(_ a: CGPoint, _ b: CGPoint, _ c: Color, _ dash: [CGFloat] = []) {
       var p = Path()
@@ -172,18 +207,7 @@ struct Plot: View {
     func curve(_ series: [Int], prior: Bool) {
       let start = prior ? 0 : firstIndex
       guard series.indices.contains(start) else { return }
-      var p = Path()
-      p.move(to: CGPoint(x: x(start), y: y(series[start])))
-      for i in (start + 1)..<series.count {
-        if lineStyle != 0 {
-          if lineStyle == 2 { p.addLine(to: .init(x: x(i), y: y(series[i - 1]))) }
-          p.addLine(to: .init(x: x(i), y: y(series[i])))
-          continue
-        }
-        let mid = x(i) - axis.step * 0.5
-        p.addCurve(to: CGPoint(x: x(i), y: y(series[i])),
-                   control1: .init(x: mid, y: y(series[i - 1])), control2: .init(x: mid, y: y(series[i])))
-      }
+      let p = trace(series, start: start, axis: axis, y: y)
       if !prior {
         let base = minimumZero ? y(0) : height + 10
         var area = p

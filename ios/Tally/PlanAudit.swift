@@ -54,7 +54,7 @@ struct PlanAudit: View {
                   Image(systemName: counted(item) ? "checkmark.circle.fill" : "circle")
                     .font(.title2).frame(width: 36, height: 44).foregroundStyle(Color.ocean)
                     .contentTransition(.symbolEffect(.replace))
-                }.buttonStyle(.plain).accessibilityLabel("Count " + item.name)
+                }.buttonStyle(Press()).accessibilityLabel("Count " + item.name)
                   .accessibilityValue(counted(item) ? "Included" : "Excluded")
                 if item.source == "Confirmed", seriesIDs.contains(item.id) {
                   NavigationLink {

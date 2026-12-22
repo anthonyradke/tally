@@ -179,7 +179,7 @@ struct PlanningPreview: View {
           Image(systemName: "calendar").foregroundStyle(Color.ocean)
           Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(Color.muted)
         }.contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityIdentifier("planningBills")
+      }.buttonStyle(Press()).accessibilityIdentifier("planningBills")
       if let error = model.error {
         Text(error).font(.footnote).foregroundStyle(Color.muted)
         Button("Retry") { Task { await model.refresh(store) } }
@@ -230,7 +230,7 @@ struct PlanningPreview: View {
               Text(money(budget) + " left").monospacedDigit().foregroundStyle(Color.muted)
             } else { Text("Set limits") }
           }.font(.subheadline.weight(.medium)).frame(minHeight: 32).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityIdentifier("planningBudgets")
+        }.buttonStyle(Press()).accessibilityIdentifier("planningBudgets")
       } else { ProgressView().frame(maxWidth: .infinity) }
       Divider()
       SavingsGoalsLink()
@@ -421,7 +421,7 @@ private struct BillAgenda: View {
             if view == 0, let key, key != "calendar", key >= selection { visible = key }
           }
       }
-    }.screen()
+    }.modifier(SpringArrival(trigger: view)).screen()
       .toolbar {
         ToolbarItem(placement: .primaryAction) {
           Button("Add bill", systemImage: "plus") { adding = true }
@@ -784,7 +784,7 @@ private struct PaymentPicker: View {
             Spacer()
             Amount(value: p.amount, size: 16)
           }.contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(Press())
       }
       if matches.isEmpty { Text("No eligible payments in Activity.").foregroundStyle(Color.muted) }
     }.navigationTitle("Match payment").searchable(text: $search)
@@ -1203,7 +1203,7 @@ private struct BudgetPlan: View {
               }
               Text(caption(limit)).font(.footnote).foregroundStyle(Color.muted)
             }.padding(.vertical, 4).contentShape(Rectangle())
-          }.buttonStyle(.plain)
+          }.buttonStyle(Press())
         }
         if plan.categories.isEmpty { Text("Add a spending category to set a budget.") }
       }

@@ -22,6 +22,8 @@ struct CardStudio: View {
         VStack(spacing: 18) {
           Card(account: account, focused: true, preview: draft)
             .animation(reduce ? nil : .easeInOut(duration: 0.26), value: draft.art)
+            .modifier(SpringArrival(trigger: draft.art))
+            .overlay { Sparks(trigger: shuffles) }
             .accessibilityIdentifier("studioPreview")
           HStack {
             Button("Remix", systemImage: "shuffle") {
@@ -54,7 +56,7 @@ struct CardStudio: View {
             case 2: lighting
             default: details
             }
-          }.transition(.opacity)
+          }.modifier(SpringArrival(trigger: section))
           Text("Saved on this device for " + account.name + ". Restore the original to show its saved picture or bank finish again.")
             .font(.footnote).foregroundStyle(Color.muted)
         }.padding(16)

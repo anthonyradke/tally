@@ -113,7 +113,7 @@ struct PageChrome: ViewModifier {
   @Environment(Store.self) var store
   var title: String
   func body(content: Content) -> some View {
-    content.screen().navigationTitle(title).navigationBarTitleDisplayMode(.large)
+    content.modifier(SpringArrival(trigger: store.tab)).screen().navigationTitle(title).navigationBarTitleDisplayMode(.large)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
           Button("Settings", systemImage: "gearshape") { store.panel = .settings }
@@ -183,6 +183,7 @@ struct Segments: View {
   @State private var leading = 0.0
   @State private var trailing = 1.0
   @Environment(\.accessibilityReduceMotion) private var reduce
+  @AppStorage("studioMotion") private var motion = true
   init(_ titles: [String], _ selected: Binding<Int>) {
     self.titles = titles
     _selected = selected
@@ -199,20 +200,23 @@ struct Segments: View {
             .foregroundStyle(i == selected ? Color.primary : Color.muted)
             .frame(maxWidth: .infinity, minHeight: 34)
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityAddTraits(i == selected ? .isSelected : [])
+        }.buttonStyle(Press(scale: 0.93)).accessibilityAddTraits(i == selected ? .isSelected : [])
       }
     }.frame(height: 34)
       .background {
         GeometryReader { geo in
           let w = geo.size.width / CGFloat(max(1, titles.count))
-          Capsule().fill(Color.popover).shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+          Capsule().fill(Color.popover)
+            .overlay(Capsule().strokeBorder(Color.ocean.opacity(0.27)))
+            .shadow(color: .ocean.opacity(0.23), radius: 6, y: 1)
+            .overlay { Sparks(trigger: selected) }
             .frame(width: max(34, (trailing - leading) * w))
             .offset(x: leading * w)
         }
       }.padding(3).background(Color.elevated, in: Capsule())
       .onChange(of: selected, initial: true) { old, new in
-        let fast: Animation? = reduce || old == new ? nil : .spring(duration: 0.29, bounce: 0.11)
-        let slow: Animation? = reduce || old == new ? nil : .spring(duration: 0.48, bounce: 0.19)
+        let fast: Animation? = reduce || !motion || old == new ? nil : .spring(duration: 0.29, bounce: 0.11)
+        let slow: Animation? = reduce || !motion || old == new ? nil : .spring(duration: 0.48, bounce: 0.19)
         withAnimation(new < old ? fast : slow) { leading = Double(new) }
         withAnimation(new > old ? fast : slow) { trailing = Double(new + 1) }
       }
@@ -223,9 +227,15 @@ struct Press: ButtonStyle {
   @AppStorage("pressDepth") private var depth = 0.03
   var scale: CGFloat = 0.97
   @Environment(\.accessibilityReduceMotion) var reduce
+  @AppStorage("studioMotion") private var motion = true
   func makeBody(configuration: Configuration) -> some View {
-    configuration.label.scaleEffect(configuration.isPressed && !reduce ? (scale == 0.97 ? 1 - depth : scale) : 1).animation(
-      .snappy(duration: 0.2), value: configuration.isPressed)
+    let down = configuration.isPressed
+    let compression = down && !reduce && motion ? (scale == 0.97 ? depth : 1 - scale) : 0
+    configuration.label
+      .scaleEffect(x: 1 - compression * 0.70, y: 1 - compression * 1.45)
+      .brightness(down ? 0.052 : 0)
+      .animation(reduce || !motion ? nil : down ? .smooth(duration: 0.105) : .spring(duration: 0.39, bounce: 0.33),
+                 value: down)
   }
 }
 struct ActionButton: View {
@@ -235,6 +245,7 @@ struct ActionButton: View {
   var action: @MainActor () async throws -> Void
   @Environment(Store.self) var store
   @State private var phase = 0
+  @State private var successes = 0
   var body: some View {
     Button {
       phase = 1
@@ -242,6 +253,7 @@ struct ActionButton: View {
         do {
           try await action()
           phase = 2
+          successes += 1
           try? await Task.sleep(for: .milliseconds(360))
         } catch { store.notice(error.localizedDescription) }
         phase = 0
@@ -253,7 +265,7 @@ struct ActionButton: View {
         Text(title).lineLimit(1).minimumScaleFactor(0.77)
       }.font(.headline).frame(maxWidth: .infinity, minHeight: 52)
         .background(.tint, in: Capsule()).foregroundStyle(Color.adaptive(0xFFFFFF, 0x071322))
-        .scaleEffect(phase == 2 ? 1.03 : 1).animation(.snappy, value: phase)
+        .overlay { Sparks(trigger: successes) }.scaleEffect(phase == 2 ? 1.03 : 1).animation(.snappy, value: phase)
     }.buttonStyle(Press()).disabled(disabled || phase != 0).opacity(disabled ? 0.5 : 1)
   }
 }
@@ -279,26 +291,41 @@ struct RemoteImage<Fallback: View>: View {
   var query: [String: String] = [:]
   var fit = false
   @ViewBuilder var fallback: () -> Fallback
-  @State private var image: UIImage?
+  @State private var loaded: (key: String, image: UIImage)?
   var body: some View {
     let key = path + query.sorted { $0.key < $1.key }.description
     Group {
-      if let image {
+      if let image = loaded?.key == key ? loaded?.image : store.images.object(forKey: key as NSString) {
         Image(uiImage: image).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
       } else {
         fallback()
       }
     }.task(id: key) {
-      image = store.images.object(forKey: key as NSString)
-      guard image == nil, let r = try? store.client.request(path, query: query),
-        let data = try? await store.client.send(r), let result = UIImage(data: data),
-        !Task.isCancelled
-      else { return }
-      store.images.setObject(result, forKey: key as NSString)
-      withAnimation(.easeOut(duration: 0.18)) { image = result }
+      if let cached = store.images.object(forKey: key as NSString) {
+        loaded = (key, cached)
+        return
+      }
+      loaded = nil
+      guard let result = await store.image(key, path: path, query: query), !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.18)) { loaded = (key, result) }
     }
   }
 }
+enum BillSymbol {
+  static func icon(_ name: String) -> String? {
+    let words = Set(name.lowercased().split { !$0.isLetter }.map(String.init))
+    for (terms, symbol) in [
+      (["rent", "mortgage"], "house.fill"), (["insurance", "ins"], "shield.fill"),
+      (["electric", "electricity", "utilities", "power"], "bolt.fill"),
+      (["water", "sewer"], "drop.fill"), (["wifi", "internet"], "wifi"),
+      (["cellular", "phone", "mobile"], "iphone"), (["card"], "creditcard.fill"),
+      (["lease", "car", "auto"], "car.fill"), (["tuition"], "graduationcap.fill"),
+      (["gym", "fitness"], "dumbbell.fill"), (["subscription", "streaming"], "play.rectangle.fill")
+    ] where !words.isDisjoint(with: terms) { return symbol }
+    return nil
+  }
+}
+
 struct Logo: View {
   @AppStorage("merchantStyle") private var logos = 0
   @Environment(Store.self) var store
@@ -307,10 +334,16 @@ struct Logo: View {
   var account: Int?
   var size: CGFloat = 40
   @ViewBuilder private var placeholder: some View {
-    if category == nil || logos == 2, account == nil, let initial = name.first {
+    if (category == nil || logos == 2), account == nil, let initial = name.first {
       let hue = name.lowercased().utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
       let paint = Pigment(hue: Double(hue))
-      Text(String(initial).uppercased()).font(.system(size: size * 0.49, weight: .bold, design: .rounded))
+      Group {
+        if logos != 2, let icon = BillSymbol.icon(name) {
+          Image(systemName: icon).font(.system(size: size * 0.47, weight: .semibold))
+        } else {
+          Text(String(initial).uppercased()).font(.system(size: size * 0.49, weight: .bold, design: .rounded))
+        }
+      }
         .foregroundStyle(paint.ink).frame(width: size, height: size)
         .background(paint.color.gradient).accessibilityHidden(true)
     } else {
@@ -326,7 +359,7 @@ struct Logo: View {
           account == nil && !name.isEmpty && !name.contains("/")
           && !["color", "show", ".", ".."].contains(name)
         let query = account.map { ["account": String($0)] } ?? (useSlug ? [:] : ["name": name])
-        RemoteImage(path: useSlug ? "logo/" + name : "logo", query: query) {
+        RemoteImage(path: useSlug ? "logo/" + name : "logo", query: query, fit: true) {
           placeholder
         }
       }

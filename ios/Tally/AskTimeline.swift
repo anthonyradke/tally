@@ -96,7 +96,7 @@ struct WorkLog: View {
               .rotationEffect(.degrees(expanded ? 180 : 0))
           }
         }.frame(minHeight: 44).contentShape(Rectangle())
-      }.buttonStyle(.plain).disabled(tools.isEmpty).accessibilityValue(expanded ? "Expanded" : "Collapsed")
+      }.buttonStyle(Press()).disabled(tools.isEmpty).accessibilityValue(expanded ? "Expanded" : "Collapsed")
       if expanded {
         ForEach(Array(tools.enumerated()), id: \.offset) { index, step in
           timelineRow(index, step)
@@ -129,7 +129,7 @@ struct WorkLog: View {
                 .rotationEffect(.degrees(open ? 90 : 0))
             }
           }.frame(minHeight: 44).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityValue(open ? "Expanded" : "Collapsed")
+        }.buttonStyle(Press()).accessibilityValue(open ? "Expanded" : "Collapsed")
         if open {
           VStack(alignment: .leading, spacing: 6) {
             LabeledContent("Source", value: step.activity.source)

@@ -118,12 +118,12 @@ def test_domains_for_names():
     assert logos.domains_for("Venmo to Pat") == ["venmo.com"]
     assert logos.domains_for("Paycheck") == []
     assert logos.domains_for("Gas") == []
-    assert logos.domains_for("Tesla Insurance") == ["teslainsurance.com", "tesla.com"]
+    assert logos.domains_for("Tesla Insurance") == ["tesla.com"]
     assert logos.domains_for("McDonald's") == ["mcdonalds.com"]
     assert logos.domains_for("Chick-fil-A") == ["chickfila.com"]
     assert logos.domains_for("Amex") == ["americanexpress.com"]
     assert logos.domains_for("First Platypus") == ["firstplatypus.com"]  # not first.com
-    assert logos.domains_for("Chase CC payment") == ["chaseccpayment.com", "chase.com"]
+    assert logos.domains_for("Chase CC payment") == ["chase.com"]
 
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 40

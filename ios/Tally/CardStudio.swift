@@ -122,7 +122,7 @@ struct CardPrint: View {
         case .holo, .ripple:
           c.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.76)))
           let foil = GraphicsContext.Shading.conicGradient(
-            Gradient(colors: [a, .mint, .cyan, b, .pink, .yellow, a]), center: center,
+            Gradient(colors: LightSpectrum.tinted(a, b)), center: center,
             angle: .radians(phase + tilt.x))
           var lines = Path()
           if look.art == .holo {
@@ -226,7 +226,23 @@ struct CardPrint: View {
   }
 }
 
+// Integrate elapsed time instead of multiplying the system clock by a changing speed.
+struct CardPhase {
+  private var base = 0.0
+  private var start = Date.distantPast
+  private var speed = 0.0
+  func angle(at now: Date) -> Double {
+    base + max(0, now.timeIntervalSince(start)) * speed
+  }
+  mutating func setRate(_ next: Double, at now: Date) {
+    base = angle(at: now)
+    start = now
+    speed = next
+  }
+}
+
 struct LivePrint: View {
+  @State private var phase = CardPhase()
   let look: CardLook
   let focused: Bool
   let preview: Bool
@@ -240,11 +256,20 @@ struct LivePrint: View {
     let active = focused && visible && scene == .active && !reduce && motion &&
       (preview || (store.tab == 3 && store.panel == nil))
     let running = active && look.animate
-    TimelineView(.animation(minimumInterval: 1 / 24, paused: !running)) { clock in
-      let speed = 0.2 + look.speed * 1.2
-      let time = clock.date.timeIntervalSinceReferenceDate * speed
-      CardPrint(look: look, phase: running ? time.truncatingRemainder(dividingBy: 40 * .pi) : 0,
-                tilt: active && look.tilt ? sensor.point : .zero)
+    let rim = look.rim ? LightSpectrum.tinted(look.first, look.last) : []
+    TimelineView(.animation(minimumInterval: 1 / 30, paused: !running)) { clock in
+      let angle = phase.angle(at: clock.date)
+      CardPrint(look: look, phase: angle, tilt: active && look.tilt ? sensor.point : .zero)
+        .overlay {
+          if !rim.isEmpty {
+            RoundedRectangle(cornerRadius: 24)
+              .strokeBorder(AngularGradient(colors: rim, center: .center, angle: .radians(angle * 0.65)),
+                            lineWidth: 2.6)
+          }
+        }
+    }
+    .onChange(of: running ? 0.2 + look.speed * 1.2 : 0, initial: true) { _, rate in
+      phase.setRate(rate, at: .now)
     }
     .onGeometryChange(for: Bool.self) { proxy in
       if preview { return true }
@@ -253,6 +278,6 @@ struct LivePrint: View {
       return overlap.height > proxy.size.height / 2 && overlap.width > proxy.size.width / 2
     } action: { visible = $0 }
     .onChange(of: active && look.tilt, initial: true) { _, enabled in sensor.enable(enabled) }
-    .onDisappear { sensor.enable(false) }
+    .onDisappear { phase.setRate(0, at: .now); sensor.enable(false) }
   }
 }
