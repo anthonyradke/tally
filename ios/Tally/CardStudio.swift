@@ -105,124 +105,129 @@ struct CardPrint: View {
   var tilt = CGPoint.zero
   var body: some View {
     let a = look.first, b = look.last
-    let x = 0.66 + 0.16 * sin(phase) + tilt.x * 0.22
-    let y = 0.49 + 0.16 * cos(phase) + tilt.y * 0.15
+    let x = 0.66 + 0.16 * sin(phase) + Double(tilt.x) * 0.22
+    let y = 0.49 + 0.16 * cos(phase) + Double(tilt.y) * 0.15
     ZStack {
       LinearGradient(colors: [b, a, b], startPoint: .topLeading, endPoint: .bottomTrailing)
         .brightness(-0.12).overlay(Color.black.opacity(0.85 - 0.51 * look.light))
       EllipticalGradient(colors: [a.opacity(0.85), .clear], center: UnitPoint(x: x, y: y),
                          endRadiusFraction: 0.68)
-      Canvas { c, size in
-        let w = size.width, h = size.height
-        let n = 12 + Int(look.density * 42)
-        let center = CGPoint(x: w * x, y: h * y)
-        let iridescent = GraphicsContext.Shading.linearGradient(
-          Gradient(colors: [a, .white, b, a, .white]), startPoint: .zero, endPoint: CGPoint(x: w, y: h))
-        switch look.art {
-        case .holo, .ripple:
-          c.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.76)))
-          let foil = GraphicsContext.Shading.conicGradient(
-            Gradient(colors: LightSpectrum.tinted(a, b)), center: center,
-            angle: .radians(phase + tilt.x))
-          var lines = Path()
-          if look.art == .holo {
-            let edge = h * 0.9
-            for row in -1...1 {
-              for column in -1...1 {
-                let origin = CGPoint(x: w * 0.47 + edge * Double(column) + tilt.x * 12,
-                                     y: h * 0.48 + edge * Double(row) + tilt.y * 12)
-                Self.engrave(&lines, center: origin, edge: edge, depth: look.density > 0.65 ? 3 : 2)
-              }
-            }
-          } else {
-            for i in 1...n * 2 {
-              let r = w * Double(i) / Double(n * 2)
-              let deflection = sin(Double(i) * 0.25 + phase) * 0.12
-              let radius = r * (0.65 + deflection)
-              lines.addEllipse(in: CGRect(x: center.x - r, y: center.y - radius,
-                                          width: r * 2, height: radius * 2))
-            }
-          }
-          c.stroke(lines, with: foil, lineWidth: 0.7 + look.shine * 0.65)
-          c.opacity = 0.56 * look.shine
-          c.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
-            Gradient(colors: [.white, a.opacity(0.45), .clear]), center: center, startRadius: 0, endRadius: h * 0.68))
-        case .dust:
-          let opening = pow((1 - cos(phase)) * 0.5, 3)
-          var dust = Path()
-          for i in 1...(n * 18) {
-            let angle = Double(i) * 2.399963
-            let unit = Double((i * 71) % 137) / 137
-            let petal = 0.32 + 0.68 * pow(abs(cos(2 * angle)), 5)
-            let r = petal * (0.5 + unit * 0.5) * h * 0.5
-            let sx = w * Double((i * 89) % 431) / 431
-            let sy = h * Double((i * 53) % 367) / 367
-            let dx = (center.x + r * cos(angle)) * (1 - opening) + sx * opening
-            let dy = (center.y + r * sin(angle)) * (1 - opening) + sy * opening
-            let d = 0.8 + unit * 1.4
-            dust.addEllipse(in: CGRect(x: dx, y: dy, width: d, height: d))
-          }
-          c.fill(dust, with: .color(.white.opacity(0.8)))
-        case .halo, .orbit, .vinyl:
-          for i in 0..<n {
-            let p = Double(i) / Double(n)
-            let radius = h * (look.art == .vinyl ? 0.07 + p * 0.84 : 0.25 + p * 0.38)
-            var layer = c
-            layer.translateBy(x: center.x, y: center.y)
-            layer.rotate(by: .radians(phase * 0.4 + p * (look.art == .orbit ? .pi : 1.5)))
-            let v = look.art == .vinyl ? radius : radius * (look.art == .orbit ? 0.31 : 0.68)
-            let r = CGRect(x: -radius, y: -v, width: radius * 2, height: v * 2)
-            layer.opacity = 0.32 + 0.54 * pow(cos(p * 6 + phase), 2)
-            layer.stroke(Path(ellipseIn: r), with: iridescent, lineWidth: i % 7 == 0 ? 1.9 : 0.65)
-          }
-        case .silk, .peaks:
-          for i in 0..<n {
-            let p = Double(i) / Double(n)
-            var path = Path()
-            path.move(to: CGPoint(x: 0, y: h * (0.24 + p)))
-            let ripple = sin(phase + p * 3) * 0.27
-            path.addCurve(to: CGPoint(x: w, y: h * (p - 0.22)),
-              control1: CGPoint(x: w * 0.34, y: h * (1.1 - p + ripple)),
-              control2: CGPoint(x: w * x, y: h * (p + y - 0.35)))
-            if look.art == .peaks {
-              path.addLine(to: CGPoint(x: w, y: h))
-              path.addLine(to: CGPoint(x: 0, y: h))
-              c.fill(path, with: .color(a.mix(with: b, by: p)))
-            }
-            c.opacity = 0.55
-            c.stroke(path, with: iridescent, lineWidth: 0.9)
-          }
-        case .prism:
-          for i in 0..<n {
-            let p = Double(i) / Double(n)
-            let angle = phase * 0.25 + p * 2 * .pi
-            var wedge = Path()
-            wedge.move(to: center)
-            for t in [angle, angle + 5 / Double(n)] {
-              wedge.addLine(to: CGPoint(x: center.x + w * cos(t), y: center.y + w * sin(t)))
-            }
-            c.opacity = 0.42 * pow(sin(phase + p * 11), 2)
-            c.fill(wedge, with: iridescent)
-          }
-        case .pixels, .grid:
-          let step = max(6, w / Double(n))
-          for i in 0...n {
-            for j in 0...Int(h / step) {
-              let wave = sin(Double(i) * 0.43 + phase) * cos(Double(j) * 0.37 - phase)
-              let d = step * (0.49 + wave * 0.46)
-              let r = CGRect(x: Double(i) * step - d/2, y: Double(j) * step - d/2, width: d, height: d)
-              c.opacity = 0.28 + 0.25 * wave
-              c.fill(look.art == .grid ? Path(ellipseIn: r) : Path(r), with: iridescent)
-            }
-          }
-        case .pure: break
-        }
+      Canvas { context, size in
+        draw(&context, size: size, x: x, y: y)
       }
       LinearGradient(colors: [.clear, .white.opacity(look.shine * 0.52), .clear],
         startPoint: UnitPoint(x: x - 0.43, y: 0.35), endPoint: UnitPoint(x: x + 0.13, y: 0.65))
         .blendMode(.plusLighter)
     }.scaleEffect(x: look.mirrored ? -1 : 1, y: 1)
       .allowsHitTesting(false).accessibilityHidden(true)
+  }
+
+  private func draw(_ c: inout GraphicsContext, size: CGSize, x: Double, y: Double) {
+    let a = look.first, b = look.last
+    let w = size.width, h = size.height
+    let n = 12 + Int(look.density * 42)
+    let center = CGPoint(x: w * x, y: h * y)
+    let iridescent = GraphicsContext.Shading.linearGradient(
+      Gradient(colors: [a, .white, b, a, .white]), startPoint: .zero, endPoint: CGPoint(x: w, y: h))
+    switch look.art {
+    case .holo, .ripple:
+      c.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.76)))
+      let foil = GraphicsContext.Shading.conicGradient(
+        Gradient(colors: LightSpectrum.tinted(a, b)), center: center,
+        angle: .radians(phase + tilt.x))
+      var lines = Path()
+      if look.art == .holo {
+        let edge = h * 0.9
+        for row in -1...1 {
+          for column in -1...1 {
+            let origin = CGPoint(x: w * 0.47 + edge * Double(column) + tilt.x * 12,
+                                 y: h * 0.48 + edge * Double(row) + tilt.y * 12)
+            Self.engrave(&lines, center: origin, edge: edge, depth: look.density > 0.65 ? 3 : 2)
+          }
+        }
+      } else {
+        for i in 1...n * 2 {
+          let r = w * Double(i) / Double(n * 2)
+          let deflection = sin(Double(i) * 0.25 + phase) * 0.12
+          let radius = r * (0.65 + deflection)
+          lines.addEllipse(in: CGRect(x: center.x - r, y: center.y - radius,
+                                      width: r * 2, height: radius * 2))
+        }
+      }
+      c.stroke(lines, with: foil, lineWidth: 0.7 + look.shine * 0.65)
+      c.opacity = 0.56 * look.shine
+      c.fill(Path(CGRect(origin: .zero, size: size)), with: .radialGradient(
+        Gradient(colors: [.white, a.opacity(0.45), .clear]), center: center, startRadius: 0, endRadius: h * 0.68))
+    case .dust:
+      let opening = pow((1 - cos(phase)) * 0.5, 3)
+      var dust = Path()
+      for i in 1...(n * 18) {
+        let angle = Double(i) * 2.399963
+        let unit = Double((i * 71) % 137) / 137
+        let petal = 0.32 + 0.68 * pow(abs(cos(2 * angle)), 5)
+        let r = petal * (0.5 + unit * 0.5) * h * 0.5
+        let sx = w * Double((i * 89) % 431) / 431
+        let sy = h * Double((i * 53) % 367) / 367
+        let dx = (center.x + r * cos(angle)) * (1 - opening) + sx * opening
+        let dy = (center.y + r * sin(angle)) * (1 - opening) + sy * opening
+        let d = 0.8 + unit * 1.4
+        dust.addEllipse(in: CGRect(x: dx, y: dy, width: d, height: d))
+      }
+      c.fill(dust, with: .color(.white.opacity(0.8)))
+    case .halo, .orbit, .vinyl:
+      for i in 0..<n {
+        let p = Double(i) / Double(n)
+        let radius = h * (look.art == .vinyl ? 0.07 + p * 0.84 : 0.25 + p * 0.38)
+        var layer = c
+        layer.translateBy(x: center.x, y: center.y)
+        layer.rotate(by: .radians(phase * 0.4 + p * (look.art == .orbit ? .pi : 1.5)))
+        let v = look.art == .vinyl ? radius : radius * (look.art == .orbit ? 0.31 : 0.68)
+        let r = CGRect(x: -radius, y: -v, width: radius * 2, height: v * 2)
+        layer.opacity = 0.32 + 0.54 * pow(cos(p * 6 + phase), 2)
+        layer.stroke(Path(ellipseIn: r), with: iridescent, lineWidth: i % 7 == 0 ? 1.9 : 0.65)
+      }
+    case .silk, .peaks:
+      for i in 0..<n {
+        let p = Double(i) / Double(n)
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: h * (0.24 + p)))
+        let ripple = sin(phase + p * 3) * 0.27
+        path.addCurve(to: CGPoint(x: w, y: h * (p - 0.22)),
+          control1: CGPoint(x: w * 0.34, y: h * (1.1 - p + ripple)),
+          control2: CGPoint(x: w * x, y: h * (p + y - 0.35)))
+        if look.art == .peaks {
+          path.addLine(to: CGPoint(x: w, y: h))
+          path.addLine(to: CGPoint(x: 0, y: h))
+          c.fill(path, with: .color(a.mix(with: b, by: p)))
+        }
+        c.opacity = 0.55
+        c.stroke(path, with: iridescent, lineWidth: 0.9)
+      }
+    case .prism:
+      for i in 0..<n {
+        let p = Double(i) / Double(n)
+        let angle = phase * 0.25 + p * 2 * .pi
+        var wedge = Path()
+        wedge.move(to: center)
+        for t in [angle, angle + 5 / Double(n)] {
+          wedge.addLine(to: CGPoint(x: center.x + w * cos(t), y: center.y + w * sin(t)))
+        }
+        c.opacity = 0.42 * pow(sin(phase + p * 11), 2)
+        c.fill(wedge, with: iridescent)
+      }
+    case .pixels, .grid:
+      let step = max(6, w / Double(n))
+      for i in 0...n {
+        for j in 0...Int(h / step) {
+          let wave = sin(Double(i) * 0.43 + phase) * cos(Double(j) * 0.37 - phase)
+          let d = step * (0.49 + wave * 0.46)
+          let r = CGRect(x: Double(i) * step - d/2, y: Double(j) * step - d/2, width: d, height: d)
+          c.opacity = 0.28 + 0.25 * wave
+          c.fill(look.art == .grid ? Path(ellipseIn: r) : Path(r), with: iridescent)
+        }
+      }
+    case .pure: break
+    }
   }
 }
 

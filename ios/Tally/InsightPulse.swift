@@ -55,34 +55,46 @@ struct InsightPulse: View {
     Text(day.date.label("EEEE, MMM d") + (flow == 0 ? " · Net spending" : " · Net income"))
       .font(.subheadline.bold())
     Amount(value: net, size: 32)
-    GeometryReader { geometry in
-      let axis = PlotAxis(count: month.count, columns: true, width: geometry.size.width)
-      InsightHistogram(days: month, flow: flow, selected: index)
-        .contentShape(Rectangle())
-        .onTapGesture { point in focus = axis.index(point.x) }
-        .simultaneousGesture(DragGesture(minimumDistance: 10)
-          .updating($horizontal) { drag, state, _ in
-            if state == nil { state = abs(drag.translation.width) > abs(drag.translation.height) }
-          }.onChanged { drag in
-            if horizontal == true { focus = axis.index(drag.location.x) }
-          })
-    }.frame(height: 88)
+    let adjustment = flow == 0 ? "refunded" : "reversed"
+    let summary = "\(day.date.label("MMMM d")), \(money(net)), \(money(credits)) \(adjustment)"
+    histogram(index)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(flow == 0 ? "Daily net spending" : "Daily net income")
-      .accessibilityValue(day.date.label("MMMM d") + ", " + money(net) + ", " + money(credits)
-                          + (flow == 0 ? " refunded" : " reversed"))
+      .accessibilityValue(summary)
       .accessibilityAdjustableAction { direction in
-        focus = min(month.count - 1, max(0, index + (direction == .increment ? 1 : -1)))
+        let next = index + (direction == .increment ? 1 : -1)
+        focus = min(month.count - 1, max(0, next))
       }.accessibilityAction { focus = index }
     axisLabels(month)
     if credits > 0 {
-      Text(money(net + credits) + (flow == 0 ? " purchases − " : " deposits − ") + money(credits)
-        + (flow == 0 ? " refunds" : " reversals")).font(.caption.monospacedDigit())
+      let grossLabel = flow == 0 ? "purchases" : "deposits"
+      let creditLabel = flow == 0 ? "refunds" : "reversals"
+      let breakdown = "\(money(net + credits)) \(grossLabel) − \(money(credits)) \(creditLabel)"
+      Text(breakdown).font(.caption.monospacedDigit())
     } else {
       Text(flow == 0 ? "Slide to inspect a day. Outlines below zero show refunds."
                      : "Slide to inspect a day. Outlines below zero show reversals.")
         .font(.caption).foregroundStyle(Color.muted)
     }
+  }
+
+  private func histogram(_ index: Int) -> some View {
+    GeometryReader { geometry in
+      let axis = PlotAxis(count: month.count, columns: true, width: geometry.size.width)
+      InsightHistogram(days: month, flow: flow, selected: index)
+        .contentShape(Rectangle())
+        .onTapGesture { point in focus = axis.index(point.x) }
+        .simultaneousGesture(scrub(axis))
+    }.frame(height: 88)
+  }
+
+  private func scrub(_ axis: PlotAxis) -> some Gesture {
+    DragGesture(minimumDistance: 10)
+      .updating($horizontal) { drag, state, _ in
+        if state == nil { state = abs(drag.translation.width) > abs(drag.translation.height) }
+      }.onChanged { drag in
+        if horizontal == true { focus = axis.index(drag.location.x) }
+      }
   }
 
   private func axisLabels(_ days: [InsightDay]) -> some View {

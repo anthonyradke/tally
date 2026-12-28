@@ -129,9 +129,11 @@ struct PlanAudit: View {
   }
 
   private func price(_ item: Plan.Commitment) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
+    let account = store.ledger.account(item.account)?.name ?? "Check account"
+    let detail = "\(item.source) · \(item.freq.capitalized) · \(account)"
+    return VStack(alignment: .leading, spacing: 4) {
       LabeledContent(item.name, value: money(item.amount)).font(.subheadline.bold())
-      Text(item.source + " · " + item.freq.capitalized + " · " + (store.ledger.account(item.account)?.name ?? "Check account"))
+      Text(detail)
         .font(.caption).foregroundStyle(Color.muted)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }

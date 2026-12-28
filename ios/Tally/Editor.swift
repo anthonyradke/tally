@@ -132,7 +132,7 @@ struct Editor: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 12) {
-        Segments(["Expense", "Income", "Transfer"], Binding(get: { flow }, set: switchFlow))
+        Segments(["Expense", "Income", "Transfer"], Binding(get: { flow }, set: { switchFlow($0) }))
         if flow == 2 {
           TransferDial(
             digits: $digits, from: source, to: destination, optional: chosen?.type != "Transfer",
@@ -244,7 +244,7 @@ struct Editor: View {
   private var details: some View {
     VStack(spacing: 8) {
       HStack {
-        CategoryPicker(category: Binding(get: { route.category }, set: chooseCategory), flow: flow)
+        CategoryPicker(category: Binding(get: { route.category }, set: { chooseCategory($0) }), flow: flow)
         Spacer()
         DatePicker("Date", selection: $date, displayedComponents: .date).labelsHidden()
       }
